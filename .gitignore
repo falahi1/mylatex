@@ -13,3 +13,6 @@ backend/studio/web/
 
 # Local scan terms for the public snapshot (never commit)
 scripts/snapshot-private-terms.txt
+
+# Lock file written by the skills installer (local only)
+/skills-lock.json

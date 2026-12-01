@@ -1,6 +1,6 @@
 # Releasing MyLaTeX
 
-Pushing to GitHub, PyPI, the MCP Registry and Anthropic's directory are done by you, not by any script in this repository.
+Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script in this repository.
 
 ## One-time setup
 
@@ -33,9 +33,9 @@ Pushing to GitHub, PyPI, the MCP Registry and Anthropic's directory are done by 
    2. `mcp-publisher publish`
 
    The registry stores only metadata. PyPI ownership is proven by the `mcp-name` line in the README.
-7. Submit the plugin to Anthropic's directory:
-   1. Run `claude plugin validate --strict .` and fix anything it reports.
-   2. Submit at https://claude.ai/directory/manage. The directory needs a paid Claude plan.
+7. Run `claude plugin validate --strict .` and fix anything it reports. The Claude Code plugin is installed from this repository's own marketplace (`/plugin marketplace add falahi1/mylatex`), so a push is enough.
+
+   Anthropic's plugin directory is not used: it accepts plugins with a local MCP server only from Verified organizations, which need a proven domain (checked 2026-12-01).
 
 ## If the workflow fails
 

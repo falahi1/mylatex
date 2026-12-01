@@ -6,7 +6,7 @@
 
 MyLaTeX is a LaTeX editor that runs on your own computer. You open a folder, write your thesis or report, and see the PDF next to your text. AI agents such as Claude Code, Gemini CLI and Codex can connect to the same folder. They read your document, suggest changes, build it and read the errors. Every change they make is marked in the editor, and you choose to keep it or undo it. MyLaTeX itself never sends your files anywhere. An agent you connect sends what it reads to its own service, as it does in any other use.
 
-<!-- Demo: add assets/demo.gif here, as ![MyLaTeX with an agent editing a document](https://raw.githubusercontent.com/falahi1/mylatex/main/assets/demo.gif) -->
+![MyLaTeX with Claude Code editing a report: the change is marked in the editor, kept, then compiled](https://raw.githubusercontent.com/falahi1/mylatex/main/assets/demo.gif)
 
 ## Install
 
