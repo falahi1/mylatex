@@ -1,0 +1,450 @@
+import {
+  BookOpen,
+  CircleAlert,
+  ChevronDown,
+  ChevronRight,
+  File,
+  FileCode,
+  FilePlus,
+  FileText,
+  Folder,
+  FolderOpen,
+  FolderPlus,
+  Image,
+  Star,
+  Upload,
+  type LucideIcon,
+} from "lucide-react";
+import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { api, ApiError } from "../../api/client";
+import type { ProjectOut, TreeNode, TreeOut } from "../../api/types";
+import { Button } from "../../components/Button";
+import { Dialog } from "../../components/Dialog";
+import { Menu, type MenuItem } from "../../components/Menu";
+import { useEditor } from "../../stores/editor";
+import { nameOf } from "../../stores/editorShared";
+import { useProjects } from "../../stores/projects";
+import { notify } from "../Notices";
+import { useAddFiles } from "./AddFiles";
+import styles from "./FileTree.module.css";
+
+interface FileTreeProps {
+  project: ProjectOut;
+  tree: TreeOut | null;
+  loadFailed: boolean;
+  reload: () => Promise<void>;
+  /** Project-relative paths of files with unsaved edits. */
+  unsavedPaths: ReadonlySet<string>;
+  onOpenFile: (path: string) => void;
+}
+
+type Row = { node: TreeNode; depth: number } | { adding: "file" | "folder"; parent: string; depth: number };
+
+const LEFTOVER_TIP =
+  "A leftover from a build or another editor. MyLaTeX never deletes it automatically.";
+const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf|eps)$/i;
+
+function iconFor(node: TreeNode, open: boolean): LucideIcon {
+  if (node.kind === "dir") return open ? FolderOpen : Folder;
+  const n = node.name.toLowerCase();
+  if (n.endsWith(".tex")) return FileText;
+  if (n.endsWith(".bib")) return BookOpen;
+  if (n.endsWith(".cls") || n.endsWith(".sty")) return FileCode;
+  if (IMAGE.test(n)) return Image;
+  return File;
+}
+
+const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
+const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
+
+export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOpenFile }: FileTreeProps) {
+  const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
+  const [selected, setSelected] = useState<string | null>(null);
+  const [adding, setAdding] = useState<{ kind: "file" | "folder"; parent: string } | null>(null);
+  const [renaming, setRenaming] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<TreeNode | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const cancel = useRef<HTMLButtonElement>(null);
+  const picker = useRef<HTMLInputElement>(null);
+  const [dropTarget, setDropTarget] = useState<string | null>(null);
+  const add = useAddFiles(project.id, reload);
+
+  const rows: Row[] = [];
+  if (adding?.parent === "") rows.push({ adding: adding.kind, parent: "", depth: 0 });
+  const walk = (nodes: TreeNode[], depth: number) => {
+    for (const node of nodes) {
+      rows.push({ node, depth });
+      if (node.kind !== "dir" || !open.has(node.path)) continue;
+      if (adding?.parent === node.path) rows.push({ adding: adding.kind, parent: node.path, depth: depth + 1 });
+      walk(node.children ?? [], depth + 1);
+    }
+  };
+  walk(tree?.root.children ?? [], 0);
+
+  const nodeRows = rows.filter((r): r is { node: TreeNode; depth: number } => "node" in r);
+  const tabbable = nodeRows.find((r) => r.node.path === selected)?.node.path ?? nodeRows[0]?.node.path;
+
+  async function attempt(work: Promise<unknown>) {
+    setError(null);
+    try {
+      await work;
+      return true;
+    } catch (e) {
+      setError(messageOf(e));
+      return false;
+    }
+  }
+
+  function toggle(path: string, on?: boolean) {
+    setOpen((s) => {
+      const next = new Set(s);
+      if (on ?? !next.has(path)) next.add(path);
+      else next.delete(path);
+      return next;
+    });
+  }
+
+  function focusRow(path: string | undefined) {
+    if (path === undefined) return;
+    setSelected(path);
+    list.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus();
+  }
+
+  function startAdding(kind: "file" | "folder") {
+    const sel = nodeRows.find((r) => r.node.path === selected)?.node;
+    const parent = !sel ? "" : sel.kind === "dir" ? sel.path : parentOf(sel.path);
+    if (parent) toggle(parent, true);
+    setError(null);
+    setAdding({ kind, parent });
+  }
+
+  /** Where Add files goes: the selected folder (or the folder of the selected file), else the project root. */
+  function selectedFolder() {
+    const sel = nodeRows.find((r) => r.node.path === selected)?.node;
+    return !sel ? "" : sel.kind === "dir" ? sel.path : parentOf(sel.path);
+  }
+
+  /** The folder a drop at `target` lands in: a folder row, the folder of a file row, else the root. */
+  function dropFolder(target: EventTarget): string {
+    const path = (target as HTMLElement).closest<HTMLElement>("[data-path]")?.dataset.path;
+    const node = nodeRows.find((r) => r.node.path === path)?.node;
+    return !node ? "" : node.kind === "dir" ? node.path : parentOf(node.path);
+  }
+
+  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types ?? []).includes("Files");
+
+  function onDragOver(e: DragEvent<HTMLDivElement>) {
+    if (!hasFiles(e)) return;
+    e.preventDefault(); // allows the drop
+    e.dataTransfer.dropEffect = "copy";
+    setDropTarget(dropFolder(e.target));
+  }
+
+  function onDrop(e: DragEvent<HTMLDivElement>) {
+    if (!hasFiles(e)) return;
+    e.preventDefault();
+    setDropTarget(null);
+    // A dropped folder shows up as a "file" that cannot be read, so it is left out.
+    const items = Array.from(e.dataTransfer.items ?? []).filter((i) => i.kind === "file");
+    const files = items.length
+      ? items.filter((i) => !i.webkitGetAsEntry?.()?.isDirectory).flatMap((i) => i.getAsFile() ?? [])
+      : Array.from(e.dataTransfer.files);
+    if (items.length > files.length) notify({ text: "Folders can't be added yet. Add the files inside them instead." });
+    void add.addFiles(files, dropFolder(e.target));
+  }
+
+  async function create(name: string) {
+    if (!adding) return;
+    const trimmed = name.trim();
+    if (!trimmed) return setAdding(null);
+    const ok = await attempt(api.post(`/projects/${project.id}/file/create`, { path: join(adding.parent, trimmed), kind: adding.kind }));
+    if (!ok) return;
+    setAdding(null);
+    await reload();
+  }
+
+  async function rename(node: TreeNode, name: string) {
+    const trimmed = name.trim();
+    if (!trimmed || trimmed === node.name) return setRenaming(null);
+    // Drafts stay under the old path: a file with unsaved edits (open or closed), or a folder holding one, waits for a save.
+    const blocked = [...unsavedPaths].find((p) => p === node.path || p.startsWith(`${node.path}/`));
+    if (blocked) {
+      setRenaming(null);
+      setError(`Save ${nameOf(blocked)} first, then rename.`);
+      return;
+    }
+    const to = join(parentOf(node.path), trimmed);
+    const ok = await attempt(api.post(`/projects/${project.id}/file/rename`, { from: node.path, to }));
+    if (!ok) return;
+    setRenaming(null);
+    useEditor.getState().retarget(node.path, to);
+    await reload();
+  }
+
+  async function trash(node: TreeNode) {
+    setDeleting(null);
+    const ok = await attempt(api.post(`/projects/${project.id}/file/trash`, { paths: [node.path] }));
+    if (ok) await reload();
+  }
+
+  function menuItems(node: TreeNode): MenuItem[] {
+    const isFile = node.kind === "file";
+    const absolute = `${project.path}\\${node.path.replaceAll("/", "\\")}`;
+    return [
+      { label: "Open", onSelect: () => (isFile ? onOpenFile(node.path) : toggle(node.path)) },
+      ...(isFile && node.name.toLowerCase().endsWith(".tex")
+        ? [
+            {
+              label: "Set as main file",
+              onSelect: () => void attempt(useProjects.getState().patchProject(project.id, { default_root: node.path })),
+            },
+          ]
+        : []),
+      { label: "Rename", kbd: "F2", onSelect: () => setRenaming(node.path) },
+      { label: "Delete", kbd: "Del", danger: true, onSelect: () => setDeleting(node) },
+      "separator",
+      { label: "Copy path", onSelect: () => void attempt(navigator.clipboard.writeText(absolute)) },
+      // The backend reveals the project folder; there is no route that selects a single file.
+      { label: "Show in Explorer", onSelect: () => void attempt(useProjects.getState().reveal(project.id)) },
+    ];
+  }
+
+  function onKeyDown(e: KeyboardEvent<HTMLDivElement>, node: TreeNode) {
+    if (e.target !== e.currentTarget) return;
+    const i = nodeRows.findIndex((r) => r.node.path === node.path);
+    const expanded = node.kind === "dir" && open.has(node.path);
+    let handled = true;
+    switch (e.key) {
+      case "ArrowDown":
+        focusRow(nodeRows[Math.min(nodeRows.length - 1, i + 1)]?.node.path);
+        break;
+      case "ArrowUp":
+        focusRow(nodeRows[Math.max(0, i - 1)]?.node.path);
+        break;
+      case "Home":
+        focusRow(nodeRows[0]?.node.path);
+        break;
+      case "End":
+        focusRow(nodeRows.at(-1)?.node.path);
+        break;
+      case "ArrowRight":
+        if (node.kind !== "dir") break;
+        if (!expanded) toggle(node.path, true);
+        else focusRow(node.children?.[0]?.path);
+        break;
+      case "ArrowLeft":
+        if (expanded) toggle(node.path, false);
+        else if (node.path.includes("/")) focusRow(parentOf(node.path));
+        break;
+      case "Enter":
+        if (node.kind === "dir") toggle(node.path);
+        else if (node.kind === "file") onOpenFile(node.path);
+        break;
+      case "F2":
+        setRenaming(node.path);
+        break;
+      case "Delete":
+        setDeleting(node);
+        break;
+      case "ContextMenu":
+        e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
+        break;
+      case "F10":
+        if (e.shiftKey) e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
+        else handled = false;
+        break;
+      default:
+        handled = false;
+    }
+    if (handled) e.preventDefault();
+  }
+
+  function onClick(e: MouseEvent<HTMLDivElement>, node: TreeNode) {
+    // Clicks inside the row's menu bubble through the React tree; only clicks on the row itself count.
+    if (!e.currentTarget.contains(e.target as Node) || (e.target as HTMLElement).closest("button, input")) return;
+    setSelected(node.path);
+    if (node.kind === "dir") toggle(node.path);
+    else if (node.kind === "file") onOpenFile(node.path);
+  }
+
+  function renderRow(r: Row) {
+    if (!("node" in r)) {
+      const label = r.adding === "file" ? "New file name" : "New folder name";
+      return (
+        <div key="adding" role="treeitem" aria-label={r.adding === "file" ? "New file" : "New folder"} aria-level={r.depth + 1} className={styles.row} style={{ paddingLeft: 8 + r.depth * 16 + 18 }}>
+          <input
+            className={styles.input}
+            aria-label={label}
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") void create(e.currentTarget.value);
+              else if (e.key === "Escape") setAdding(null);
+            }}
+            onBlur={() => setAdding(null)}
+          />
+        </div>
+      );
+    }
+    const { node, depth } = r;
+    const isDir = node.kind === "dir";
+    const expanded = isDir && open.has(node.path);
+    const isMain = node.kind === "file" && node.path === project.default_root;
+    const leftover = node.file_class === "generated";
+    const unsaved = unsavedPaths.has(node.path);
+    const Icon = iconFor(node, expanded);
+    const name = [
+      node.name,
+      isMain && "main file",
+      leftover && "leftover",
+      unsaved && "unsaved, draft kept",
+    ]
+      .filter(Boolean)
+      .join(", ");
+    return (
+      <div
+        key={node.path}
+        role="treeitem"
+        aria-label={name}
+        aria-level={depth + 1}
+        aria-selected={selected === node.path}
+        aria-expanded={isDir ? expanded : undefined}
+        data-path={node.path}
+        tabIndex={node.path === tabbable ? 0 : -1}
+        title={leftover ? LEFTOVER_TIP : undefined}
+        className={`${styles.row} ${selected === node.path ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
+        style={{ paddingLeft: 8 + depth * 16 }}
+        onClick={(e) => onClick(e, node)}
+        onFocus={(e) => e.target === e.currentTarget && setSelected(node.path)}
+        onKeyDown={(e) => onKeyDown(e, node)}
+        onContextMenu={(e) => {
+          e.preventDefault();
+          setSelected(node.path);
+          e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
+        }}
+      >
+        <span className={styles.chevron} aria-hidden="true">
+          {isDir && (expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />)}
+        </span>
+        <Icon size={16} aria-hidden="true" className={styles.icon} />
+        {renaming === node.path ? (
+          <input
+            className={styles.input}
+            aria-label={`New name for ${node.name}`}
+            defaultValue={node.name}
+            autoFocus
+            autoComplete="off"
+            spellCheck={false}
+            onFocus={(e) => e.currentTarget.setSelectionRange(0, node.name.replace(/\.[^.]+$/, "").length)}
+            onKeyDown={(e) => {
+              e.stopPropagation();
+              if (e.key === "Enter") void rename(node, e.currentTarget.value);
+              else if (e.key === "Escape") setRenaming(null);
+            }}
+            onBlur={() => setRenaming(null)}
+          />
+        ) : (
+          <span className={styles.name}>{node.name}</span>
+        )}
+        {isMain && (
+          <span className={styles.tag}>
+            <Star size={12} aria-hidden="true" fill="currentColor" />
+            main
+          </span>
+        )}
+        {leftover && <span className={styles.tag}>leftover</span>}
+        {unsaved && (
+          <>
+            <span className={styles.dot} aria-hidden="true" />
+            <span className={styles.srOnly}>unsaved, draft kept</span>
+          </>
+        )}
+        <span className={styles.menu}>
+          <Menu label={`Actions for ${node.name}`} items={menuItems(node)} triggerTabIndex={-1} />
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div className={styles.tree}>
+      <header className={styles.header}>
+        <h2 className={styles.title}>Files</h2>
+        <Button variant="ghost" size="sm" className={styles.iconButton} aria-label="Add files…" title="Add files…" disabled={add.busy} onClick={() => picker.current?.click()}>
+          <Upload size={14} aria-hidden="true" />
+        </Button>
+        <input
+          ref={picker}
+          type="file"
+          multiple
+          hidden
+          aria-label="Choose files to add"
+          onChange={(e) => {
+            void add.addFiles(Array.from(e.target.files ?? []), selectedFolder());
+            e.target.value = ""; // lets the same file be chosen again
+          }}
+        />
+        <Button variant="ghost" size="sm" className={styles.iconButton} aria-label="New file" title="New file" onClick={() => startAdding("file")}>
+          <FilePlus size={14} aria-hidden="true" />
+        </Button>
+        <Button variant="ghost" size="sm" className={styles.iconButton} aria-label="New folder" title="New folder" onClick={() => startAdding("folder")}>
+          <FolderPlus size={14} aria-hidden="true" />
+        </Button>
+      </header>
+      {error && (
+        <p className={styles.error} role="alert">
+          <CircleAlert size={14} aria-hidden="true" className={styles.errorIcon} />
+          {error}
+        </p>
+      )}
+      {loadFailed && !tree ? (
+        <p className={styles.note}>
+          Could not read the project files.{" "}
+          <button type="button" className={styles.link} onClick={() => void reload()}>
+            Try again
+          </button>
+        </p>
+      ) : !tree ? (
+        <p className={styles.note}>Loading files…</p>
+      ) : (
+        <div
+          ref={list}
+          role="tree"
+          aria-label="Project files"
+          className={`${styles.list} ${dropTarget === "" ? styles.dropTarget : ""}`}
+          onDragOver={onDragOver}
+          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
+          onDrop={onDrop}
+        >
+          {rows.map(renderRow)}
+          {tree.root.children?.length === 0 && !adding && <p className={styles.note}>This folder is empty.</p>}
+        </div>
+      )}
+      {tree?.truncated && <p className={styles.note}>Only the first files are shown: the folder is very large.</p>}
+      {add.dialog}
+      <Dialog
+        title={deleting ? `Delete ${deleting.name}?` : "Delete"}
+        open={deleting !== null}
+        onClose={() => setDeleting(null)}
+        initialFocus={cancel}
+        footer={
+          <>
+            <Button ref={cancel} onClick={() => setDeleting(null)}>
+              Cancel
+            </Button>
+            <Button variant="danger" onClick={() => deleting && void trash(deleting)}>
+              Move to Recycle Bin
+            </Button>
+          </>
+        }
+      >
+        {deleting?.kind === "dir"
+          ? "The folder and everything in it go to the Recycle Bin. You can restore them from there."
+          : "The file goes to the Recycle Bin. You can restore it from there."}
+      </Dialog>
+    </div>
+  );
+}

@@ -1,0 +1,73 @@
+/* The conflict, deleted-file and unchecked views (spec 9). */
+.view { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+
+.head {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-2);
+  background: var(--bg-panel);
+  flex: none;
+}
+.headIcon { flex: none; margin-top: 1px; color: var(--warning); }
+.headText { min-width: 0; }
+.title { margin: 0 0 2px; font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
+.body { margin: 0; color: var(--text-secondary); text-wrap: pretty; overflow-wrap: anywhere; }
+
+.actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-2) var(--space-4) var(--space-3) calc(var(--space-4) + 16px + var(--space-3));
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  flex: none;
+}
+.hint { margin-left: auto; color: var(--text-secondary); }
+
+.merge {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-template-rows: auto minmax(0, 1fr);
+  flex: 1;
+  min-height: 0;
+}
+.side {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: var(--h-header);
+  padding: 0 var(--space-3);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.side + .side { border-left: 1px solid var(--border-subtle); }
+.sideName { color: var(--text-primary); font-weight: 600; }
+.mergeHost { grid-column: 1 / -1; min-height: 0; overflow: auto; overscroll-behavior: contain; background: var(--bg-editor); }
+.mergeHost :global(.cm-mergeViewEditor + .cm-mergeViewEditor) { border-left: 1px solid var(--border-subtle); }
+.loading { grid-column: 1 / -1; margin: 0; padding: var(--space-4); color: var(--text-secondary); }
+
+.form { display: flex; flex-direction: column; gap: var(--space-1); }
+.label { color: var(--text-secondary); font-weight: 600; }
+.input {
+  height: var(--h-button-md);
+  padding: 0 var(--space-2);
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-button);
+  font-family: inherit;
+  font-size: 12px;
+  min-width: 0;
+}
+.input[aria-invalid="true"] { border-color: var(--error); }
+.note { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
+.error { display: flex; align-items: flex-start; gap: var(--space-1); margin: 0; color: var(--error); }
+.error svg { flex: none; margin-top: 1px; }
+.p { margin: 0; }

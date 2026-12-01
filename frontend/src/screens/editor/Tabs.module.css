@@ -1,0 +1,116 @@
+.bar {
+  display: flex;
+  flex: none;
+  height: var(--h-header);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.tabs {
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  scrollbar-width: thin;
+}
+
+/* An agent at work (spec 6.5): its name in its colour, at the end of the tab bar. */
+.presence {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.presence > span { min-width: 0; padding: 0 var(--space-3); overflow: hidden; text-overflow: ellipsis; animation: presence-in 150ms ease-out; }
+@keyframes presence-in { from { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .presence > span { animation: none; } }
+
+.tab {
+  position: relative;
+  display: flex;
+  align-items: center;
+  flex: none;
+  max-width: 240px;
+  border-right: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+}
+.tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+.tab[data-selected] { background: var(--bg-editor); color: var(--text-primary); }
+.tab[data-selected]::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  background: var(--accent-bar);
+}
+
+.label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-width: 0;
+  height: 100%;
+  padding: 0 var(--space-1) 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  color: inherit;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.label:focus-visible, .close:focus-visible { outline-offset: -2px; }
+
+.name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tab[data-selected] .name { font-weight: 600; }
+.folder {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--text-secondary);
+  font-size: 11px;
+}
+
+.dot {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--text-secondary);
+}
+.changed { flex: none; color: var(--warning); }
+.decision { display: inline-flex; align-items: center; gap: 2px; flex: none; color: var(--warning); white-space: nowrap; }
+.unchecked { flex: none; color: var(--error); }
+
+.close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 20px;
+  height: 20px;
+  margin-right: var(--space-1);
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.close:hover { background: var(--bg-hover); color: var(--text-primary); }
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}

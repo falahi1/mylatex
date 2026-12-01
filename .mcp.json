@@ -1,0 +1,5 @@
+{
+  "mcpServers": {
+    "mylatex": { "command": "mylatex", "args": ["mcp"] }
+  }
+}

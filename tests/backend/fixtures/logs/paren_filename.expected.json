@@ -1,0 +1,80 @@
+{
+ "pdflatex": [
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "ch (final)/a(1).tex",
+   "line": 2
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "chapter (1).tex",
+   "line": 2
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "ch (final)/a(1).tex",
+   "line": 2
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "chapter (1).tex",
+   "line": 2
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "ch (final)/a(1).tex",
+   "line": 2
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "chapter (1).tex",
+   "line": 2
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ]
+}

@@ -1,0 +1,35 @@
+{
+  "lineHits": [
+    { "text": "a\n}\nb\n}\n", "part": "}\n", "hits": [2, 6] },
+    { "text": "abc\nc\n", "part": "c\n", "hits": [4] },
+    { "text": "x\nx", "part": "x", "hits": [0, 2] },
+    { "text": "", "part": "", "hits": [0] },
+    { "text": "a", "part": "", "hits": [] },
+    { "text": "ab\nab\n", "part": "b\n", "hits": [] },
+    { "text": "aa\n", "part": "a", "hits": [] },
+    { "text": "a\nb\nc\n", "part": "b\nc\n", "hits": [2] }
+  ],
+  "edits": [
+    { "text": "a\nb\nc\n", "old": "b\n", "new": "B1\nB2\n", "result": "a\nB1\nB2\nc\n", "at": 2,
+      "before": "b\n", "after": "B1\nB2\n", "start": 2, "startLine": 2, "endLine": 3, "occurrences": 1, "occurrence": 0 },
+    { "text": "one two three\n", "old": "two", "new": "2", "result": "one 2 three\n", "at": 4,
+      "before": "one two three\n", "after": "one 2 three\n", "start": 0, "startLine": 1, "endLine": 1, "occurrences": 1, "occurrence": 0 },
+    { "text": "a\nb\nc\n", "old": "b\n", "new": "", "result": "a\nc\n", "at": 2,
+      "before": "b\nc\n", "after": "c\n", "start": 2, "startLine": 2, "endLine": 2, "occurrences": 1, "occurrence": 0 },
+    { "text": "a\nb\n", "old": "b\n", "new": "", "result": "a\n", "at": 2,
+      "before": "a\nb\n", "after": "a\n", "start": 0, "startLine": 1, "endLine": 1, "occurrences": 1, "occurrence": 0 },
+    { "text": "a\n}\nb\nz\n", "old": "z\n", "new": "}\n", "result": "a\n}\nb\n}\n", "at": 6,
+      "before": "z\n", "after": "}\n", "start": 6, "startLine": 4, "endLine": 4, "occurrences": 2, "occurrence": 1 },
+    { "text": "x = 1", "old": "1", "new": "2", "result": "x = 2", "at": 4,
+      "before": "x = 1", "after": "x = 2", "start": 0, "startLine": 1, "endLine": 1, "occurrences": 1, "occurrence": 0 },
+    { "text": "x\ny\n", "old": "x", "new": "", "result": "\ny\n", "at": 0,
+      "before": "x\n", "after": "\n", "start": 0, "startLine": 1, "endLine": 1, "occurrences": 1, "occurrence": 0 }
+  ],
+  "locate": [
+    { "text": "new 1\nnew 2\na\n}\nb\n}\n", "after": "}\n", "occurrences": 2, "occurrence": 1, "at": 18 },
+    { "text": "a\n}\n}\nb\n}\n", "after": "}\n", "occurrences": 2, "occurrence": 1, "at": null },
+    { "text": "a\n}\nb\n", "after": "}\n", "occurrences": 2, "occurrence": 1, "at": null },
+    { "text": "abc\n", "after": "c\n", "occurrences": 1, "occurrence": 0, "at": null },
+    { "text": "top\na\nB1\nB2\nc\nend\n", "after": "B1\nB2\n", "occurrences": 1, "occurrence": 0, "at": 6 }
+  ]
+}

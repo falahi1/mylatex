@@ -1,0 +1,26 @@
+{
+ "pdflatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/chapter.tex",
+   "line": 3
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/chapter.tex",
+   "line": 3
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/chapter.tex",
+   "line": 3
+  }
+ ]
+}

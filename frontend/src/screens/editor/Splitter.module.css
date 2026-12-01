@@ -1,0 +1,20 @@
+.splitter {
+  position: relative;
+  flex: none;
+  background: var(--border-subtle);
+  touch-action: none;
+}
+.vertical { width: 1px; cursor: col-resize; }
+.horizontal { height: 1px; cursor: row-resize; }
+
+/* The 1 px line has a 7 px grab area. */
+.splitter::before {
+  content: "";
+  position: absolute;
+}
+.vertical::before { inset: 0 -3px; }
+.horizontal::before { inset: -3px 0; }
+
+.splitter:hover,
+.splitter:active { background: var(--accent-bar); }
+.splitter:focus-visible { outline: 2px solid var(--focus); outline-offset: 0; background: var(--accent-bar); }

@@ -1,0 +1,31 @@
+name: Release
+
+# Runs when a GitHub release is published. PyPI trusted publishing means no
+# token is stored anywhere: PyPI trusts this workflow and the "pypi" environment.
+on:
+  release:
+    types: [published]
+
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    # The name must match the environment on the PyPI publisher form exactly.
+    environment: pypi
+    permissions:
+      id-token: write
+      # Checkout needs this on a private repository.
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      # The build script runs the interface build, which needs node_modules.
+      - run: npm ci --prefix frontend
+      - run: python scripts/build_package.py
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          packages-dir: dist/

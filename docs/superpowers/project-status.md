@@ -1,0 +1,138 @@
+# MyLaTeX: Project Status
+
+Last updated 2026-11-29. Read this first when resuming work.
+
+## Where things stand
+
+| Item | State |
+|---|---|
+| Spec | Approved: `docs/superpowers/specs/2026-11-01-local-latex-studio-design.md` |
+| Plan 1, backend core | Merged to `main` at `070792a`; 317 tests pass, 1 excluded |
+| Plan 1 ledger | `docs/superpowers/plans/2026-11-01-plan-1-ledger.md`: rulings and every deferred finding |
+| Plan 2, build and diagnostics | Merged to `main` on 2026-11-02 and squashed into one commit; the ledger's commit hashes refer to the pre-squash history. 1054 tests pass, 1 skipped, about 18 minutes |
+| Plan 2 ledger | `docs/superpowers/plans/2026-11-01-plan-2-ledger.md`: rulings, deferred findings, the follow-up list and two install incidents |
+| Plan 3, workflow backend | Merged to `main` on 2026-11-07 and squashed into one commit; the ledger's commit hashes refer to the pre-squash history. 1222 tests pass, 1 skipped, 3 deselected (opt-in), about 13 minutes. Design: `docs/superpowers/specs/2026-11-07-user-workflow-design.md` |
+| Plan 3 ledger | `docs/superpowers/plans/2026-11-07-plan-3-ledger.md`: rulings, deferred findings and the final-review fix wave |
+| Real Recycle Bin test | Run with the user's approval on 2026-11-07: `test_delete_sends_folder_and_output_to_recycle_bin` passed; both temporary `proj` folders (project and its output) are in the user's Recycle Bin |
+| Damaged database | The user decided on 2026-11-07 to keep the automatic restore of the newest good backup, with a notice |
+| Interface spec | Approved: `docs/superpowers/specs/2026-11-08-interface-design.md` (Plan 4a core loop, Plan 4b recovery and management) |
+| Plan 4a, interface core | Merged to `main` on 2026-11-18 and squashed into one commit; the ledger's commit hashes refer to the pre-squash history on branch `plan-4a-interface`. 13 tasks, a final review, one fix wave, the manual run with the user (2026-11-17) and four fixes from it. Frontend 216 tests; backend fast set 1155 passed, 1 skipped |
+| Plan 4a ledger | `docs/superpowers/plans/2026-11-08-plan-4a-ledger.md`: rulings, deferred findings, the manual run and its fixes |
+| Plan 4b, recovery and management | Merged to `main` on 2026-11-21 and squashed into one commit; the ledger's commit hashes refer to the pre-squash history on branch `plan-4b-interface`. 7 tasks plus Task 6b (added), a final review and one fix wave, all reviewed; the manual run with the user (2026-11-21, on a copy of a project) passed. Frontend 322 tests; backend fast set 1191 passed, 1 skipped (one timing test, `test_parenthesis_heavy_log_is_linear`, can fail under CPU load and passes alone) |
+| Plan 4b ledger | `docs/superpowers/plans/2026-11-08-plan-4b-ledger.md`: rulings, the user's session decision, deferred and parked findings |
+| Agent integration design | Approved 2026-11-28: `docs/superpowers/specs/2026-11-28-agent-integration-design.md` (Part A installable app and PDF saving, Part B agent bridge and review, Part C wrappers and publishing) |
+| Plan 5a, installable app | Merged to `main` on 2026-11-28 (`e4edaa0`) and squashed into one commit: 5 tasks, whole-app checks, a final review and one fix wave, all reviewed; a clean `pip install` of the wheel starts; the manual run with the user (`pipx install` on this laptop) passed. Frontend 342 tests; backend fast set 1287 passed, 1 skipped |
+| Plan 5a ledger | `docs/superpowers/plans/2026-11-28-plan-5a-ledger.md`: rulings, deferred and parked findings |
+| Plan 5b, agent bridge | Built on branch `plan-5b-agent-bridge` (2026-11-29): 8 tasks, whole-branch checks, a clean-install check of `mylatex mcp`, a final review and one fix wave, all reviewed; the manual run with the user (Claude Code on a copy of a project) passed. Frontend 407 tests; backend fast set 1498 passed, 1 skipped |
+| Plan 5b ledger | `docs/superpowers/plans/2026-11-29-plan-5b-ledger.md`: rulings, the user's licence decision (PSF, MIT-0), deferred and parked findings |
+| Plan 5c | Not started: Claude Code plugin, Gemini CLI extension, Codex note, publishing (fresh public repo, MIT) |
+| Plan 6 | Not started: integration and crash tests (was Plan 5) |
+
+The backend compiles projects and reports problems over HTTP and WebSocket, and covers the daily workflow (below). The Plan 4a interface gives the daily loop in the browser, and Plan 4b adds recovery and management (below).
+
+## Plan 3 (workflow backend)
+
+- App data (database, backups, drafts, settings) now lives in `%LOCALAPPDATA%\LocalLaTeXStudio`; `--data-dir` overrides it. Tests point `LOCALAPPDATA` at a temp folder.
+- `setup.cmd` prepares the environment; `Start Studio.cmd` starts the app.
+- New endpoints under `/api/v1`: `GET /app/status` (previous exit, notices, data dir), `POST /app/quit`, `GET/PUT /session`, `GET /drafts` (all projects, including orphans), `POST /projects/{id}/drafts/check`, `PUT /projects/{id}/draft`, file import with Replace, Keep both or Skip, and a native folder dialog (child process). Compile honours `% !TEX root` and `% !TEX program`, with save-all before compiling.
+- Startup order: database recovery (a damaged `app.db` is renamed and the newest good backup restored, notice `database_restored`), then migrate, then backup. Drafts of projects unknown to the restored database are adopted when the folder is opened again. `tests/backend/test_flow.py::test_crash_and_restore_flow` covers this with real server processes.
+- Perl probe: latexmk without Perl exits 1 with MiKTeX's message "could not find the script engine 'perl'".
+- Open manual checks: (1) the folder dialog appears in front of the Edge window; (2) the real Recycle Bin test for project delete (`--run-recycle-bin`), awaiting the user's approval.
+
+## Plan 4a (interface core)
+
+- React and TypeScript with Vite in `frontend/`; the backend serves the built `frontend/dist` with the existing CSP. CodeMirror 6, PDF.js, Zustand, Lucide icons and bundled fonts; every package and licence is in `docs/LICENCES.md`.
+- Built: app shell with the Graphite tokens in light and dark (an AA contrast test covers every text pair), project list with New project, Open folder and their checks, editor with file tree, tabs, saving and drafts, session and draft restore with the conflict and deleted-file views, compile with the four build states, Stop and the build log, Problems with filters, actions and editor markers, and the PDF pane. Backend additions: `ui.font`, `ui.scale`, the `settings.changed` event, window layout in the session, `POST /builds/{id}/open-pdf` for Open in reader, and `POST /dialog/folder/cancel`. The backend starts on the last run's port (`last_port.txt` in app data) when it is free, so a window left open reconnects after a restart; otherwise it picks a free port, and `--port` overrides both. After 30 s out of contact the red bar offers **Copy unsaved text**.
+- Throwaway audit (2026-11-13, Impeccable `audit` on a temp data folder and two temp projects, 1400x900 and 1024x768, light and dark): 15/20 before fixes; P0 none; two P1 fixed (Compile's shortcut hint contrast; the Windows folder dialog left open after the app's dialog closed). Four P2 and five P3 remain open (P2s under Known open items).
+- Manual run with the user (2026-11-17, on a copy of a real project): compile, break and fix, the red bar after killing the backend, **Copy unsaved text**, and restart with restore all worked. Fixes from it: long lines wrap (`editor.wrap`, on by default, applied live); a missing `\end{document}` is one plain problem at the end of the root file, excerpts stop before TeX's memory statistics, and the "Fatal error occurred" row is dropped when another error is listed; an unwritable port file no longer stops start-up; the start page is sent with `Cache-Control: no-cache`, because Edge had kept running a cached copy of the old interface after an update.
+
+## Plan 4b (recovery and management)
+
+- Built: project Rename, Duplicate, Remove from list and Delete (Recycle Bin, drafts checkbox); the Unsaved work screen (Copy text and Discard on every row, including orphan and missing-folder drafts); file history (History tab, read-only view, Restore); the Settings screen (all sections, All projects / This project scope, project-resolved editor values; autosave and auto-compile shown as "Not available yet", Phase 2); remaining banners and bottom-right notices; Add files from Explorer (one clash question per batch, failures listed until closed); an "updated, Reload" banner that waits for drafts before reloading.
+- Backend additions: `GET /drafts/{project_id}`, `DELETE /drafts/{project_id}?path=`, `POST /app/open-log`, `POST /app/open-data-dir`, `POST /app/open-old-data-dir`, `version` and `ui_build` in `/app/status`, `checked_at` in TeX status, `project_override` on each setting, a `projects.changed` event, and `/assets` served even when the interface is built after start-up.
+- **Session across restarts (user decision 2026-11-19):** the session secret is kept in `session.key` in the app-data folder, so a window left open reconnects after a backend restart. Trade-off accepted: a stolen cookie keeps working across restarts until that file is deleted.
+- Throwaway audit (2026-11-19, Impeccable `audit`, temp data folder and projects): 14/20; P0 none; both P1 fixed (unsaved dot clipped at 1024 px; focus lost after screen changes). Eight P2 and six P3 remain (P2s under Known open items).
+
+## Plan 5b (agent bridge)
+
+- AI agents connect with `mylatex mcp` (a stdio MCP server on the official `mcp` SDK, 2.3.0). In Claude Code: `claude mcp add mylatex -- mylatex mcp` in the project folder. Ten tools: project info, read, search (plain text), changes since, propose edit (exact text), create file, compile, problems, build log, pending changes; descriptions about 800 characters in total.
+- Agent routes under `/api/v1/agent` take only the agent token (`agent.key` in app data), refuse any Origin header and never the cookie; browser routes never take the token. Agent compiles always run Restricted.
+- Edits to closed files go to disk with the previous text in History; edits to a file open in any tab of any window go to that window's buffer. Every change is recorded (`agent_changes` table), shown as a coloured block with a bar (agent, time, reason, Keep, Undo, Show old) and listed in the **Changes** tab; Undo restores exactly the agent's block or refuses. Changes made by other programs to a clean open tab are marked "Changed by another program".
+- **Licence decision (user, 2026-11-29):** PSF (pywin32) and MIT-0 (cffi), pulled in by the SDK, are accepted.
+
+## OneDrive folders (branch `onedrive-folders`, 2026-11-30)
+
+- Done: projects inside a OneDrive folder now work. Three behaviours:
+  - The watcher skips a cloud-only ("Free up space") file instead of reading it, so it is no longer downloaded straight back. Only an added or deleted file still changes the tree.
+  - When OneDrive can't fetch a file, the message says the file couldn't be downloaded, with its project-relative path.
+  - OneDrive conflict copies (a file renamed with the computer's name) are recognised; a notice says so and offers Compare.
+- Real check: `tests/backend/test_onedrive_real.py` (marker `onedrive`, excluded by default) creates a throwaway `mylatex-test-<hex>` folder in `%OneDrive%`, frees up a file with `attrib +U -P`, runs the real watcher for 8 s and asserts the file is still cloud-only; the folder goes to the Recycle Bin afterwards. It skips when OneDrive isn't set or running. Run it with `-m onedrive --run-onedrive`. It passed with the guard in place and failed with the guard removed.
+
+## Before publishing (done on `main` outside this branch, not yet committed there)
+
+- The user's Windows path was removed from the old docs.
+- Autocomplete licence: no completion data ships, because autocomplete was never built, so this is moot until it is. LaTeX Workshop's data derives from GPL-3.0 TeXstudio files.
+- MiKTeX in a path with spaces is fixed: every tool path goes through latexmk's `-e` code, quoted with `chr(34)`, because MiKTeX's `latexmk.exe` launcher breaks quote marks inside an argument. Proven with real builds through a "Mi KTeX" junction.
+
+## Working agreements with the user
+
+- Implementation of each plan needs their explicit go-ahead. Approving a spec or plan doesn't authorise the next stage.
+- Workflow: `superpowers:writing-plans`, their review, then `superpowers:subagent-driven-development` in a separate worktree. They chose subagent-driven for Plan 1 and said to start Plan 2 the same way.
+- Commit or merge only when they say so. They approve merges to `main` at the end.
+- Installing anything into their MiKTeX needs their approval first.
+- Their LaTeX folders must not be touched by tests or tools.
+
+## Decisions they made
+
+- Build a custom app they own, rather than configure VS Code.
+- The app's name is MyLaTeX (decided 2026-11-30); `mylatex` is the command and the package. Internal names (the `studio` Python package, `LocalLaTeXStudio` app-data folder) are unchanged.
+- Might open-source later: permissive core, with AGPL or GPL parts behind removable boundaries, and a licence record at `docs/LICENCES.md`.
+- Build output never goes into a LaTeX project. Since Plan 5a (decided 2026-11-28) builds go to a hidden, size-limited folder in app data (`%LOCALAPPDATA%\LocalLaTeXStudio\builds`, or an owner-only ASCII fallback under ProgramData), and **Save PDF** puts copies where the user chooses (ask each time, or always one folder). Before that, output went to `<program folder>\Compiled PDFs\<Project>\`; that folder is left alone and named by a banner.
+- Python and FastAPI backend with a React frontend, in one process at localhost.
+- Forgetting a project erases its local history and settings in the app, and never touches its files.
+
+## Running the code
+
+- `setup.cmd` creates `.venv` in the repository root and builds the frontend; Studio runs from `main`. The old plan worktrees were removed on 2026-11-19 (their branches are kept), and their git-ignored working notes are in `.superpowers\sdd\`. The tests need a short temp path; a long `--basetemp` makes some fail with `path_too_long`.
+- Python 3.14; pinned packages are in `pyproject.toml`.
+- Test: `<venv>\Scripts\python -m pytest -q` from the repository root, in PowerShell, never Git Bash.
+- Fast set, without real MiKTeX: `<venv>\Scripts\python -m pytest -q -m "not tex"`. Tests that install a package, use the real Recycle Bin or create a folder in the real OneDrive run only with `--run-miktex-install`, `--run-recycle-bin` or `--run-onedrive`, whatever `-m` says.
+- Serve: set `PYTHONPATH=backend`, then `python -m studio --root <dir>`. `--data-dir <folder>` keeps a trial run away from the real `%LOCALAPPDATA%\LocalLaTeXStudio`.
+- Frontend, from the repository root in PowerShell: tests `npm --prefix frontend test -- --run` (322 tests, about 150 s); build `npm --prefix frontend run build` (type check, then `frontend/dist`, which the backend serves). Rebuild after a frontend change before serving.
+
+## Facts about this laptop that the build code depends on
+
+Tested on 2026-11-01. MiKTeX 25.3 per-user install, latexmk 4.86a, Biber 2.20. Full evidence is in the spec's appendix.
+
+- **Never run TeX lookups without disabling the installer.** Use `--disable-installer` on engines and `--miktex-disable-installer` on `kpsewhich`. Until 2026-11-02 `[MPM]AutoInstall` was 2 (ask), which opened a blocking dialog even for `kpsewhich natbib.sty`.
+- **The user set MiKTeX auto-install to Never on 2026-11-02**, after a review build installed `fontname`: pdfLaTeX and XeLaTeX start `miktex-maketfm` for a missing font without passing on `--disable-installer`, and no per-run switch exists. With Never, a missing font fails in a few seconds with no dialog. The app warns on every build if the setting isn't Never; never change it from code.
+- MiKTeX's `latexmk.exe` launcher strips literal `"` from its arguments, so a tool path with a space breaks the build unless it is passed through latexmk's `-e` code (done on `main`). This laptop's MiKTeX path has no space.
+- **Never run compiles from Git Bash.** Under it, BibTeX couldn't find the project's bibliography, and MiKTeX installed an unrelated package to supply a same-named file.
+- Standard compile command: spec section C.4. All three engines with both bibliography tools pass.
+- `--max-print-line=10000` works for pdfLaTeX and XeLaTeX. LuaLaTeX rejects it and wraps lines.
+- Biber fails if the output path has a non-ASCII character; a space is fine.
+- latexmk's exit code 0 doesn't mean citations resolved. Never set `BIBINPUTS`.
+- Killing latexmk orphans the engine, so kill through a Job Object.
+- Project `latexmkrc` runs as Perl unless `-norc` is passed.
+- `miktex packages remove` needs `--package-id-file`.
+- Plan 1 tests, and once a Plan 2 run, left a small `main.tex` in the user's Recycle Bin, disclosed to them.
+- `fontname` was installed by a Plan 2 review build on 2026-11-02; keeping or removing it is the user's call.
+
+## Known open items
+
+- Plan 2 follow-ups: the rest of the list is at the end of the Plan 2 ledger. (The spaced MiKTeX path item is fixed on `main`, see "Before publishing".)
+- OneDrive: no open item; the manual and real checks are recorded above.
+- Squash Plan 2's commits before publishing: commit `620e2a4` has the user's name in test logs.
+- Deferred Plan 1 findings: see the ledger. Relevant to Plan 2: `registry.py:229` relink keeps a manual root reached through a junction; refuse it before building from it.
+- Roadmap renumbered again (2026-11-28): Plans 5a, 5b, 5c are the installable app, the agent bridge and publishing; integration and crash tests are Plan 6.
+- Plan 5b open items: after a refused Undo or a failed Keep in the Changes tab, a later resolution of that change can move keyboard focus into the tab; `mylatex mcp` takes about 3 s to start (the SDK imports a web server); under agent apps built on the Python MCP SDK, a Studio the bridge started stops when the agent quits (Claude Code, Gemini CLI unaffected); about 30 frontend test files unstub globals before cleanup (caused one flake). The rest are in the Plan 5b ledger.
+- Plan 5a open items: an installed (pipx) copy can't find the source folder's old `Compiled PDFs` (build records hold no output paths), so pipx-first upgraders get no "earlier PDFs" banner (nothing is deleted there); the Save-as "ask" mode was checked only in the manual run; audit P2s: input borders below 3:1 contrast, the Rename preview shows old vs new only by strikethrough. The rest of the deferred minor findings are in the Plan 5a ledger.
+- Installing: `scripts\build_package.py` builds the wheel into `dist\`; `pipx install <wheel>` gives the `mylatex` command. pipx was installed for the user's Python on 2026-11-28 with their approval, and Studio 0.1.0 is installed with it on this laptop.
+- Phase 0 checks still open: spec's table of unresolved items.
+- Plan 4a audit leftovers (P2): the PDF toolbar wraps onto two rows at normal window sizes; the project list overflows by 1 px; a tab's "changed outside the app" state is an icon without words; the Compile options menu stays live while the backend is down.
+- Spec section "Notes for Plan 2 and Plan 3" lists contracts later plans must honour.
+- From the Plan 4a manual run: the missing-`\end{document}` wording is confirmed only for pdfLaTeX. (The new-version reload and the project override of `editor.wrap` were done in Plan 4b.) The rest of the deferred minor findings are in the Plan 4a ledger.
+- Plan 4b parked findings: removing or deleting a project in one window while typing in it in another can lose up to about 5 s of unsent typing in that window; the reconnect re-open (`POST /projects/open`) bumps "last opened" and could re-register a removed folder if the removal event was missed; tabbing through an unchanged setting clears an unrelated error on that row.
+- Plan 4b audit leftovers (P2): settings hints and sources not linked to their controls; History versions saved in the same minute look identical and the History panel shows about 1.5 rows; the Rename before/after change is hard to see and not exposed to assistive tech; Duplicate gives no feedback to keyboard or screen-reader users; the build-finished notice fades with its only action; Delete dialog wording; locked settings in This project scope look editable. Full list in the Plan 4b ledger and audit.
+- Plan 4b deferred minors: see the Plan 4b ledger (focus after Restore this version; create and open don't publish `projects.changed`; dismissed notices stay dismissed until reload; and the per-task lists).
+- The documented fast set (`-m "not tex"`) still starts real latexmk/pdflatex runs (about 12, seen 2026-11-18), so it is not free of MiKTeX.

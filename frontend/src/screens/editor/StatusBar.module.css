@@ -1,0 +1,33 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-4);
+  flex: none;
+  height: var(--h-statusbar);
+  padding: 0 var(--space-3);
+  background: var(--bg-panel);
+  border-top: 1px solid var(--border-subtle);
+  color: var(--text-secondary);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+}
+.build { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-primary); }
+.ok { color: var(--success); }
+.bad { color: var(--error); }
+.spin { animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+.stop {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--accent-text);
+  font: inherit;
+  text-decoration: underline;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.engine { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.spacer { flex: 1; }
+.number { font-variant-numeric: tabular-nums; }
+.lost { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--error); font-weight: 600; }

@@ -1,0 +1,356 @@
+import { create, type StoreApi } from "zustand";
+import { api, ApiError } from "../api/client";
+import { createDraftSender, type DraftSender } from "../drafts/sender";
+import { historyActions, type HistoryVersion } from "./editorHistory";
+import { recoveryActions } from "./editorRecovery";
+import { saveActions } from "./editorSave";
+import { bodyOf, keptOf, nameOf, query, settled, tidy, why } from "./editorShared";
+import "./editorDisk"; // file.changed and reconnect: keeps open tabs in step with the disk
+
+export { query };
+
+export type Eol = "lf" | "crlf";
+
+/** A build problem placed on a line of an open file (spec 6.4). */
+export interface Marker {
+  line: number;
+  severity: "error" | "warning" | "info";
+  message: string;
+}
+
+export interface Tab {
+  /** The canonical project-relative path the API returned. */
+  path: string;
+  /** LF only, whatever the file uses on disk. */
+  text: string;
+  baseHash: string | null;
+  encoding: string;
+  eol: Eol;
+  unsaved: boolean;
+  /** The file changed on disk while this tab had unsaved edits; Ctrl+S will meet the conflict. */
+  diskChanged: boolean;
+  /**
+   * "conflict" and "deleted" wait for a choice in their views (spec 9). "unchecked": the stored drafts couldn't be read,
+   * so editing waits; a draft sent now could overwrite the crash-recovery copy. "history": an old version is shown read-only (`history`).
+   */
+  state: "normal" | "conflict" | "deleted" | "unchecked" | "history";
+  /** The old version shown while `state` is "history". */
+  history?: HistoryVersion;
+  cursor: { line: number; column: number };
+  scrollTop: number;
+  /** When the stored draft this tab came back from was written; the conflict and deleted views say so. */
+  draftAt?: string | null;
+}
+
+export interface TextFileOut {
+  path: string;
+  content: string;
+  hash: string;
+  encoding: string;
+  eol: Eol;
+}
+
+/** backend DraftOut (GET /projects/{id}/drafts) */
+export interface DraftOut {
+  path: string;
+  content: string;
+  base_hash: string | null;
+  saved_at?: string;
+}
+
+export type SaveResult = "saved" | "conflict";
+
+export interface EditorStore {
+  projectId: string | null;
+  tabs: Tab[];
+  /** Closed tabs whose unsaved edits are kept (they count as unsaved, and Compile saves them). */
+  closedUnsaved: string[];
+  active: string | null;
+  /** Problems per path from the latest build (Task 11 fills it). */
+  markers: Record<string, Marker[]>;
+  /** A request to put the cursor on a line of an open file; the editor takes it and clears it. */
+  jump: { path: string; line: number } | null;
+  drafts: { diskFull: boolean; lastStoredAt: number | null };
+  /** The last open or save failure, shown under the tabs until dismissed. */
+  error: string | null;
+  enter: (projectId: string) => void;
+  /** Sends pending drafts and closes every tab (project switch or the project list). */
+  leave: () => void;
+  open: (path: string) => Promise<void>;
+  activate: (path: string) => void;
+  /** Opens the file if needed, shows it and moves the cursor to `line` (1-based). */
+  goTo: (path: string, line: number) => Promise<void>;
+  clearJump: () => void;
+  close: (path: string) => void;
+  setText: (path: string, text: string) => void;
+  setView: (path: string, view: { cursor?: Tab["cursor"]; scrollTop?: number }) => void;
+  save: (path: string) => Promise<SaveResult>;
+  saveAll: () => Promise<SaveResult>;
+  dismissError: () => void;
+  /** Reads a file into a tab: from the kept copy of a closed unsaved tab, else from disk and the stored drafts. */
+  loadTab: (projectId: string, path: string) => Promise<Tab>;
+  /** Retry for an "unchecked" tab: reads the drafts again. */
+  recheck: (path: string) => Promise<void>;
+  /** Adds the tabs a restore built (unless the project changed meanwhile) and shows `active`. */
+  restoreTabs: (projectId: string, tabs: Tab[], active: string | null) => void;
+  /** Conflict view: your text on top of the file now on disk, as unsaved edits. */
+  keepMine: (path: string, diskHash: string) => void;
+  /** Conflict view: the draft goes and the file's text comes in. */
+  takeFile: (path: string) => Promise<void>;
+  /** Writes the tab's text to a new file at `newPath`; refused (409) if that file exists. */
+  saveCopy: (path: string, newPath: string) => Promise<void>;
+  /** Deleted view: writes the text back to its path as a new file. */
+  recreate: (path: string) => Promise<SaveResult>;
+  /** Deleted view: deletes the stored draft and closes the tab. */
+  discardDraft: (path: string) => Promise<void>;
+  markDeleted: (path: string) => void;
+  /** History tab: shows version `entryId` of the file read-only in its tab. */
+  viewVersion: (path: string, entryId: string) => Promise<void>;
+  /** History view: back to the current text. */
+  leaveHistory: (path: string) => void;
+  /** History view: writes the shown version over the file (see editorHistory). */
+  restoreVersion: (path: string) => Promise<SaveResult>;
+  /** A file or folder was renamed from `from` to `to`: clean tabs below it (open or kept) follow; their markers go. */
+  retarget: (from: string, to: string) => void;
+}
+
+/** What the save and recovery actions share with the store. */
+export interface EditorCtx {
+  get: () => EditorStore;
+  set: StoreApi<EditorStore>["setState"];
+  tabOf: (path: string) => Tab | undefined;
+  patch: (path: string, change: Partial<Tab> | ((t: Tab) => Partial<Tab>)) => void;
+  sender: () => DraftSender | null;
+  closed: () => Map<string, Tab>;
+  /** The draft of `path` was dropped for a write that did not happen: queue it again (from the kept copy if the tab closed). */
+  requeue: (path: string) => void;
+  /** Waits until no save holds any of `paths`, then holds them all: one save per path at a time. */
+  hold: (paths: string[]) => Promise<() => void>;
+}
+
+/** Above this, a draft can't go with `keepalive` (the browser's 64 KB limit). */
+const KEEPALIVE_MAX_CHARS = 60_000;
+
+let sender: DraftSender | null = null;
+/** This project's tabs as they were when closed (or left): an unsaved one reopens from here, and its drafts carry its hash. */
+let closed: Map<string, Tab> = new Map();
+/** Saves in flight per path; a draft for the path waits for its save, so it carries the new base hash. */
+const saving = new Map<string, Promise<void>>();
+const opening = new Map<string, Promise<void>>();
+
+/** A save of `path` is in flight: its answer, not a file event, decides the tab's state. */
+export const isSaving = (path: string) => saving.has(path);
+
+export const useEditor = create<EditorStore>((set, get) => {
+  const tabOf = (path: string) => get().tabs.find((t) => t.path === path);
+  const patch: EditorCtx["patch"] = (path, change) =>
+    set((s) => ({ tabs: s.tabs.map((t) => (t.path === path ? tidy({ ...t, ...(typeof change === "function" ? change(t) : change) }) : t)) }));
+
+  function makeSender(projectId: string, kept: Map<string, Tab>): DraftSender {
+    return createDraftSender({
+      put: async (path, text, keepalive) => {
+        await saving.get(path);
+        const st = get();
+        const t = (st.projectId === projectId ? st.tabs.find((x) => x.path === path) : undefined) ?? kept.get(path);
+        if (!t) return;
+        await api.put(`/projects/${projectId}/draft`, bodyOf(t, text), { keepalive: keepalive && text.length < KEEPALIVE_MAX_CHARS });
+      },
+      onSent: (_path, at) => set({ drafts: { diskFull: false, lastStoredAt: at } }),
+      onFailed: (_path, e) => {
+        if (e instanceof ApiError && e.code === "disk_full") set((st) => ({ drafts: { ...st.drafts, diskFull: true } }));
+      },
+    });
+  }
+
+  function requeue(path: string) {
+    const t = tabOf(path) ?? closed.get(path);
+    if (t?.unsaved) sender?.edited(path, t.text);
+  }
+
+  async function hold(paths: string[]): Promise<() => void> {
+    while (paths.some((p) => saving.has(p))) await Promise.all(paths.map((p) => saving.get(p)));
+    let release!: () => void;
+    const gate = new Promise<void>((r) => (release = r));
+    for (const p of paths) saving.set(p, gate);
+    return () => {
+      for (const p of paths) if (saving.get(p) === gate) saving.delete(p);
+      release();
+    };
+  }
+
+  /** The kept copies of a project; their unsaved paths are mirrored in the store's `closedUnsaved`. */
+  function keptTabs(): Map<string, Tab> {
+    const sync = () => {
+      if (map !== closed || get().projectId === null) return;
+      set({ closedUnsaved: [...map.values()].filter((t) => t.unsaved).map((t) => t.path) });
+    };
+    const map = new (class extends Map<string, Tab> {
+      override set(path: string, tab: Tab) {
+        super.set(path, tab);
+        sync();
+        return this;
+      }
+      override delete(path: string) {
+        const had = super.delete(path);
+        if (had) sync();
+        return had;
+      }
+    })();
+    return map;
+  }
+
+  const ctx: EditorCtx = { get, set, tabOf, patch, sender: () => sender, closed: () => closed, requeue, hold };
+
+  return {
+    projectId: null,
+    tabs: [],
+    closedUnsaved: [],
+    active: null,
+    markers: {},
+    jump: null,
+    drafts: { diskFull: false, lastStoredAt: null },
+    error: null,
+
+    enter: (projectId) => {
+      if (get().projectId === projectId) return;
+      get().leave();
+      closed = keptTabs();
+      sender = makeSender(projectId, closed);
+      set({ projectId, closedUnsaved: [] });
+    },
+
+    leave: () => {
+      for (const t of get().tabs) closed.set(t.path, keptOf(t));
+      sender?.flush();
+      sender?.dispose();
+      sender = null;
+      set({ projectId: null, tabs: [], closedUnsaved: [], active: null, markers: {}, jump: null, error: null });
+    },
+
+    open: async (path) => {
+      const projectId = get().projectId;
+      if (!projectId) return;
+      if (tabOf(path)) return get().activate(path);
+      let job = opening.get(path);
+      if (!job) {
+        job = (async () => {
+          try {
+            const tab = await get().loadTab(projectId, path);
+            if (get().projectId !== projectId) return;
+            if (!tabOf(tab.path)) {
+              closed.delete(tab.path);
+              set((s) => ({ tabs: [...s.tabs, tab] }));
+            }
+            get().activate(tab.path);
+          } catch (e) {
+            const reason = e instanceof ApiError && e.code === "not_text" ? "it isn't a text file" : why(e);
+            set({ error: `Couldn't open ${nameOf(path)}: ${reason}.` });
+          }
+        })().finally(() => opening.delete(path));
+        opening.set(path, job);
+      }
+      await job;
+    },
+
+    activate: (path) => {
+      const prev = get().active;
+      if (prev === path || !tabOf(path)) return;
+      if (prev) sender?.flush(prev); // spec 9: a tab switch sends the draft at once
+      set({ active: path });
+    },
+
+    goTo: async (path, line) => {
+      await get().open(path);
+      if (tabOf(path)) set({ jump: { path, line } });
+    },
+
+    clearJump: () => set({ jump: null }),
+
+    close: (path) => {
+      const { tabs, active } = get();
+      const at = tabs.findIndex((t) => t.path === path);
+      if (at < 0) return;
+      const tab = tabs[at];
+      if (tab.unsaved) closed.set(path, keptOf(tab));
+      else closed.delete(path);
+      sender?.flush(path); // an unsaved tab keeps its draft, and reopens from the kept copy
+      const rest = tabs.filter((t) => t.path !== path);
+      const next = active === path ? (rest[at - 1] ?? rest[at] ?? null)?.path ?? null : active;
+      set((s) => {
+        const markers = { ...s.markers };
+        delete markers[path];
+        return { tabs: rest, active: next, markers };
+      });
+    },
+
+    setText: (path, text) => {
+      const t = tabOf(path);
+      // A conflict or an unchecked tab takes no edits: its choice (or Retry) comes first.
+      if (!t || t.text === text || t.state === "conflict" || t.state === "unchecked") return;
+      patch(path, { text, unsaved: true });
+      sender?.edited(path, text);
+    },
+
+    setView: (path, view) => patch(path, view),
+
+    retarget: (from, to) => {
+      const moved = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
+      for (const [p, t] of [...closed]) {
+        const n = moved(p);
+        if (n === null || t.unsaved) continue;
+        closed.delete(p);
+        closed.set(n, { ...t, path: n });
+      }
+      set((s) => {
+        const markers = { ...s.markers };
+        for (const p of Object.keys(markers)) if (moved(p) !== null) delete markers[p];
+        const tabs = s.tabs.map((t) => {
+          const n = moved(t.path);
+          return n === null || t.unsaved ? t : { ...t, path: n };
+        });
+        const n = s.active === null ? null : moved(s.active);
+        const active = n !== null && tabs.some((t) => t.path === n) ? n : s.active;
+        return { tabs, markers, active };
+      });
+    },
+
+    ...saveActions(ctx),
+    ...recoveryActions(ctx),
+    ...historyActions(ctx),
+
+    dismissError: () => set({ error: null }),
+  };
+});
+
+/** The commands the editor screen's keys and menus call. */
+export function saveActive() {
+  const { active, save } = useEditor.getState();
+  if (active) void save(active).catch(() => {});
+}
+
+/** Sends every pending draft and waits for it; false when some text is still unsent or in flight. */
+export function flushDrafts(): Promise<boolean> {
+  return sender ? sender.flushAll() : Promise.resolve(true);
+}
+
+export function saveAllTabs() {
+  void useEditor.getState().saveAll().catch(() => {});
+}
+
+export function openFile(path: string) {
+  void useEditor.getState().open(path);
+}
+
+/** The first unsaved file, open or closed, that waits for a choice in its view (conflict, deleted, unchecked); saveAll stops at it. */
+export function needsDecision(): string | null {
+  const open = useEditor.getState().tabs;
+  const kept = [...closed.values()].filter((t) => !open.some((o) => o.path === t.path));
+  return [...open, ...kept].find((t) => t.unsaved && !settled(t))?.path ?? null;
+}
+
+/** Every unsaved text in this window: open tabs, then closed tabs whose edits are kept (the down bar's rescue copy). */
+export function unsavedTexts(): { path: string; text: string }[] {
+  const open = useEditor.getState().tabs.filter((t) => t.unsaved);
+  const kept = [...closed.values()].filter((t) => t.unsaved && !open.some((o) => o.path === t.path));
+  return [...open, ...kept].map((t) => ({ path: t.path, text: t.text }));
+}

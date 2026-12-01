@@ -1,0 +1,91 @@
+:root {
+  --font-ui: "IBM Plex Sans", sans-serif;
+  --font-code: "IBM Plex Mono", monospace;
+  --code-size: 13px;
+
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-6: 24px;
+
+  --h-topbar: 40px;
+  --h-header: 32px;
+  --h-row: 24px;
+  --h-project-row: 36px;
+  --h-statusbar: 24px;
+  --h-button-sm: 24px;
+  --h-button-md: 28px;
+
+  --radius-sm: 3px;
+  --radius-button: 4px;
+  --radius-menu: 6px;
+  --radius-dialog: 8px;
+
+  --motion-fast: 100ms;
+  --motion-normal: 150ms;
+
+  color-scheme: light;
+}
+
+:root.dark {
+  color-scheme: dark;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg-app);
+  color: var(--text-primary);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  line-height: 1.4;
+  caret-color: var(--accent);
+}
+
+input,
+textarea,
+button,
+select {
+  font: inherit;
+  caret-color: var(--accent);
+}
+
+::selection {
+  background: var(--text-selection);
+}
+
+* {
+  scrollbar-color: var(--border-strong) transparent;
+  scrollbar-width: thin;
+}
+
+:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}
+
+select {
+  background: var(--bg-editor);
+  color: var(--text-primary);
+}

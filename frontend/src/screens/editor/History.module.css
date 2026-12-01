@@ -1,0 +1,32 @@
+/* The History tab of the bottom panel (spec 9). */
+.note { margin: 0; padding: var(--space-4); color: var(--text-secondary); }
+
+.list { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: var(--space-1) 0; }
+.day {
+  margin: var(--space-2) 0 var(--space-1);
+  padding: 0 var(--space-3);
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-weight: 600;
+}
+.items { margin: 0; padding: 0; list-style: none; }
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  width: 100%;
+  padding: var(--space-1) var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text-primary);
+  text-align: left;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.row:hover:not(:disabled) { background: var(--bg-hover); }
+.row[aria-current="true"] { background: var(--bg-selected); font-weight: 600; }
+.row:disabled { color: var(--text-secondary); cursor: default; }
+.row:focus-visible { outline-offset: -2px; }
+.time { font-variant-numeric: tabular-nums; }
+.size { color: var(--text-secondary); font-variant-numeric: tabular-nums; }

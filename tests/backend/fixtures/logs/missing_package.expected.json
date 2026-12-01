@@ -1,0 +1,44 @@
+{
+ "pdflatex": [
+  {
+   "severity": "error",
+   "category": "missing_package",
+   "file": "main.tex",
+   "line": null
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "main.tex",
+   "line": 3
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "error",
+   "category": "missing_package",
+   "file": "main.tex",
+   "line": null
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "main.tex",
+   "line": 3
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "error",
+   "category": "missing_package",
+   "file": "main.tex",
+   "line": null
+  },
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "main.tex",
+   "line": 3
+  }
+ ]
+}

@@ -1,0 +1,105 @@
+import sqlite3
+
+import pytest
+
+from studio.db import connect, migrate
+from studio.errors import Conflict
+
+
+def test_migrate_fresh_creates_tables(conn):
+    names = {r["name"] for r in conn.execute("select name from sqlite_master where type='table'")}
+    assert {"projects", "root_files", "settings", "history_entries"} <= names
+    assert conn.execute("pragma user_version").fetchone()[0] == 3
+
+
+def test_migrate_is_idempotent(conn):
+    assert migrate(conn) == 3
+
+
+def test_migrate_applies_only_newer_scripts(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "0001_a.sql").write_text("create table a(x);")
+    c = connect(tmp_path / "t.db")
+    try:
+        assert migrate(c, d) == 1
+        (d / "0002_b.sql").write_text("create table b(x);")
+        assert migrate(c, d) == 2
+        assert c.execute("select count(*) from sqlite_master where name in ('a','b')").fetchone()[0] == 2
+    finally:
+        c.close()
+
+
+def test_failed_migration_rolls_back(tmp_path):
+    d = tmp_path / "m"
+    d.mkdir()
+    (d / "0001_bad.sql").write_text("create table ok(x); not valid sql;")
+    c = connect(tmp_path / "t.db")
+    try:
+        with pytest.raises(sqlite3.Error):
+            migrate(c, d)
+        assert c.execute("pragma user_version").fetchone()[0] == 0
+        assert c.execute("select count(*) from sqlite_master where name='ok'").fetchone()[0] == 0
+    finally:
+        c.close()
+
+
+def test_foreign_keys_enabled(conn):
+    assert conn.execute("pragma foreign_keys").fetchone()[0] == 1
+
+
+def test_errors_carry_codes():
+    e = Conflict("x", {"disk_hash": None})
+    assert (e.code, e.status, e.detail) == ("conflict", 409, {"disk_hash": None})
+
+def test_migration_2_adds_build_tables(conn):
+    names = {r["name"] for r in conn.execute("select name from sqlite_master where type='table'")}
+    assert {"builds", "problems"} <= names
+
+
+def test_migration_3_adds_agent_changes(conn):
+    conn.execute("insert into projects (id,path,name,output_slug,created_at,last_opened_at) values ('p','C:/p','p','p','t','t')")
+    row = ("c", "p", "a.tex", "s", "Claude", "agent-claude", "r", "t", "old", "new", 1, 1, 1, 0)
+    sql = ("insert into agent_changes (id,project_id,rel_path,session_id,label,colour,reason,created_at,"
+           "before_text,after_text,start_line,end_line,occurrences,occurrence,state) "
+           "values (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute(sql, (*row, "maybe"))
+    conn.execute(sql, (*row, "pending"))
+    conn.execute("delete from projects where id='p'")
+    assert conn.execute("select count(*) from agent_changes").fetchone()[0] == 0
+
+
+def test_deleting_a_project_cascades_to_builds_and_problems(conn):
+    conn.execute("insert into projects (id,path,name,output_slug,created_at,last_opened_at) values ('p','C:/p','p','p','t','t')")
+    conn.execute("insert into builds (id,project_id,root,engine,status,created_at) values ('b','p','main.tex','pdflatex','queued','t')")
+    conn.execute("insert into problems (build_id,severity,category,message) values ('b','error','latex_error','m')")
+    conn.execute("delete from projects where id='p'")
+    assert conn.execute("select count(*) from problems").fetchone()[0] == 0
+
+
+def test_bad_status_rejected(conn):
+    conn.execute("insert into projects (id,path,name,output_slug,created_at,last_opened_at) values ('p','C:/p','p','p','t','t')")
+    with pytest.raises(sqlite3.IntegrityError):
+        conn.execute("insert into builds (id,project_id,root,engine,status,created_at) values ('b','p','m','pdflatex','nope','t')")
+
+
+def test_previews_path_created(paths):
+    assert paths.previews == paths.data / "previews" and paths.previews.is_dir()
+
+
+@pytest.mark.parametrize("name,status,code", [
+    ("NoRootFile", 400, "no_root_file"),
+    ("PathTooLong", 400, "path_too_long"),
+    ("InvalidEngine", 400, "invalid_engine"),
+    ("TexNotFound", 503, "tex_not_found"),
+    ("OutputNotOwned", 409, "output_not_owned"),
+    ("BuildNotFound", 404, "build_not_found"),
+    ("NoPdf", 404, "no_pdf"),
+    ("PackageInstallFailed", 502, "package_install_failed"),
+    ("PackageFileNotAllowed", 400, "package_file_not_allowed"),
+])
+def test_build_errors_carry_codes(name, status, code):
+    import studio.errors as errors
+    e = getattr(errors, name)("m")
+    assert (e.status, e.code) == (status, code)

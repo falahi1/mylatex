@@ -1,0 +1,62 @@
+{
+ "pdflatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 3
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 4
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 3
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 4
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "error",
+   "category": "latex_error",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 3
+  },
+  {
+   "severity": "warning",
+   "category": "undefined_reference",
+   "file": "a_rather_long_directory_name_to_force_log_wrapping/another_rather_long_directory_name_for_wrapping/and_yet_a_third_long_directory_name_to_force_three_segment_wrapping/chapter.tex",
+   "line": 4
+  },
+  {
+   "severity": "warning",
+   "category": "latex_warning",
+   "file": "main.tex",
+   "line": null
+  }
+ ]
+}

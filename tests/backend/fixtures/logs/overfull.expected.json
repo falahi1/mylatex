@@ -1,0 +1,44 @@
+{
+ "pdflatex": [
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 7
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 7
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 5
+  },
+  {
+   "severity": "warning",
+   "category": "overfull",
+   "file": "main.tex",
+   "line": 7
+  }
+ ]
+}

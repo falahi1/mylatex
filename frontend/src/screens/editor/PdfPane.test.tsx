@@ -1,0 +1,226 @@
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
+import { act, screen, waitFor, within } from "@testing-library/react";
+import { userEvent } from "@testing-library/user-event";
+import type { Problem } from "../../api/types";
+import { useProblemsUi } from "../../problems";
+import { useNotices } from "../Notices";
+import { useBuild } from "../../stores/build";
+import { useConnection } from "../../stores/connection";
+import { useEditor } from "../../stores/editor";
+import { renderEditor } from "../../test/editor";
+
+/** Pages in the PDF each url names; pdf.js is replaced at the getDocument boundary. */
+const counts: Record<string, number> = {};
+vi.mock("pdfjs-dist", () => ({
+  GlobalWorkerOptions: {},
+  getDocument: ({ url }: { url: string }) => ({
+    destroy: async () => {},
+    promise: Promise.resolve({
+      numPages: counts[url] ?? 1,
+      getPage: async () => ({
+        getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+        render: () => ({ promise: Promise.resolve(), cancel() {} }),
+        cleanup: () => true,
+      }),
+      destroy: async () => {},
+    }),
+  }),
+}));
+
+const A = "/api/v1/builds/b1/pdf";
+const B = "/api/v1/builds/b2/pdf";
+const finished = (over: object = {}) => ({ at: "2026-11-08T14:07:00", durationMs: 2400, errors: 1, warnings: 0, ...over });
+const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+const prob = (over: Partial<Problem> = {}): Problem => ({
+  severity: "error",
+  category: "latex_error",
+  file: "main.tex",
+  line: 3,
+  message: "Undefined control sequence.",
+  raw_excerpt: "",
+  detail: null,
+  ...over,
+});
+const set = (s: Partial<ReturnType<typeof useBuild.getState>>) => act(() => useBuild.setState(s));
+const pageField = () => screen.getByRole("textbox", { name: "Page" }) as HTMLInputElement;
+const zoomField = () => screen.getByRole("combobox", { name: "Zoom" }) as HTMLSelectElement;
+
+beforeEach(() => {
+  useBuild.getState().leave();
+  counts[A] = 10;
+  counts[B] = 10;
+});
+afterEach(() => {
+  useBuild.getState().leave();
+  useConnection.getState().reportSuccess();
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+async function open(routes: Record<string, unknown> = {}) {
+  const r = renderEditor({ routes });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(async () => {});
+  return r;
+}
+
+test("pdf pane keeps page and zoom across reloads", async () => {
+  const user = userEvent.setup();
+  await open();
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, lastGoodAt: "2026-11-08T14:02:00", finished: finished({ errors: 0 }) });
+  await waitFor(() => expect(screen.getByText("/ 10")).toBeInTheDocument());
+  expect(useBuild.getState().finished?.pages).toBe(10);
+
+  await user.clear(pageField());
+  await user.type(pageField(), "4{Enter}");
+  await user.selectOptions(zoomField(), "150");
+  expect(pageField().value).toBe("4");
+
+  set({ buildId: "b2", lastGoodPdfUrl: B, finished: finished({ at: "2026-11-08T14:09:00", errors: 0 }) });
+  await waitFor(() => expect(useBuild.getState().finished?.pages).toBe(10));
+  expect(pageField().value).toBe("4");
+  expect(zoomField().value).toBe("150");
+});
+
+test("pdf pane clamps to the last page when the new PDF is shorter", async () => {
+  const user = userEvent.setup();
+  counts[B] = 3;
+  await open();
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await waitFor(() => expect(screen.getByText("/ 10")).toBeInTheDocument());
+  await user.clear(pageField());
+  await user.type(pageField(), "8{Enter}");
+  expect(pageField().value).toBe("8");
+
+  set({ buildId: "b2", lastGoodPdfUrl: B, finished: finished({ at: "2026-11-08T14:09:00", errors: 0 }) });
+  await waitFor(() => expect(screen.getByText("/ 3")).toBeInTheDocument());
+  expect(pageField().value).toBe("3");
+  expect(useBuild.getState().finished?.pages).toBe(3);
+});
+
+test("pdf pane: failure strip copy, Go to error jumps to the first error", async () => {
+  const user = userEvent.setup();
+  await open();
+  const goTo = vi.fn(async () => {});
+  useEditor.setState({ goTo });
+  act(() => useProblemsUi.getState().setFiles(["main.tex"]));
+  set({
+    state: "failed",
+    buildId: "b3",
+    lastGoodPdfUrl: A,
+    lastGoodAt: "2026-11-08T14:02:00",
+    finished: finished(),
+    problems: [prob({ severity: "warning", line: 1, message: "Overfull-ish" }), prob({ line: 7 })],
+  });
+  const text = `Last build failed at ${clock("2026-11-08T14:07:00")}. Showing the last good build, from ${clock("2026-11-08T14:02:00")}.`;
+  const el = await screen.findByText((_, node) => node?.tagName === "P" && node.textContent === text);
+  expect(el.closest("[role=status]")).not.toBeNull();
+  await user.click(screen.getByRole("button", { name: "Go to error (F8)" }));
+  expect(goTo).toHaveBeenCalledWith("main.tex", 7);
+  // The PDF is still there under the strip.
+  await waitFor(() => expect(screen.getByText("/ 10")).toBeInTheDocument());
+});
+
+test("pdf pane: failed with no good PDF shows the summary and the first error instead of a page", async () => {
+  await open();
+  set({ state: "failed", buildId: "b3", finished: finished(), problems: [prob({ message: "Missing $ inserted." })] });
+  const pane = within(screen.getByRole("region", { name: "PDF preview" }));
+  expect(await pane.findByText("Missing $ inserted.")).toBeInTheDocument();
+  expect(pane.getByText(/Last build failed/)).toBeInTheDocument();
+  expect(screen.queryByRole("textbox", { name: "Page" })).not.toBeInTheDocument();
+});
+
+test("pdf pane: no PDF yet hides page controls", async () => {
+  await open();
+  const pane = screen.getByRole("region", { name: "PDF preview" });
+  expect(pane).toHaveTextContent("No PDF yet. Press Ctrl+Enter to compile main.tex.");
+  expect(screen.queryByRole("textbox", { name: "Page" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("combobox", { name: "Zoom" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Open in reader" })).not.toBeInTheDocument();
+});
+
+test("save pdf disabled before a good build", async () => {
+  await open();
+  const button = screen.getByRole("button", { name: "Save PDF" });
+  expect(button).toBeDisabled();
+  expect(button).toHaveAttribute("title", "Nothing to save yet. Compile first.");
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save PDF" })).toBeEnabled());
+  expect(screen.getByRole("button", { name: "Save PDF" })).toHaveAttribute("title", "Save PDF");
+});
+
+const noticeTexts = () => useNotices.getState().items.map((i) => i.text);
+
+test("save pdf shows the saved notice", async () => {
+  const user = userEvent.setup();
+  useNotices.setState({ items: [] });
+  const { api } = await open({ "POST /builds/b1/save-pdf": { saved: "C:\\Users\\a\\Documents\\LaTeX\\thesis\\thesis.pdf" } });
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await user.click(await screen.findByRole("button", { name: "Save PDF" }));
+  await waitFor(() => expect(noticeTexts()).toEqual(["Saved thesis.pdf to C:\\Users\\a\\Documents\\LaTeX\\thesis."]));
+  expect(api.keys()).toContain("POST /builds/b1/save-pdf");
+});
+
+test("save pdf says nothing when the dialog was cancelled", async () => {
+  const user = userEvent.setup();
+  useNotices.setState({ items: [] });
+  const { api } = await open({ "POST /builds/b1/save-pdf": { cancelled: true } });
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await user.click(await screen.findByRole("button", { name: "Save PDF" }));
+  await waitFor(() => expect(api.keys()).toContain("POST /builds/b1/save-pdf"));
+  await waitFor(() => expect(screen.getByRole("button", { name: "Save PDF" })).toBeEnabled());
+  expect(noticeTexts()).toEqual([]);
+});
+
+test("save pdf locked shows \"Nothing was saved: thesis.pdf is open in another program. Close it, then Save PDF again.\"", async () => {
+  const user = userEvent.setup();
+  const text = "Nothing was saved: thesis.pdf is open in another program. Close it, then Save PDF again.";
+  await open({ "POST /builds/b1/save-pdf": () => new Response(JSON.stringify({ code: "file_locked", message: text }), { status: 423 }) });
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await user.click(await screen.findByRole("button", { name: "Save PDF" }));
+  expect(await screen.findByText(text)).toBeInTheDocument();
+});
+
+test("save pdf: closing the window while the dialog is open closes the dialog", async () => {
+  const user = userEvent.setup();
+  const { api, unmount } = await open({
+    "POST /builds/b1/save-pdf": () => new Promise<Response>(() => {}),
+    "POST /dialog/folder/cancel": () => new Response(null, { status: 204 }),
+  });
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await user.click(await screen.findByRole("button", { name: "Save PDF" }));
+  await waitFor(() => expect(api.keys()).toContain("POST /builds/b1/save-pdf"));
+  unmount();
+  expect(api.keys()).toContain("POST /dialog/folder/cancel");
+});
+
+test("pdf pane: Open in reader shows the error text when the file is gone", async () => {
+  const user = userEvent.setup();
+  const { api } = await open({
+    "POST /builds/b1/open-pdf": () =>
+      new Response(JSON.stringify({ code: "not_found", message: "The PDF of this build no longer exists" }), { status: 404 }),
+  });
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await user.click(await screen.findByRole("button", { name: "Open in reader" }));
+  expect(await screen.findByText("The PDF of this build no longer exists")).toBeInTheDocument();
+  expect(api.keys()).toContain("POST /builds/b1/open-pdf");
+  // A polite notice, not an alert; the next successful load clears it.
+  const note = screen.getByText("The PDF of this build no longer exists").closest("[role]");
+  expect(note).toHaveAttribute("role", "status");
+  set({ buildId: "b2", lastGoodPdfUrl: B, finished: finished({ at: "2026-11-08T14:09:00", errors: 0 }) });
+  await waitFor(() => expect(screen.queryByText("The PDF of this build no longer exists")).not.toBeInTheDocument());
+});
+
+test("pdf pane: toolbar labels become icons below 1180 px (container query class present)", async () => {
+  await open();
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  const button = await screen.findByRole("button", { name: "Save PDF" });
+  // The icon button keeps its name and a tooltip; only the visible label is hidden by the query.
+  expect(button).toHaveAttribute("title", "Save PDF");
+  expect(button.querySelector("[data-label]")).not.toBeNull();
+  // The stylesheet's source text (the test runs from the frontend folder); no node types in the app's tsconfig.
+  const fsName = "node:fs";
+  const fs = (await import(/* @vite-ignore */ fsName)) as { readFileSync: (p: string, enc: string) => string };
+  const css = fs.readFileSync("src/screens/editor/PdfPane.module.css", "utf8");
+  expect(css).toMatch(/@container \(max-width: 1180px\)\s*\{[^}]*\[data-label\]\s*\{\s*display:\s*none/);
+});

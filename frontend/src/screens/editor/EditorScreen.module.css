@@ -1,0 +1,91 @@
+/* Narrow-window rules (spec 6.9) are container queries on this root; the tree's own rule is in EditorScreen.tsx. */
+.root {
+  container-type: inline-size;
+  container-name: editor;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  height: 100%;
+  background: var(--bg-app);
+}
+.root[hidden] { display: none; }
+
+.body { display: flex; flex: 1; min-height: 0; }
+
+.tree {
+  flex: none;
+  min-width: 0;
+  background: var(--bg-panel);
+  overflow: hidden;
+}
+
+.centre {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+}
+
+.editor {
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  background: var(--bg-editor);
+}
+.panel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+.code { flex: 1; min-height: 0; overflow: hidden; }
+.empty {
+  margin: 0;
+  padding: var(--space-6) var(--space-4);
+  color: var(--text-secondary);
+  text-align: center;
+}
+
+.bottom {
+  display: flex;
+  flex-direction: column;
+  flex: none;
+  min-height: 0;
+  background: var(--bg-panel);
+}
+
+.bottomPanel { display: flex; flex-direction: column; flex: 1; min-height: 0; }
+
+.header {
+  display: flex;
+  align-items: center;
+  flex: none;
+  height: var(--h-header);
+  border-bottom: 1px solid var(--border-subtle);
+}
+.tabs {
+  display: flex;
+  align-items: stretch;
+  align-self: stretch;
+}
+.tab {
+  position: relative;
+  padding: 0 var(--space-3);
+  border: 0;
+  background: transparent;
+  color: var(--text-secondary);
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.tab:hover { background: var(--bg-hover); color: var(--text-primary); }
+.tab[aria-selected="true"] { color: var(--text-primary); font-weight: 600; }
+.tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  left: var(--space-2);
+  right: var(--space-2);
+  bottom: 0;
+  height: 2px;
+  background: var(--accent-bar);
+}
+.tab:focus-visible { outline-offset: -2px; }
+
+.pdf { display: flex; flex-direction: column; flex: none; min-width: 0; background: var(--bg-pdf); }

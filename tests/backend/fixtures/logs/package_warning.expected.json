@@ -1,0 +1,26 @@
+{
+ "pdflatex": [
+  {
+   "severity": "warning",
+   "category": "package_warning",
+   "file": "main.tex",
+   "line": 3
+  }
+ ],
+ "xelatex": [
+  {
+   "severity": "warning",
+   "category": "package_warning",
+   "file": "main.tex",
+   "line": 3
+  }
+ ],
+ "lualatex": [
+  {
+   "severity": "warning",
+   "category": "package_warning",
+   "file": "main.tex",
+   "line": 3
+  }
+ ]
+}

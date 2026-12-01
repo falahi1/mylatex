@@ -1,0 +1,103 @@
+import { beforeEach, expect, test, vi } from "vitest";
+
+/** Pages in the PDF each url names; pdf.js itself is replaced at the getDocument boundary. */
+const counts: Record<string, number> = {};
+const cleanup = vi.fn();
+const cancel = vi.fn();
+const getDocument = vi.fn((opts: { url: string }) => {
+  const numPages = counts[opts.url] ?? 1;
+  const doc = {
+    numPages,
+    getPage: async () => ({
+      getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+      render: () => ({ promise: Promise.resolve(), cancel }),
+      cleanup,
+    }),
+    destroy: vi.fn(async () => {}),
+  };
+  return { promise: Promise.resolve(doc), destroy: vi.fn(async () => {}) };
+});
+vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {} }));
+
+import { createViewer } from "./viewer";
+
+beforeEach(() => {
+  getDocument.mockClear();
+  cleanup.mockClear();
+  cancel.mockClear();
+  counts["a.pdf"] = 10;
+  counts["b.pdf"] = 10;
+  counts["short.pdf"] = 3;
+});
+
+test("pdf viewer keeps page and zoom across reloads", async () => {
+  const v = createViewer(document.createElement("div"));
+  await v.load("a.pdf");
+  expect(v.pages).toBe(10);
+  v.setPage(4);
+  v.setZoom(150);
+  await v.load("b.pdf");
+  expect(v.page).toBe(4);
+  expect(v.zoom).toBe(150);
+  expect(v.pages).toBe(10);
+});
+
+test("pdf viewer clamps to the last page when the new PDF is shorter", async () => {
+  const v = createViewer(document.createElement("div"));
+  await v.load("a.pdf");
+  v.setPage(8);
+  await v.load("short.pdf");
+  expect(v.pages).toBe(3);
+  expect(v.page).toBe(3);
+  v.setPage(99);
+  expect(v.page).toBe(3);
+  v.setPage(0);
+  expect(v.page).toBe(1);
+});
+
+test("pdf viewer releases pages far from the view and keeps no settled tasks", async () => {
+  counts["long.pdf"] = 100;
+  const box = document.createElement("div");
+  // jsdom has no layout: page n sits at (n - 1) * 1000 px and is 900 px tall; the view is 800 px tall.
+  const page = (el: HTMLElement) => Number(el.dataset.page);
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? (page(this) - 1) * 1000 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? 900 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 800);
+  const v = createViewer(box, 100);
+  await v.load("long.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull());
+  box.scrollTop = 80000; // page 81
+  box.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(box.querySelector('[data-page="81"] canvas')).not.toBeNull());
+  expect(box.querySelector('[data-page="1"] canvas')).toBeNull();
+  expect(cleanup).toHaveBeenCalled();
+  expect(box.querySelectorAll("canvas").length).toBeLessThan(15);
+  // The rendered pages had finished, so releasing them cancelled nothing.
+  expect(cancel).not.toHaveBeenCalled();
+  vi.restoreAllMocks();
+});
+
+test("pdf viewer destroys the loading task when the first page cannot be read", async () => {
+  const destroy = vi.fn(async () => {});
+  getDocument.mockReturnValueOnce({
+    promise: Promise.resolve({ numPages: 1, getPage: async () => Promise.reject(new Error("bad pdf")), destroy: async () => {} }),
+    destroy,
+  } as never);
+  const v = createViewer(document.createElement("div"));
+  await expect(v.load("x.pdf")).rejects.toThrow("bad pdf");
+  expect(destroy).toHaveBeenCalled();
+});
+
+test("pdf viewer starts at the given zoom and one placeholder per page", async () => {
+  const box = document.createElement("div");
+  const v = createViewer(box, "fit-page");
+  expect(v.zoom).toBe("fit-page");
+  await v.load("a.pdf");
+  expect(box.querySelectorAll("[data-page]")).toHaveLength(10);
+  v.setZoom("fit-width");
+  expect(v.zoom).toBe("fit-width");
+});

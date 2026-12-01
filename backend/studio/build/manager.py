@@ -1,0 +1,785 @@
+"""Queue, run and classify compiles. One worker thread runs one build at a time."""
+import logging
+import os
+import posixpath
+import re
+import shutil
+import sqlite3
+import threading
+import time
+import uuid
+from collections import deque
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path, PurePosixPath
+
+from studio.analysis.magic import read_magic
+from studio.analysis.roots import read_prefix, scan_bib_resources, scan_bib_styles, scan_filecontents, scan_inputs
+from studio.build.command import ENGINES, CompileCommand, build_command, shadowing_program, unsupported_root_name
+from studio.build.outputs import check_path_limits, output_dir_for, prepare_output
+from studio.build.runner import RunOutcome, parse_pass, run_build
+from studio.build.store import (
+    create_build, get_build, prune_builds, save_problems, set_status,
+)
+from studio.config import AppPaths, usable_build_folder
+from studio.db import connect
+from studio.diagnostics.blg import parse_blg
+from studio.diagnostics.logparser import parse_log
+from studio.diagnostics.problems import Problem
+from studio.diagnostics.result import classify, counts, merge_problems
+from studio.errors import (
+    Conflict, FileLocked, InvalidEngine, NoRootFile, NotFound, ProjectShadowsTool, RootNameUnsupported,
+    StudioError,
+)
+from studio.files.cloud import unavailable_message, unfetched_inputs
+from studio.files.pathguard import canonical_rel, resolve_in_project
+from studio.projects.registry import get_project
+from studio.projects.settings import resolve_settings
+from studio.tex.env import auto_install_setting, require_tex
+from studio.tex.invoke import kpsewhich_argv, run_tool
+
+log = logging.getLogger(__name__)
+
+OUTPUT_FLUSH_S = 0.1
+CONSOLE_TAIL_CHARS = 4096  # how much of latexmk's console output a problem without a log keeps
+STOP_JOIN_S = 10.0
+FORGET_WAIT_S = 15.0  # how long forgetting a project waits for its running build to end
+MAX_LOOKUPS = 32  # bibliography names looked up in the TeX tree per build; any further ones are not checked
+LOOKUP_TIMEOUT_S = 10.0
+MAX_INPUT_DEPTH = 3  # \input and \include levels below the root file whose bibliography names are checked
+MAX_INPUT_FILES = 50  # files read for that, the root not counted
+_DOT_RELATIVE = re.compile(r"^\.{1,2}[\\/]")
+_DRIVE_OR_ROOT = re.compile(r"^(?:[A-Za-z]:/|/)")
+
+
+def project_relative_file(name: str | None, root_folder: str, project_root: Path,
+                          cache: dict | None = None) -> str | None:
+    """A file name as a log prints it, as a project-relative path with forward slashes.
+
+    A relative name is relative to the root file's folder (`root_folder`, project-relative). An absolute
+    name inside the project, which is how a file found through TEXINPUTS in the project root is
+    printed [T], is made relative to the project. Anything outside the project is left as printed.
+    With `cache`, each distinct name is resolved once.
+    """
+    if name is None:
+        return None
+    if cache is not None:
+        if name not in cache:
+            cache[name] = project_relative_file(name, root_folder, project_root)
+        return cache[name]
+    s = name.replace("\\", "/")
+    if _DRIVE_OR_ROOT.match(s):
+        # realpath also turns an 8.3 short name, which MiKTeX prints for a non-ANSI folder, into the long one.
+        full = os.path.realpath(s).replace("\\", "/")
+        for base in {str(project_root), str(Path(project_root).resolve())}:
+            prefix = os.path.normpath(base).replace("\\", "/").rstrip("/") + "/"  # a drive root ends in /
+            if full.lower().startswith(prefix.lower()):  # Windows paths ignore case
+                return full[len(prefix):]
+        return s
+    joined = posixpath.normpath(posixpath.join(root_folder, s))
+    return s if joined == ".." or joined.startswith("../") else joined
+
+
+class _Output:
+    """Buffers compile output and publishes it at most every OUTPUT_FLUSH_S."""
+
+    def __init__(self, manager: "BuildManager", build_id: str):
+        self._manager, self._build_id = manager, build_id
+        self._buf: list[str] = []
+        self._last = 0.0
+        self._tail: deque[str] = deque()  # the last CONSOLE_TAIL_CHARS or so of the output, in whole lines
+        self._tail_chars = 0
+
+    def __call__(self, line: str) -> None:
+        if (p := parse_pass(line)) is not None:
+            self._manager._publish("build.pass", {"build_id": self._build_id, "tool": p[0], "pass": p[1]})
+        self._tail.append(line[-CONSOLE_TAIL_CHARS:])
+        self._tail_chars += len(self._tail[-1])
+        while self._tail_chars > CONSOLE_TAIL_CHARS and len(self._tail) > 1:
+            self._tail_chars -= len(self._tail.popleft())
+        self._buf.append(line)
+        if time.monotonic() - self._last >= OUTPUT_FLUSH_S:
+            self.flush()
+
+    def tail(self) -> str:
+        return "".join(self._tail)
+
+    def flush(self) -> None:
+        if self._buf:
+            chunk, self._buf = "".join(self._buf), []
+            self._manager._publish("build.output", {"build_id": self._build_id, "chunk": chunk})
+        self._last = time.monotonic()
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def _line_count(project_root: Path, rel: str) -> int | None:
+    """The number of lines the editor shows for a project file (the last one may be empty), or None
+    if it is not a readable file in the project."""
+    try:
+        return resolve_in_project(project_root, rel, must_exist=True).read_bytes().count(b"\n") + 1
+    except (OSError, StudioError):
+        return None
+
+
+def _bib_rule_active(out_dir: Path, job_name: str) -> bool:
+    """Whether latexmk still has a BibTeX or Biber rule for this job. latexmk runs the tool first on the
+    old .aux, so after a bibliography is removed the .blg is new once more but is the old document's.
+    Without a readable record, assume it is."""
+    try:
+        text = (out_dir / f"{job_name}.fdb_latexmk").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return True
+    return re.search(r'^\["(?:bibtex|biber) ', text, re.M) is not None
+
+
+def _pdf_is_locked(pdf: Path) -> bool:
+    """Whether a program holds the PDF so that it cannot be written. Opens it without truncating."""
+    try:
+        os.close(os.open(pdf, os.O_WRONLY))
+    except PermissionError:
+        return True
+    except OSError:
+        return False
+    return False
+
+
+def _stamp(path: Path) -> tuple[int, int] | None:
+    """(mtime_ns, size) of a file, or None if it is absent. A file counts as written by a build only
+    if its stamp changed during the run."""
+    try:
+        st = path.stat()
+    except OSError:
+        return None
+    return st.st_mtime_ns, st.st_size
+
+
+_GENERATED = (".aux", ".toc", ".bbl", ".lof", ".lot", ".out", ".fls", ".fdb_latexmk")
+
+
+def _is_generated(file: str, out_dir: Path) -> bool:
+    """Whether a problem's file is one the build writes, not a source the user can open."""
+    if file.lower().endswith(_GENERATED):
+        return True
+    if not _DRIVE_OR_ROOT.match(file):
+        return False
+    try:
+        return Path(os.path.realpath(file)).is_relative_to(Path(os.path.realpath(out_dir)))
+    except (OSError, ValueError):
+        return False
+
+
+def _log_locked_in(console: str, log_name: str) -> bool:
+    """Whether the console says the log could not be written or read because another program holds it.
+    The engine wraps the message across lines [T], so they are joined first."""
+    joined = console.replace("\r", "").replace("\n", "")
+    name = re.escape(log_name)
+    return (re.search(r"I can't write on file `[^']*" + name + "'", joined) is not None
+            or re.search(r"Couldn't read log file '[^']*" + name + r"':\s*Permission denied", joined) is not None)
+
+
+def _latexmkrc_not_run(project_root: Path, root_rel: str, by_agent: bool = False) -> list[Problem]:
+    """An info problem for each latexmk configuration file that Restricted mode (-norc) does not run.
+    `by_agent`: the project is trusted but an AI agent started this build, which always runs Restricted."""
+    why = ("This build ran as Restricted because an AI agent started it, so {rel} wasn't used." if by_agent
+           else "{rel} was not run: the project is Restricted. Trust it to use it.")
+    parent = PurePosixPath(root_rel).parent.as_posix()
+    found = []
+    for folder in dict.fromkeys(("", "" if parent == "." else parent)):
+        for name in ("latexmkrc", ".latexmkrc"):
+            rel = f"{folder}/{name}" if folder else name
+            if (project_root / rel).is_file():
+                found.append(Problem("info", "latexmkrc_not_run", rel, None,
+                                     why.format(rel=rel),
+                                     detail={"file": rel}))
+    return found
+
+
+def _auto_install_problem(setting: str) -> list[Problem]:
+    """One warning unless MiKTeX is set to never install packages on the fly: pdfLaTeX and XeLaTeX start
+    miktex-maketfm for a missing font without an installer flag, so only this setting stops an install [T]."""
+    if setting == "never":
+        return []
+    state = ("could not be read" if setting == "unknown" else
+             "is on" if setting == "always" else "is set to ask")
+    return [Problem("warning", "miktex_auto_install_on", None, None,
+                    f"MiKTeX's automatic package installation {state}, so a missing font can open MiKTeX's "
+                    "install dialog or install a package. In MiKTeX Console, set Settings > General > "
+                    "\"Never install missing packages on-the-fly\".",
+                    detail={"auto_install": setting})]
+
+
+def _refuse_shadowing(project_root: Path, root_rel: str) -> None:
+    if (prog := shadowing_program(project_root, root_rel)) is not None:
+        raise ProjectShadowsTool(f"The project holds {prog}, which Windows could run in place of a TeX tool; "
+                                 "remove or rename it to build", {"file": prog})
+
+
+def in_tex_tree(name: str, kpsewhich: str, env: dict[str, str]) -> bool:
+    """Whether kpsewhich, with MiKTeX's installer off, finds `name` in the TeX tree: it printed the path
+    of a file that exists. Exit code and timeout are not used: once [T] a lookup that printed the path
+    and exited 0 still came back as not found. A lookup that cannot run counts as not found. A name relative
+    to the current folder ("./x.bib") is not looked up: kpsewhich would judge it against the app's working
+    folder, and the manager has already looked in the root's folder."""
+    if _DOT_RELATIVE.match(name):
+        return False
+    argv = kpsewhich_argv(name)
+    argv[0] = kpsewhich
+    try:
+        result = run_tool(argv, LOOKUP_TIMEOUT_S, env)
+    except OSError:
+        log.warning("kpsewhich could not be started for %s", name, exc_info=True)
+        return False
+    found = any(line.strip() and Path(line.strip()).is_file() for line in result.output.splitlines())
+    if not found and (result.returncode != 1 or result.timed_out):
+        log.warning("kpsewhich lookup of %s: exit %s, timed out %s, output %r", name, result.returncode,
+                    result.timed_out, result.output[:300])
+    return found
+
+
+@dataclass
+class _Prepared:
+    cmd: CompileCommand
+    settings: dict
+    engine: str
+    root: str
+    project_root: Path
+    preflight: list[Problem]
+    before: dict  # extension -> stamp of the output file before the run
+
+
+class BuildManager:
+    def __init__(self, paths: AppPaths, hub, runner=run_build):
+        self.paths = paths
+        self.hub = hub
+        self.runner = runner
+        self._lock = threading.Lock()
+        self._wake = threading.Condition(self._lock)
+        self._queue: deque[tuple[str, str]] = deque()  # (build_id, project_id)
+        self._current: tuple[str, str] | None = None
+        self._cancels: dict[str, threading.Event] = {}
+        self._t0: dict[str, float] = {}
+        self._trust_override: dict[str, str] = {}  # build_id -> trust level that replaces the project's
+        self._thread: threading.Thread | None = None
+        self._stopping = False
+        self._forgotten: set[str] = set()  # projects whose builds must leave no result
+        self.after_build: Callable[[str], None] | None = None  # (project_id) on its own thread after each build
+
+    # ---- public API -------------------------------------------------------------------------
+
+    def start(self) -> None:
+        with self._lock:
+            if self._thread is not None:
+                return
+            self._stopping = False
+            self._thread = threading.Thread(target=self._work, name="build-worker", daemon=True)
+            self._thread.start()
+
+    def busy(self) -> bool:
+        """A build is running or queued."""
+        with self._lock:
+            return self._current is not None or bool(self._queue)
+
+    def busy_projects(self) -> set[str]:
+        """The projects with a build running or queued."""
+        with self._lock:
+            ids = {project_id for _, project_id in self._queue}
+            if self._current is not None:
+                ids.add(self._current[1])
+            return ids
+
+    def stop(self) -> None:
+        with self._lock:
+            self._stopping = True
+            try:
+                conn = connect(self.paths.db_file)
+                try:
+                    for build_id, _ in list(self._queue):
+                        self._cancel_locked(build_id, conn)
+                finally:
+                    conn.close()
+            except Exception:
+                log.exception("could not cancel the queued builds")
+            for ev in self._cancels.values():
+                ev.set()
+            self._wake.notify_all()
+            thread = self._thread
+        if thread is not None:
+            thread.join(STOP_JOIN_S)
+        self._thread = None
+
+    def request_build(self, project_id: str, root: str | None, engine: str | None, *,
+                      trust_override: str | None = None) -> str:
+        """Queue a build. `trust_override` runs this build at that trust level whatever the project's (an agent's
+        compile is always "restricted"); the project's own setting is untouched."""
+        conn = connect(self.paths.db_file)
+        try:
+            self._refuse_if_forgotten(project_id)
+            project = get_project(conn, project_id)
+            settings = resolve_settings(conn, self.paths, project_id)
+            chosen = root or project.default_root
+            if not chosen:
+                raise NoRootFile("This project has no root file", {"project_id": project_id})
+            if engine is not None and engine not in ENGINES:
+                raise InvalidEngine("Unknown engine", {"engine": engine})
+            target = resolve_in_project(Path(project.path), chosen, must_exist=True)
+            if not target.is_file():
+                raise NotFound("A root file must be a file", {"path": chosen})
+            chosen = canonical_rel(Path(project.path), chosen)
+            if (why := unsupported_root_name(chosen)) is not None:
+                raise RootNameUnsupported(why, {"root": chosen})
+            _refuse_shadowing(Path(project.path), chosen)
+            if not engine and settings["compile.default_engine"].source != "project":  # only a validated root is opened
+                engine = read_magic(read_prefix(target) or "").program
+            engine = engine or settings["compile.default_engine"].value
+            if engine not in ENGINES:
+                raise InvalidEngine("Unknown engine", {"engine": engine})
+            require_tex(settings["tex.bin_dir"].value, engine)
+            build_id = uuid.uuid4().hex
+            with self._lock:
+                if project_id in self._forgotten:  # the flag is set under this lock
+                    raise NotFound("Project not found", {"project_id": project_id})
+                self._cancel_project_locked(project_id, conn)
+                try:
+                    create_build(conn, build_id, project_id, chosen, engine)
+                except sqlite3.IntegrityError:  # the project row went between the lookup and the insert
+                    raise NotFound("Project not found", {"project_id": project_id}) from None
+                self._cancels[build_id] = threading.Event()
+                if trust_override is not None:
+                    self._trust_override[build_id] = trust_override
+                self._queue.append((build_id, project_id))
+                # Published before the worker can take the build, so build.queued is always first.
+                self._publish("build.queued", {"build_id": build_id, "project_id": project_id})
+                self._wake.notify_all()
+        finally:
+            conn.close()
+        return build_id
+
+    def cancel(self, build_id: str) -> None:
+        with self._lock:
+            conn = connect(self.paths.db_file)
+            try:
+                self._cancel_locked(build_id, conn)
+            finally:
+                conn.close()
+
+    def cancel_project(self, project_id: str) -> None:
+        with self._lock:
+            conn = connect(self.paths.db_file)
+            try:
+                self._cancel_project_locked(project_id, conn)
+            finally:
+                conn.close()
+
+    def forget_project(self, project_id: str, wait_s: float | None = None) -> None:
+        """Cancel the project's builds and wait, up to wait_s, for its running build to end. From here
+        on a build of this project records and publishes nothing and stores no preview, so one that
+        outlasts the wait cannot bring back what forgetting removes. unforget_project undoes this."""
+        wait_s = FORGET_WAIT_S if wait_s is None else wait_s
+        with self._lock:
+            self._forgotten.add(project_id)
+            conn = connect(self.paths.db_file)
+            try:
+                self._cancel_project_locked(project_id, conn)
+            finally:
+                conn.close()
+            self._wake.wait_for(lambda: not (self._current and self._current[1] == project_id), wait_s)
+
+    def unforget_project(self, project_id: str) -> None:
+        """The forget was refused: the project's builds record results again."""
+        with self._lock:
+            self._forgotten.discard(project_id)
+
+    def _refuse_if_forgotten(self, project_id: str) -> None:
+        if self._is_forgotten(project_id):
+            raise NotFound("Project not found", {"project_id": project_id})
+
+    def run_if_no_build(self, project_id: str, fn):
+        """Run fn() while the project has no running or queued build, and hold the worker back until it
+        returns. Raises Conflict naming the build otherwise."""
+        with self._lock:
+            busy = next((b for b, p in self._queue if p == project_id), None)
+            if busy is None and self._current and self._current[1] == project_id:
+                busy = self._current[0]
+            if busy is not None:
+                raise Conflict("A build of this project is running or queued", {"build_id": busy})
+            return fn()
+
+    def _is_forgotten(self, project_id: str) -> bool:
+        with self._lock:
+            return project_id in self._forgotten
+
+    # ---- cancel (caller holds the lock) -----------------------------------------------------
+
+    def _cancel_project_locked(self, project_id: str, conn) -> None:
+        ids = [b for b, p in self._queue if p == project_id]
+        if self._current and self._current[1] == project_id:
+            ids.append(self._current[0])
+        for b in ids:
+            self._cancel_locked(b, conn)
+
+    def _cancel_locked(self, build_id: str, conn) -> None:
+        queued = next((e for e in self._queue if e[0] == build_id), None)
+        if queued is not None:
+            self._queue.remove(queued)
+            self._cancels.pop(build_id, None)
+            self._trust_override.pop(build_id, None)
+            set_status(conn, build_id, "cancelled")
+            self._publish("build.finished", self._finished(build_id, queued[1], "cancelled", None, 0, 0, None))
+        elif self._current and self._current[0] == build_id:
+            self._cancels[build_id].set()  # the worker records the outcome
+        # anything else is finished or unknown: nothing to do
+
+    # ---- events -----------------------------------------------------------------------------
+
+    def _publish(self, type: str, payload: dict) -> None:
+        try:
+            self.hub.publish(type, payload)
+        except Exception:
+            log.exception("publishing %s failed", type)
+
+    def _finished(self, build_id: str, project_id: str, status: str, failure_code: str | None,
+                  errors: int, warnings: int, preview: str | None) -> dict:
+        t0 = self._t0.get(build_id)
+        return {"build_id": build_id, "project_id": project_id, "status": status,
+                "failure_code": failure_code, "error_count": errors, "warning_count": warnings,
+                "pdf_url": f"/api/v1/builds/{build_id}/pdf" if preview else None,
+                "duration_ms": 0 if t0 is None else int((time.monotonic() - t0) * 1000)}
+
+    # ---- worker -----------------------------------------------------------------------------
+
+    def _work(self) -> None:
+        while True:
+            with self._lock:
+                while not self._queue and not self._stopping:
+                    self._wake.wait()
+                if self._stopping:
+                    return
+                self._current = self._queue.popleft()
+                build_id, project_id = self._current
+                cancel = self._cancels[build_id]
+            try:
+                self._run_one(build_id, project_id, cancel)
+            except BaseException as e:  # nothing may kill the worker
+                log.exception("build %s failed", build_id)
+                self._fail(build_id, project_id, e)
+            finally:
+                with self._lock:
+                    self._current = None
+                    self._cancels.pop(build_id, None)
+                    self._t0.pop(build_id, None)
+                    self._trust_override.pop(build_id, None)
+                    self._wake.notify_all()  # forget_project waits for this
+                self._after_build_in_thread(project_id)  # on every exit path: success, failure, cancel, crash
+
+    def _after_build_in_thread(self, project_id: str) -> None:
+        """Run `after_build(project_id)` (build-file cleanup) on a thread of its own: it never delays the next build."""
+        hook = self.after_build
+        if hook is None or self._stopping:
+            return
+
+        def run_hook() -> None:
+            try:
+                hook(project_id)
+            except Exception:
+                log.exception("the after-build hook failed")
+
+        threading.Thread(target=run_hook, name="after-build", daemon=True).start()
+
+    def _fail(self, build_id: str, project_id: str, exc: BaseException) -> None:
+        if self._is_forgotten(project_id):
+            return
+        code = exc.code if isinstance(exc, StudioError) else "infrastructure_error"
+        try:
+            conn = connect(self.paths.db_file)
+            try:
+                set_status(conn, build_id, "failed", failure_code=code)
+            finally:
+                conn.close()
+        except Exception:
+            log.exception("could not record the failure of build %s", build_id)
+        self._publish("build.finished", self._finished(build_id, project_id, "failed", code, 0, 0, None))
+
+    def _db_step(self, fn):
+        """Run fn(conn) on a connection of its own, opened and closed here in the worker."""
+        conn = connect(self.paths.db_file)
+        try:
+            return fn(conn)
+        finally:
+            conn.close()
+
+    def _prepare(self, build_id: str, project_id: str) -> _Prepared:
+        def read(conn):
+            project = get_project(conn, project_id)
+            build = get_build(conn, build_id)
+            settings = resolve_settings(conn, self.paths, project_id)
+            set_status(conn, build_id, "preparing")
+            return project, build, settings
+
+        project, build, settings = self._db_step(read)
+        project_root = Path(project.path)
+        _refuse_shadowing(project_root, build.root)  # again: a program may have appeared since the request
+        cwd = project_root.joinpath(*PurePosixPath(build.root).parent.parts)
+        output_root = usable_build_folder(self.paths, settings["general.output_root"].value)
+        out_dir = output_dir_for(output_root, project.output_slug, build.root)
+        check_path_limits(cwd, out_dir)
+        with self._lock:
+            trust = self._trust_override.get(build_id, project.trust)
+        cmd = build_command(project_root, build.root, build.engine, trust, out_dir,
+                            settings["tex.bin_dir"].value)
+        try:
+            prepare_output(out_dir, build.engine, cmd.job_name, output_root / project.output_slug)
+        except FileLocked as e:  # an aux file to clear for the engine change is held open: nothing deleted
+            name = e.detail["file"]
+            locked = [Problem("error", "locked_output", None, None,
+                              f"{name} is open in another program; close it and build again", detail={"file": name})]
+            return _Prepared(cmd, settings, build.engine, build.root, project_root, locked, {})
+        # Nothing is deleted here. The engine owns main.pdf in the output folder and a failed or
+        # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
+        # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
+        # run is not this build's.
+        before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg")}
+        preflight = self._bib_preflight(project_root, build.root, cmd)
+        if trust == "restricted":
+            preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
+        return _Prepared(cmd, settings, build.engine, build.root, project_root, preflight, before)
+
+    @staticmethod
+    def _tex_sources(project_root: Path, root_rel: str, cwd: Path) -> list[tuple[str, str]]:
+        r"""(project-relative path, text) of the root file and the files it \input s or \include s, found
+        relative to the root's folder as latexmk runs there, to MAX_INPUT_DEPTH levels and MAX_INPUT_FILES
+        files. A path that leaves the project (.., an absolute path, a link) is not followed."""
+        try:
+            base = project_root.resolve()
+            root_path = (project_root / root_rel).resolve()
+            texts = [(root_rel, _read(root_path))]
+        except OSError:
+            return []
+        seen = {os.path.normcase(str(root_path))}
+        frontier = texts[:]
+        for _ in range(MAX_INPUT_DEPTH):
+            following = []
+            for _, text in frontier:
+                for arg in scan_inputs(text):
+                    if not arg or "\\" in arg or "#" in arg or "://" in arg or _DRIVE_OR_ROOT.match(arg):
+                        continue  # a macro such as \jobname or #1, a URL, or an absolute path
+                    for cand in ((arg,) if arg.lower().endswith(".tex") else (arg + ".tex", arg)):
+                        try:
+                            path = (cwd / cand).resolve()
+                            if not path.is_relative_to(base) or not path.is_file():
+                                continue
+                            key = os.path.normcase(str(path))
+                            if key in seen:
+                                break
+                            if len(texts) > MAX_INPUT_FILES:
+                                return texts
+                            seen.add(key)
+                            rel, content = path.relative_to(base).as_posix(), _read(path)
+                        except (OSError, ValueError):
+                            continue
+                        texts.append((rel, content))
+                        following.append((rel, content))
+                        break
+            frontier = following
+        return texts
+
+    @staticmethod
+    def _bib_preflight(project_root: Path, root_rel: str, cmd: CompileCommand) -> list[Problem]:
+        """An error for each bibliography (.bib) or style (.bst) the root file, or a file it inputs or
+        includes, names that is in neither the project nor the TeX tree. Biber starts kpsewhich without an
+        installer-off flag [T], so such a name must not reach a compile. Found in the project means next to
+        the root, in the output folder (BibTeX runs there), or written by a filecontents environment."""
+        wanted = []  # (kind, name as written, file names it may stand for, the file that names it)
+        generated: set[str] = set()
+        for source, text in BuildManager._tex_sources(project_root, root_rel, cmd.cwd):
+            for name in scan_bib_resources(text):
+                wanted.append(("bib", name, [name] if name.lower().endswith(".bib") else [name + ".bib", name], source))
+            for name in scan_bib_styles(text):
+                wanted.append(("bst", name, [name if name.lower().endswith(".bst") else name + ".bst"], source))
+            generated.update(scan_filecontents(text))
+        problems, looked_up, reported = [], {}, set()
+        for kind, name, files, source in wanted:
+            if "://" in name or "\\" in name or "#" in name:  # a URL, or a macro such as \jobname or #1
+                continue
+            if any(f in generated or (cmd.cwd / f).is_file() or (cmd.out_dir / f).is_file() for f in files):
+                continue
+            file = files[0]
+            if file not in looked_up:
+                if len(looked_up) >= MAX_LOOKUPS:
+                    continue
+                looked_up[file] = in_tex_tree(file, cmd.tools["kpsewhich"], cmd.env)
+            if looked_up[file] or file in reported:
+                continue
+            reported.add(file)
+            if kind == "bib":
+                # Sources shipped with their .bbl build from it: latexmk starts neither BibTeX nor Biber
+                # while a .bib is missing [T], so this one stays a warning.
+                severity = "warning" if (cmd.cwd / f"{cmd.job_name}.bbl").is_file() else "error"
+                problems.append(Problem(severity, "missing_bib", source, None,
+                                        f"Bibliography file not found: {name}", detail={"file": file}))
+            else:  # a style MiKTeX may be able to install
+                problems.append(Problem("error", "missing_package", source, None,
+                                        f"Bibliography style not found: {file}", detail={"file": file}))
+        return problems
+
+    def _run_one(self, build_id: str, project_id: str, cancel: threading.Event) -> None:
+        self._t0[build_id] = time.monotonic()
+        prep = self._prepare(build_id, project_id)
+        cmd, settings = prep.cmd, prep.settings
+        prep.preflight[:0] = _auto_install_problem(auto_install_setting(settings["tex.bin_dir"].value))
+        if any(p.severity == "error" for p in prep.preflight):  # stopped before the compile
+            self._record(build_id, project_id, prep.preflight, "failed", None, None, None)
+            return
+        self._db_step(lambda c: set_status(c, build_id, "running"))
+        self._publish("build.started", {"build_id": build_id, "project_id": project_id,
+                                        "engine": prep.engine, "root": prep.root})
+
+        out = _Output(self, build_id)
+        try:
+            outcome = self.runner(cmd, settings["compile.timeout_s"].value,
+                                  settings["compile.memory_mb"].value, out, cancel)
+        finally:
+            out.flush()
+        if self._is_forgotten(project_id):
+            # The row may already be gone, and then this updates nothing; if forgetting is still
+            # under way or was refused, the build must not be left looking active.
+            self._db_step(lambda c: set_status(c, build_id, "cancelled"))
+            return
+
+        self._db_step(lambda c: set_status(c, build_id, "parsing"))
+        console = out.tail()  # the reason for a failure without a usable log is often only here (FR-D5)
+        problems, log_text = self._parse(prep, outcome, console)
+        pdf = cmd.out_dir / f"{cmd.job_name}.pdf"
+        pdf_exists = pdf.is_file() and _stamp(pdf) != prep.before[".pdf"]
+        if outcome.reason == "exited":
+            # XeLaTeX's xdvipdfmx cannot write a locked PDF and says so only on the console, not in the log.
+            if (pdf.is_file() and not pdf_exists and outcome.exit_code
+                    and not any(p.category == "locked_output" for p in problems) and _pdf_is_locked(pdf)):
+                problems.append(Problem("error", "locked_output", None, None,
+                                        f"{pdf.name} is open in another program and cannot be replaced",
+                                        detail={"file": pdf.name}))
+            has_error = any(p.severity == "error" for p in problems)
+            if not pdf_exists and not has_error:
+                problems.append(Problem("error", "no_pdf", None, None,
+                                        "The build finished without producing a PDF", console))
+                has_error = True
+            if outcome.exit_code and not has_error:  # BibTeX warnings can exit non-zero: not a failure
+                problems.append(Problem("warning", "tool_exit", None, None,
+                                        f"latexmk exited with code {outcome.exit_code} but reported no error",
+                                        console))
+        if outcome.reason != "cancelled" and (not pdf_exists or any(p.severity == "error" for p in problems)):
+            # A file OneDrive could not fetch reads as a missing input or an empty file in the log;
+            # one the log never names was not reached and is not to blame.
+            problems.extend(
+                Problem("error", "cloud_file_unavailable", f, None, unavailable_message(PurePosixPath(f).name))
+                for f in unfetched_inputs(prep.project_root, prep.root, log_text))
+
+        failure_code = None
+        if outcome.reason == "timeout":
+            status = "timed_out"
+        elif outcome.reason == "cancelled":
+            status = "cancelled"
+        elif outcome.reason == "memory":
+            status, failure_code = "failed", "memory_limit"
+        else:
+            status = classify(problems, pdf_exists)
+
+        preview = None
+        if status in ("succeeded", "succeeded_with_warnings"):
+            dest = self.paths.previews / project_id / f"{build_id}.pdf"
+            try:
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(pdf, dest)
+            except BaseException:
+                try:  # the user still gets the diagnostics of a build whose preview could not be stored
+                    self._db_step(lambda c: save_problems(c, build_id, problems))
+                except Exception:
+                    log.exception("could not save the problems of build %s", build_id)
+                raise
+            if self._is_forgotten(project_id):  # forgotten while the PDF was being copied
+                dest.unlink(missing_ok=True)
+                try:
+                    dest.parent.rmdir()
+                except OSError:
+                    pass
+                return
+            preview = str(dest)
+        self._record(build_id, project_id, problems, status, failure_code, outcome.exit_code, preview)
+
+    def _record(self, build_id: str, project_id: str, problems: list[Problem], status: str,
+                failure_code: str | None, exit_code: int | None, preview: str | None) -> None:
+        """Store the result, publish build.finished and prune old builds."""
+        if self._is_forgotten(project_id):
+            self._db_step(lambda c: set_status(c, build_id, "cancelled"))
+            return
+        errors, warnings = counts(problems)
+
+        def finish(conn):
+            save_problems(conn, build_id, problems)
+            set_status(conn, build_id, status, failure_code=failure_code, exit_code=exit_code,
+                       pdf_preview_path=preview, error_count=errors, warning_count=warnings)
+
+        self._db_step(finish)
+        self._publish("build.finished",
+                      self._finished(build_id, project_id, status, failure_code, errors, warnings, preview))
+        try:
+            self._db_step(lambda c: prune_builds(c, self.paths, project_id))
+        except Exception:
+            log.exception("pruning builds of %s failed", project_id)
+
+    @staticmethod
+    def _parse(prep: _Prepared, outcome: RunOutcome, console: str = "") -> tuple[list[Problem], str]:
+        """The build's problems, and the text of this run's .log and .blg ("" for one it did not write)."""
+        cmd = prep.cmd
+        root_folder = PurePosixPath(prep.root).parent.as_posix()
+        root_folder = "" if root_folder == "." else root_folder
+        log_path = cmd.out_dir / f"{cmd.job_name}.log"
+        log_problems: list[Problem] = []
+        log_text = blg_text = ""
+        stamp = _stamp(log_path)
+        if stamp is not None and stamp != prep.before[".log"]:
+            try:
+                log_text = _read(log_path)
+                log_problems = parse_log(log_text, prep.engine, cmd.cwd.name)
+            except OSError as e:
+                log_problems = [Problem("error", "log_unreadable", None, None,
+                                        f"The build log ({log_path.name}) could not be read: {e.strerror or e}",
+                                        console)]
+        elif outcome.reason == "exited":
+            # A finished run that left no new log must never read as a clean build. A cancelled or
+            # timed-out one may not have got that far, and an old log is not its result.
+            if _log_locked_in(console, log_path.name):
+                log_problems = [Problem("error", "locked_output", None, None,
+                                        f"{log_path.name} is open in another program and cannot be written",
+                                        console, {"file": log_path.name})]
+            else:
+                log_problems = [Problem("error", "log_unreadable", None, None,
+                                        f"The build wrote no log ({log_path.name})", console)]
+        blg_problems: list[Problem] = []
+        blg_path = cmd.out_dir / f"{cmd.job_name}.blg"
+        stamp = _stamp(blg_path)
+        if (stamp is not None and stamp != prep.before[".blg"]  # an unchanged .blg is an old build's
+                and _bib_rule_active(cmd.out_dir, cmd.job_name)):
+            try:
+                blg_text = _read(blg_path)
+                blg_problems = parse_blg(blg_text)
+            except OSError as e:
+                blg_problems = [Problem("warning", "blg_unreadable", None, None,
+                                        f"The bibliography log could not be read: {e.strerror or e}")]
+        resolved: dict = {}  # a log names one file in many problems: realpath once per name
+        for p in (*log_problems, *blg_problems):
+            p.file = project_relative_file(p.file, root_folder, prep.project_root, resolved)
+            if p.file is not None and _is_generated(p.file, cmd.out_dir):
+                # A jump to main.aux would 404: the location is kept as text only.
+                where = f"{p.file}:{p.line}" if p.line is not None else p.file
+                if where not in p.raw_excerpt and p.file not in p.raw_excerpt:
+                    p.raw_excerpt = f"{where}\n{p.raw_excerpt}" if p.raw_excerpt else where
+                p.file, p.line = None, None
+        for p in log_problems:
+            if p.category == "missing_end_document":
+                # The log names the root file (or cuts its name short); the place to fix is its last line.
+                p.file = p.file or prep.root
+                p.line = _line_count(prep.project_root, p.file)
+        return [*prep.preflight, *merge_problems(log_problems, blg_problems)], f"{log_text}\n{blg_text}"

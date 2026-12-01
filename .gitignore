@@ -1,0 +1,15 @@
+Compiled PDFs/
+data/
+.venv/
+.superpowers/
+.claude/
+__pycache__/
+frontend/node_modules/
+frontend/dist/
+backend/studio/web/
+/dist/
+/build/
+*.egg-info/
+
+# Local scan terms for the public snapshot (never commit)
+scripts/snapshot-private-terms.txt

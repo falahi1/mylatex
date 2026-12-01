@@ -1,0 +1,12 @@
+{
+  "name": "mylatex-marketplace",
+  "owner": { "name": "Fazley Alahi" },
+  "metadata": { "description": "The MyLaTeX plugin for Claude Code." },
+  "plugins": [
+    {
+      "name": "mylatex",
+      "source": "./",
+      "description": "Edit and compile LaTeX projects open in MyLaTeX, with every change kept or undone by you."
+    }
+  ]
+}

@@ -1,0 +1,86 @@
+.bar {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex: none;
+  height: var(--h-topbar);
+  padding: 0 var(--space-3);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+  min-width: 0;
+  position: relative;
+}
+
+.icon { width: var(--h-button-md); padding: 0; }
+.icon[aria-pressed="true"] { background: var(--bg-hover); }
+
+.projectName { max-width: 220px; font-size: 13px; font-weight: 600; }
+.truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.mono { font-family: var(--font-code); }
+.meta { color: var(--text-secondary); font-size: 11px; }
+
+.divider { flex: none; width: 1px; height: 20px; margin: 0 var(--space-1); background: var(--border-subtle); }
+
+/* Compile never leaves the bar: nothing to its left may squeeze it. */
+.compile { flex: none; margin-left: var(--space-1); }
+.hint { margin-left: var(--space-1); }
+
+/* Compile and its menu read as one split button. */
+.split { display: inline-flex; flex: none; margin-left: var(--space-1); }
+.compileMain { flex: none; border-top-right-radius: 0; border-bottom-right-radius: 0; }
+/* On the accent the hint takes the label's colour (text-secondary there is 1.2:1 light, 1.9:1 dark). */
+.compileMain .hint { color: var(--text-on-accent); border-color: var(--accent-hover); font-weight: 400; }
+.split .chevron {
+  width: var(--h-button-md);
+  padding: 0;
+  justify-content: center;
+  border-left: 1px solid var(--accent-hover);
+  border-radius: 0 var(--radius-button) var(--radius-button) 0;
+  background: var(--accent);
+  color: var(--text-on-accent);
+}
+.split .chevron:hover,
+.split .chevron[aria-expanded="true"] { background: var(--accent-hover); color: var(--text-on-accent); }
+.pass { flex: none; padding: 0 var(--space-2); color: var(--text-secondary); white-space: nowrap; font-variant-numeric: tabular-nums; }
+
+/* 2 px under the bar while building. Reduced motion stops the animation (base.css): a full static line is left. */
+.progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: -1px;
+  height: 2px;
+  overflow: hidden;
+  background: var(--border-subtle);
+  pointer-events: none;
+}
+.progress::after {
+  content: "";
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 30%;
+  background: var(--accent-bar);
+  animation: sweep 1.4s linear infinite;
+}
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) {
+  .progress::after { width: 100%; }
+}
+
+.spacer { flex: 1; min-width: var(--space-2); }
+
+.restricted { flex: none; border-color: var(--warning); color: var(--warning); background: var(--warning-bg); }
+.restricted:hover:not(:disabled) { background: var(--warning-bg); text-decoration: underline; }
+
+.save { display: inline-flex; align-items: center; gap: var(--space-1); flex: none; padding: 0 var(--space-2); color: var(--text-secondary); white-space: nowrap; }
+.saved { color: var(--success); }
+.unsavedDot { width: 6px; height: 6px; border-radius: 50%; background: var(--accent-text); }
+
+.problem { flex: none; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--error); }
+
+@container (max-width: 1180px) {
+  .hint { display: none; }
+}
+@container (max-width: 1080px) {
+  .draftKept { display: none; }
+}

@@ -1,0 +1,57 @@
+.pane { display: flex; flex-direction: column; flex: 1; min-height: 0; min-width: 0; }
+
+.toolbar {
+  display: flex;
+  align-items: center;
+  flex: none;
+  flex-wrap: wrap;
+  gap: var(--space-1);
+  padding: var(--space-1) var(--space-2);
+  background: var(--bg-panel);
+  border-bottom: 1px solid var(--border-subtle);
+}
+
+.icon { width: var(--h-button-md); padding: 0; }
+.icon[aria-pressed="true"] { background: var(--bg-hover); }
+.wide { flex: none; }
+
+.pageField { display: inline-flex; align-items: center; gap: var(--space-1); color: var(--text-secondary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.input,
+.select {
+  height: var(--h-button-md);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-button);
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  touch-action: manipulation;
+}
+.input { width: 4ch; box-sizing: content-box; text-align: center; font-variant-numeric: tabular-nums; }
+
+.divider { flex: none; width: 1px; height: 20px; margin: 0 var(--space-1); background: var(--border-subtle); }
+.spacer { flex: 1; min-width: var(--space-2); }
+
+/* Scrolls on its own; the viewer sets its pages' sizes. */
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.scroll[hidden] { display: none; }
+
+.empty {
+  margin: 0;
+  padding: var(--space-6) var(--space-4);
+  color: var(--text-secondary);
+  text-align: center;
+  text-wrap: pretty;
+}
+.empty p { margin: 0 0 var(--space-2); }
+.firstError { color: var(--text-primary); font-family: var(--font-code); font-size: 12px; overflow-wrap: anywhere; }
+.spin { vertical-align: text-bottom; animation: spin 1s linear infinite; }
+@keyframes spin { to { transform: rotate(360deg); } }
+@media (prefers-reduced-motion: reduce) { .spin { animation: none; } }
+
+/* Below about 1180 px of editor width, Save PDF and Open in reader are icon buttons (their title is the tooltip). */
+@container (max-width: 1180px) {
+  .wide [data-label] { display: none; }
+  .wide { width: var(--h-button-md); padding: 0; }
+}
