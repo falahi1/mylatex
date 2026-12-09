@@ -47,6 +47,69 @@ def test_register_unknown_folder_message(conn, tmp_path, clock):
     assert e.value.status == 404
 
 
+@pytest.fixture
+def apps(conn, paths, tmp_path):
+    """A folder holding two projects a level down, as when an agent starts above them."""
+    root = tmp_path / "Jobs"
+    opened = {}
+    for name in ("27. Eadon", "26. WSP"):
+        folder = root / "Applications" / name
+        folder.mkdir(parents=True)
+        (folder / "cv.tex").write_bytes(b"hello\n")
+        opened[name] = open_project(conn, paths, folder)
+    return root, opened
+
+
+def test_register_above_projects_lists_them(conn, apps, clock):
+    root, _ = apps
+    with pytest.raises(NotFound) as e:
+        AgentSessions(clock=clock).register(None, str(root), conn)
+    assert e.value.message == (
+        "This folder isn't a MyLaTeX project, but it holds these projects:\n"
+        "- Applications\\26. WSP\n- Applications\\27. Eadon\n"
+        "Call use_project with the one the user is working on.")
+    assert e.value.status == 404
+
+
+def test_register_with_a_folder_picks_that_project(conn, apps, clock):
+    root, opened = apps
+    sessions = AgentSessions(clock=clock)
+    eadon = root / "Applications" / "27. Eadon"
+    (eadon / "sub").mkdir()
+    assert sessions.register(None, str(root), conn, folder=str(eadon)).project_id == opened["27. Eadon"].id
+    assert sessions.register(None, str(root), conn, folder=str(eadon / "sub")).project_id == opened["27. Eadon"].id
+    # A folder inside the project it started in picks that project, as without a folder.
+    assert sessions.register(None, str(eadon / "sub"), conn, folder=str(eadon)).project_id == opened["27. Eadon"].id
+
+
+def test_register_with_a_folder_outside_the_session_folder_is_refused(conn, paths, apps, tmp_path, clock):
+    root, _ = apps
+    other = tmp_path / "elsewhere"
+    other.mkdir()
+    (other / "main.tex").write_bytes(b"hello\n")
+    open_project(conn, paths, other)
+    sessions = AgentSessions(clock=clock)
+    for folder in (other, root / "Applications"):  # a project the agent didn't start above; no project at all
+        with pytest.raises(NotFound) as e:
+            sessions.register(None, str(root), conn, folder=str(folder))
+        assert e.value.message.startswith("That folder isn't a MyLaTeX project in this session's folder. "
+                                          "Projects here:\n- Applications\\26. WSP\n")
+    eadon = root / "Applications" / "27. Eadon"
+    with pytest.raises(NotFound) as e:  # started inside one project: never another
+        sessions.register(None, str(eadon), conn, folder=str(root / "Applications" / "26. WSP"))
+    assert e.value.message == "That folder isn't a MyLaTeX project in this session's folder."
+
+
+def test_open_session_route_takes_a_folder(app, anon, conn, apps):
+    root, opened = apps
+    r = anon.post("/api/v1/agent/sessions",
+                  json={"client_name": "claude", "cwd": str(root),
+                        "folder": str(root / "Applications" / "26. WSP")},
+                  headers={"X-Studio-Agent-Token": app.state.agent_key})
+    assert r.status_code == 200, r.text
+    assert (r.json()["project_id"], r.json()["project_name"]) == (opened["26. WSP"].id, "26. WSP")
+
+
 @pytest.mark.parametrize("name,label,colour", [
     ("claude-code", "Claude", "agent-claude"),
     ("CLAUDE", "Claude", "agent-claude"),

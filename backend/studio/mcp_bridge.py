@@ -1,8 +1,8 @@
 """`mylatex mcp`: a stdio MCP server that agents start (spec 6.1). A thin client of the backend's agent routes.
 
 It finds the running Studio through instance.json (starting it with no window when it isn't running), registers
-a session for the MCP client's name and the current folder on the first tool call, pings it while connected and
-closes it on exit. It never imports the server (FastAPI) and never writes to stdout, which carries the protocol.
+a session for the MCP client's name and the current folder on the first tool call (or for the project use_project
+names, when the folder holds several), pings it while connected and closes it on exit. It never imports the server (FastAPI) and never writes to stdout, which carries the protocol.
 """
 import json
 import os
@@ -31,6 +31,7 @@ SESSION_ENDED = "This agent session has ended"  # the backend's 404 for an expir
 TIMED_OUT = "MyLaTeX didn't answer in time."
 TIMED_OUT_CHANGE = "MyLaTeX didn't answer in time. Check the Changes tab before trying again."
 BAD_REPLY = "MyLaTeX sent a reply the bridge couldn't read."
+NO_FOLDER = "Give the project's folder."
 START_WAIT_S = 15.0
 START_POLL_S = 0.2
 PING_S = 10.0
@@ -206,6 +207,10 @@ TOOLS = (
              retry_on_timeout=True),
     ToolSpec("pending_changes", "Your changes still waiting for the user's Keep or Undo.", "GET", "pending",
              retry_on_timeout=True),
+    ToolSpec("use_project", "Work on one of the MyLaTeX projects inside the folder you started in, when it holds "
+             "several. The other tools then act on that project.", "POST", "sessions",
+             {"folder": {"type": "string", "description": "The project's folder, relative to where you started "
+                                                          "or absolute"}}, ("folder",), as_body=True),
 )
 _BY_NAME = {t.name: t for t in TOOLS}
 
@@ -224,18 +229,44 @@ class Bridge:
         self.cwd = cwd
         self.studio = studio_ or Studio()
         self.client_name: str | None = None
+        self.folder: str | None = None  # the project use_project chose; None: the project of cwd
         self._sid: str | None = None
         self._lock = threading.Lock()  # tool calls run in worker threads
+
+    def _register(self, folder: str | None) -> dict:
+        body = {"client_name": self.client_name, "cwd": self.cwd}
+        if folder is not None:
+            body["folder"] = folder
+        reply = self.studio.request("POST", "/api/v1/agent/sessions", body=body)
+        if not isinstance(reply.get("session_id"), str):
+            raise BridgeError(BAD_REPLY)
+        return reply
 
     def _session(self) -> str:
         with self._lock:
             if self._sid is None:
-                reply = self.studio.request("POST", "/api/v1/agent/sessions",
-                                            body={"client_name": self.client_name, "cwd": self.cwd})
-                if not isinstance(reply.get("session_id"), str):
-                    raise BridgeError(BAD_REPLY)
-                self._sid = reply["session_id"]
+                self._sid = self._register(self.folder)["session_id"]
             return self._sid
+
+    def use_project(self, folder: object) -> tuple[str, bool]:
+        """Move the session to the project of `folder`. A refused folder keeps the current session."""
+        if not isinstance(folder, str) or not folder:
+            raise BridgeError(NO_FOLDER)
+        chosen = os.path.join(self.cwd, folder)  # a relative folder is taken from where the agent started
+        try:
+            reply = self._register(chosen)
+        except Unreachable:  # Studio restarted (a new port) or stopped: find or start it again, once
+            self.studio.forget()
+            reply = self._register(chosen)
+        with self._lock:
+            old, self._sid, self.folder = self._sid, reply["session_id"], chosen
+        if old is not None:
+            try:
+                self.studio.request("DELETE", f"/api/v1/agent/sessions/{old}", timeout_s=CLOSE_TIMEOUT_S)
+            except BridgeError:
+                pass  # the old session expires on its own
+        name = reply.get("project_name")
+        return (f"Connected to {name}." if isinstance(name, str) else "Connected."), False
 
     def _forget(self, sid: str | None, studio_too: bool = False) -> None:
         with self._lock:
@@ -249,6 +280,8 @@ class Bridge:
         if tool is None:
             raise BridgeError(f"Unknown tool: {name}")
         args = {k: v for k, v in args.items() if k in tool.properties}
+        if tool.name == "use_project":
+            return self.use_project(args.get("folder"))
         if tool.name == "build_log":
             args = {"around": str(args.get("around", "tail"))}
         for retry in (False, True):

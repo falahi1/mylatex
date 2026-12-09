@@ -6,6 +6,8 @@ description: Use for LaTeX work in a project folder opened with MyLaTeX, such as
 
 MyLaTeX is a local LaTeX editor. You are connected to the project folder that the user has open in it. You see the live text, including what the user has typed but not yet saved, and the user sees every change you make.
 
+If a tool says this folder isn't a MyLaTeX project but lists the projects it holds, you were started in a folder above them. Ask the user which project to work on, unless they have said, and call `use_project` with its folder. The other tools then act on that project.
+
 ## The loop
 
 1. Read before you change anything. Use `project_info` for the main file and the file list, `read_file` for text (at most 400 lines per call; use `start` and `end` for a range) and `search` to find a phrase. `changes_since` shows what the user changed since you last looked.

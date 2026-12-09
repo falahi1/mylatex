@@ -1,4 +1,5 @@
 """Agent sessions: one per connected AI-agent tool, matched to a registered project by its working folder."""
+import os
 import sqlite3
 import threading
 import time
@@ -7,11 +8,14 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from studio.errors import NotFound
-from studio.projects.overlap import norm
+from studio.projects.overlap import norm, overlaps
 
 EXPIRY_S = 30.0  # without a ping; the bridge pings every 10 s
 MAX_LABEL = 40  # characters of an unknown client's name shown in the interface
 NOT_A_PROJECT = "This folder isn't a MyLaTeX project. Run `mylatex` in it first."
+PICK_A_PROJECT = ("This folder isn't a MyLaTeX project, but it holds these projects:\n{}\n"
+                  "Call use_project with the one the user is working on.")
+NOT_REACHABLE = "That folder isn't a MyLaTeX project in this session's folder."
 
 # (substring of the lowercased client name, label, colour token); first match wins
 _KNOWN = (("claude", "Claude", "agent-claude"), ("codex", "Codex", "agent-codex"),
@@ -49,13 +53,22 @@ class AgentSessions:
         self._lock = threading.Lock()
         self._sessions: dict[str, AgentSession] = {}
 
-    def register(self, client_name: str | None, cwd: str, conn: sqlite3.Connection) -> AgentSession:
-        """Raises NotFound unless cwd is a registered project's folder or inside it."""
+    def register(self, client_name: str | None, cwd: str, conn: sqlite3.Connection,
+                 folder: str | None = None) -> AgentSession:
+        """The session of the project that holds `folder` (default: cwd). Only a project that holds cwd or lies
+        inside it can be reached, never one beside the folder the agent started in. Raises NotFound otherwise."""
         here = norm(cwd)
-        row = next((r for r in conn.execute("SELECT id, path FROM projects")
-                    if here.is_relative_to(norm(r["path"]))), None)
+        target = here if folder is None else norm(folder)
+        reachable = [r for r in conn.execute("SELECT id, path FROM projects") if overlaps(here, r["path"])]
+        row = next((r for r in reachable if target.is_relative_to(norm(r["path"]))), None)
         if row is None:
-            raise NotFound(NOT_A_PROJECT, {"cwd": cwd})
+            below = sorted(os.path.relpath(r["path"], here) for r in reachable
+                           if norm(r["path"]) != here and norm(r["path"]).is_relative_to(here))
+            listed = "\n".join(f"- {p}" for p in below)
+            if folder is None:
+                raise NotFound(PICK_A_PROJECT.format(listed) if below else NOT_A_PROJECT, {"cwd": cwd})
+            raise NotFound(f"{NOT_REACHABLE} Projects here:\n{listed}" if below else NOT_REACHABLE,
+                           {"cwd": cwd, "folder": folder})
         label, colour = label_and_colour(client_name)
         session = AgentSession(uuid.uuid4().hex, row["id"], label, colour, client_name, self._clock())
         with self._lock:

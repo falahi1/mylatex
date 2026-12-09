@@ -102,6 +102,7 @@ To get a PDF you can send or print, press **Save PDF**. You can choose to be ask
 - **Perl is missing (or a build fails with "could not find the script engine 'perl'").** Latexmk needs Perl. Install a Perl for Windows, such as Strawberry Perl, then try again.
 - **A package is missing.** With installs set to Never, MiKTeX does not fetch it. Install it yourself in the MiKTeX Console, then build again.
 - **The agent says "This folder isn't a MyLaTeX project. Run `mylatex` in it first."** Run `mylatex` in that folder once, then restart the agent in it.
+- **The agent lists several projects and asks which one to use.** It was started in a folder above them. Tell it which project you are working on, and it connects to that one.
 - **Save PDF says the file is open in another program.** Close it in your PDF reader and save again.
 - **Your project is in OneDrive.** This works. Files marked "Free up space" are not downloaded just by being watched.
 

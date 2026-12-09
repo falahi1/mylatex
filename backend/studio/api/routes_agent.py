@@ -26,12 +26,13 @@ router = agent_router("/api/v1/agent")
 class _NewSession(BaseModel):
     client_name: str | None = None
     cwd: str = Field(min_length=1)
+    folder: str | None = Field(default=None, min_length=1)  # use_project's choice; None: the project of cwd
 
-    @field_validator("cwd")
+    @field_validator("cwd", "folder")
     @classmethod
-    def _no_nul(cls, v: str) -> str:
-        if "\x00" in v:
-            raise ValueError("cwd must not contain a NUL character")
+    def _no_nul(cls, v: str | None, info) -> str | None:
+        if v is not None and "\x00" in v:
+            raise ValueError(f"{info.field_name} must not contain a NUL character")
         return v
 
 
@@ -43,7 +44,7 @@ def event_payload(session) -> dict:
 @router.post("/sessions")
 def open_session(body: _NewSession, request: Request, conn: Annotated[sqlite3.Connection, Depends(get_conn)]):
     state = request.app.state
-    session = state.agent_sessions.register(body.client_name, body.cwd, conn)
+    session = state.agent_sessions.register(body.client_name, body.cwd, conn, body.folder)
     try:
         project = get_project(conn, session.project_id)
         tools.snapshot_project(session, project, state.paths)  # what `changes` reports against

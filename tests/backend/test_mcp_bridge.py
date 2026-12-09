@@ -106,7 +106,7 @@ def start_backend_from_test() -> instance.InstanceInfo:
 
 def test_tool_descriptions_within_budget():
     tools = mcp_bridge.tool_list()
-    assert len(tools) == 10
+    assert len(tools) == 11
     names = [t.name for t in tools]
     assert len(set(names)) == len(names)
     for t in tools:
@@ -168,7 +168,7 @@ class FakeStudio:
     def __init__(self, routes: dict):
         import http.server
         import threading
-        self.routes, self.seen = routes, []
+        self.routes, self.seen, self.bodies = routes, [], []
         fake = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -181,7 +181,9 @@ class FakeStudio:
                     self.end_headers()
                     return
                 if self.headers.get("Content-Length"):
-                    self.rfile.read(int(self.headers["Content-Length"]))
+                    raw = self.rfile.read(int(self.headers["Content-Length"]))
+                    if raw:
+                        fake.bodies.append((route, json.loads(raw)))
                 answer = fake.routes.get((self.command, route), (404, b'{"message": "nope"}', 0))
                 if isinstance(answer, list):  # one answer per request, the last one repeating
                     answer = answer.pop(0) if len(answer) > 1 else answer[0]
@@ -339,6 +341,51 @@ def test_create_file_reply_names_the_path(fake_studio):
         "Created refs.bib. It waits for the user's Keep or Undo.", False)
 
 
+def test_use_project_moves_the_session_to_that_project(fake_studio):
+    f = fake_studio({("POST", "/api/v1/agent/sessions"): [
+                         (200, b'{"session_id": "s1", "project_name": "27. Eadon"}', 0),
+                         (200, b'{"session_id": "s2", "project_name": "26. WSP"}', 0)],
+                     ("DELETE", "/api/v1/agent/sessions/s1"): (204, b"", 0),
+                     ("GET", "/api/v1/agent/s2/project"): (200, b'{"text": "ok"}', 0)})
+    bridge = mcp_bridge.Bridge("C:/Jobs")
+    assert bridge.call("use_project", {"folder": "Applications/27. Eadon"}) == ("Connected to 27. Eadon.", False)
+    assert bridge.call("use_project", {"folder": "C:/Jobs/Applications/26. WSP"}) == ("Connected to 26. WSP.", False)
+    assert bridge.call("project_info", {}) == ("ok", False)
+    assert [s for s in f.seen if s[1] != "/"] == [
+        ("POST", "/api/v1/agent/sessions"), ("POST", "/api/v1/agent/sessions"),
+        ("DELETE", "/api/v1/agent/sessions/s1"), ("GET", "/api/v1/agent/s2/project")]
+    # A relative folder is taken from the folder the agent started in.
+    assert [(b["cwd"], b["folder"]) for _, b in f.bodies] == [
+        ("C:/Jobs", os.path.join("C:/Jobs", "Applications/27. Eadon")), ("C:/Jobs", "C:/Jobs/Applications/26. WSP")]
+
+
+def test_a_refused_use_project_keeps_the_current_session(fake_studio):
+    refused = "That folder isn't a MyLaTeX project in this session's folder."
+    fake_studio({("POST", "/api/v1/agent/sessions"): [SESSION, (404, json.dumps({"message": refused}).encode(), 0)],
+                 ("GET", "/api/v1/agent/s1/project"): (200, b'{"text": "ok"}', 0)})
+    bridge = mcp_bridge.Bridge("C:/thesis")
+    assert bridge.call("project_info", {}) == ("ok", False)
+    with pytest.raises(mcp_bridge.BridgeError) as e:
+        bridge.call("use_project", {"folder": "D:/other"})
+    assert str(e.value) == refused
+    for args in ({}, {"folder": ""}, {"folder": 3}):
+        with pytest.raises(mcp_bridge.BridgeError) as e:
+            bridge.call("use_project", args)
+        assert str(e.value) == "Give the project's folder."
+    assert bridge.call("project_info", {}) == ("ok", False)  # still the first session
+    assert (bridge._sid, bridge.folder) == ("s1", None)
+
+
+def test_a_session_registered_again_keeps_the_chosen_project(fake_studio):
+    f = fake_studio({("POST", "/api/v1/agent/sessions"): [SESSION, (200, b'{"session_id": "s2"}', 0)],
+                     ("GET", "/api/v1/agent/s1/pending"): (404, b'{"message": "This agent session has ended"}', 0),
+                     ("GET", "/api/v1/agent/s2/pending"): (200, b'{"text": "none"}', 0)})
+    bridge = mcp_bridge.Bridge("C:/Jobs")
+    assert bridge.call("use_project", {"folder": "Applications/27. Eadon"}) == ("Connected.", False)
+    assert bridge.call("pending_changes", {}) == ("none", False)  # s1 ended (a long sleep, say): registered again
+    assert [b["folder"] for _, b in f.bodies] == [os.path.join("C:/Jobs", "Applications/27. Eadon")] * 2
+
+
 def test_studio_not_running_message(monkeypatch):
     monkeypatch.setattr(mcp_bridge, "read_instance", lambda path: None)
     monkeypatch.setattr(mcp_bridge, "start_backend", lambda folder, window: None)
@@ -419,6 +466,26 @@ def test_bridge_unknown_folder_message(tmp_path, backend_cleanup):
             result = await s.call_tool("project_info", {})
             assert result.is_error
             assert text_of(result) == NOT_A_PROJECT
+    anyio.run(run)
+
+
+def test_bridge_above_projects_uses_the_chosen_one(tmp_path, backend_cleanup):
+    root = tmp_path / "Jobs"
+    for name in ("27. Eadon", "26. WSP"):
+        folder = root / "Applications" / name
+        folder.mkdir(parents=True)
+        (folder / "cv.tex").write_text(
+            f"\\documentclass{{article}}\n\\begin{{document}}\n{name} CV\n\\end{{document}}\n", encoding="utf-8")
+        register_project(folder)
+
+    async def run():
+        async with bridge(root) as s:
+            first = await s.call_tool("project_info", {})
+            assert first.is_error and "- Applications\\27. Eadon\n" in text_of(first), text_of(first)
+            chosen = await s.call_tool("use_project", {"folder": "Applications\\27. Eadon"})
+            assert not chosen.is_error and text_of(chosen) == "Connected to 27. Eadon.", text_of(chosen)
+            read = await s.call_tool("read_file", {"path": "cv.tex"})
+            assert not read.is_error and "27. Eadon CV" in text_of(read), text_of(read)
     anyio.run(run)
 
 

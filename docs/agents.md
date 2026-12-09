@@ -6,7 +6,7 @@ Before you start:
 
 1. Install MyLaTeX and MiKTeX as the README describes, with MiKTeX's "Install missing packages on-the-fly" set to **Never**.
 2. Run `mylatex` once in your project folder, so MyLaTeX knows it is a project.
-3. Start your agent in that same folder.
+3. Start your agent in that same folder. An agent started in a folder that holds several projects lists them, and connects to the one you name with `use_project`.
 
 ## Claude Code
 
@@ -50,6 +50,8 @@ Codex does not load a skill from MyLaTeX, so give it the instructions through `A
 
 The `mylatex` MCP server is connected to the project folder the user has open in MyLaTeX. You see the live text, including unsaved typing, and the user sees every change you make.
 
+If a tool says this folder isn't a MyLaTeX project but lists the projects it holds, you were started in a folder above them. Ask the user which project to work on, unless they have said, and call `use_project` with its folder. The other tools then act on that project.
+
 The loop:
 
 1. Read before you change anything. Use `project_info` for the main file and the file list, `read_file` for text (at most 400 lines per call; use `start` and `end` for a range) and `search` to find a phrase. `changes_since` shows what the user changed since you last looked.
@@ -83,7 +85,7 @@ The app must start the command in the project folder. If it cannot set a folder,
 
 ## Local models
 
-A model running on your own computer can work with MyLaTeX if the app around it supports MCP. Use the settings in "Other MCP apps". MyLaTeX has only ten tools with short descriptions, which helps smaller models:
+A model running on your own computer can work with MyLaTeX if the app around it supports MCP. Use the settings in "Other MCP apps". MyLaTeX has only eleven tools with short descriptions, which helps smaller models:
 
 | Tool | What it does |
 |---|---|
@@ -97,5 +99,6 @@ A model running on your own computer can work with MyLaTeX if the app around it 
 | `problems` | Problems of the latest build |
 | `build_log` | The end of the build log, or the part around a line |
 | `pending_changes` | The agent's changes still waiting for Keep or Undo |
+| `use_project` | Choose a project when the agent started in a folder that holds several |
 
 Small models do better with a short, direct instruction. Paste the `AGENTS.md` text above into the app's system prompt or rules file if it has one.
