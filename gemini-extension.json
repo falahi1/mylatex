@@ -1,6 +1,6 @@
 {
   "name": "mylatex",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "description": "Edit and compile LaTeX projects open in MyLaTeX, with every change kept or undone by you.",
   "mcpServers": {
     "mylatex": { "command": "mylatex", "args": ["mcp"] }
