@@ -1,6 +1,6 @@
 {
   "name": "mylatex",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Edit and compile LaTeX projects open in MyLaTeX, with every change kept or undone by you.",
   "author": { "name": "Fazley Alahi" },
   "homepage": "https://github.com/falahi1/mylatex",

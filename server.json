@@ -3,12 +3,12 @@
   "name": "io.github.falahi1/mylatex",
   "description": "Edit and compile LaTeX projects open in the MyLaTeX editor.",
   "repository": { "url": "https://github.com/falahi1/mylatex", "source": "github" },
-  "version": "0.1.1",
+  "version": "0.1.2",
   "packages": [
     {
       "registryType": "pypi",
       "identifier": "mylatex",
-      "version": "0.1.1",
+      "version": "0.1.2",
       "transport": { "type": "stdio" }
     }
   ]
