@@ -9,6 +9,7 @@ DRAIN_S = 2.0  # how long to wait for output and exit after the tool is killed
 
 _STRIPPED_VARS = ("MSYSTEM", "MSYS", "MSYS2_PATH_TYPE", "MINGW_PREFIX", "CHERE_INVOKING",
                   "TEXINPUTS", "BIBINPUTS", "BSTINPUTS")
+_POSIX_RUNTIMES = ("msys-2.0.dll", "cygwin1.dll")
 
 
 class InstallerNotDisabled(RuntimeError):
@@ -22,9 +23,22 @@ class ToolResult:
     timed_out: bool
 
 
+def _posix_perl_dir(folder: str) -> bool:
+    """Whether folder holds a Perl built on the MSYS or Cygwin runtime, as Git Bash's usr\\bin does. The
+    runtime alone is not enough: an installer had left cygwin1.dll in System32 [T]."""
+    return os.path.isfile(os.path.join(folder, "perl.exe")) and any(
+        os.path.isfile(os.path.join(folder, dll)) for dll in _POSIX_RUNTIMES)
+
+
 def clean_env(bin_dir: str | None = None, extra: dict[str, str] | None = None) -> dict[str, str]:
-    """os.environ without MSYS and TeX search-path variables, bin_dir first on PATH, then extra."""
+    """os.environ without MSYS and TeX search-path variables or MSYS and Cygwin Perl folders on PATH,
+    bin_dir first on PATH, then extra. latexmk.exe starts the first perl on PATH, and an MSYS Perl runs
+    latexmk's commands through /bin/sh, which drops the backslashes of the engine's path: no build writes a
+    log [T: pytest started from Git Bash]."""
     env = {k: v for k, v in os.environ.items() if k.upper() not in _STRIPPED_VARS}
+    if "PATH" in env:
+        env["PATH"] = os.pathsep.join(d for d in env["PATH"].split(os.pathsep)
+                                      if not (d and _posix_perl_dir(d)))
     if bin_dir:
         env["PATH"] = bin_dir + os.pathsep + env.get("PATH", "")
     if extra:

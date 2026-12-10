@@ -18,6 +18,20 @@ def test_clean_env_prepends_bin_dir_and_applies_extra():
     assert env["PATH"].startswith("C:\\tex\\bin;") and env["TEXINPUTS"] == "C:\\p;"
 
 
+@pytest.mark.parametrize("runtime", ["msys-2.0.dll", "cygwin1.dll"])
+def test_clean_env_drops_path_folders_of_an_msys_or_cygwin_perl(runtime, tmp_path, monkeypatch):
+    posix, native, system = tmp_path / "usr_bin", tmp_path / "native", tmp_path / "system32"
+    for d in (posix, native, system):
+        d.mkdir()
+    (posix / runtime).write_bytes(b"")
+    (posix / "perl.exe").write_bytes(b"")
+    (native / "perl.exe").write_bytes(b"")
+    (system / runtime).write_bytes(b"")  # an installer's stray copy of the runtime, with no Perl beside it
+    monkeypatch.setenv("PATH", f"{posix};{native};{system}")
+    env = clean_env("C:\\tex\\bin")
+    assert env["PATH"].split(";") == ["C:\\tex\\bin", str(native), str(system)]
+
+
 def test_kpsewhich_disables_installer_by_default():
     assert kpsewhich_argv("a.sty") == ["kpsewhich", "--miktex-disable-installer", "a.sty"]
     assert kpsewhich_argv("a.sty", enable_installer=True) == ["kpsewhich", "--miktex-enable-installer", "a.sty"]
