@@ -26,3 +26,19 @@ test("menu: arrows move, Enter selects, Esc closes and returns focus", async () 
   expect(a).not.toHaveBeenCalled();
   expect(trigger).toHaveFocus();
 });
+
+test("menu: stays inside the window when its trigger is near the left edge", async () => {
+  const user = userEvent.setup();
+  const width = 220;
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "menu") {
+      const left = this.style.left ? parseFloat(this.style.left) : window.innerWidth - parseFloat(this.style.right) - width;
+      return DOMRect.fromRect({ x: left, y: 0, width, height: 100 });
+    }
+    return DOMRect.fromRect({ x: 140, y: 90, width: 20, height: 20 }); // trigger: right edge at 160px
+  });
+  render(<Menu label="Actions" items={[{ label: "One", onSelect: () => {} }]} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  expect(screen.getByRole("menu").getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
+  rect.mockRestore();
+});

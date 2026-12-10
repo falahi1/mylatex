@@ -1,5 +1,5 @@
 import { Ellipsis, type LucideIcon } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Kbd } from "./Kbd";
 import styles from "./Menu.module.css";
@@ -32,6 +32,15 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
     if (r) setPos({ top: r.bottom + 2, ...(align === "start" ? { left: r.left } : { right: window.innerWidth - r.right }) });
     setOpen(true);
   }
+
+  // Keep the menu inside the window: a trigger near the left edge would push a right-aligned menu off-screen.
+  useLayoutEffect(() => {
+    const m = popup.current?.getBoundingClientRect();
+    if (!open || !m) return;
+    const edge = 4;
+    const left = Math.max(edge, Math.min(m.left, window.innerWidth - edge - m.width));
+    if (left !== m.left) setPos((p) => ({ top: p.top, left }));
+  }, [open]);
 
   useEffect(() => {
     if (!open) return;
