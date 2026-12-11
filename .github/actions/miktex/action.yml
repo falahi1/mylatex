@@ -1,0 +1,85 @@
+name: Install MiKTeX
+description: Installs the pinned MiKTeX basic installer for the current user (no administrator install), with automatic package installation off.
+
+inputs:
+  install-dir:
+    description: Folder to install MiKTeX into. Empty means the installer's per-user default.
+    required: false
+    default: ""
+  # The installer version and its SHA-256 are published at https://miktex.org/download
+  version:
+    description: MiKTeX basic installer version.
+    required: false
+    default: "25.12"
+  expected-sha256:
+    description: SHA-256 of basic-miktex-<version>-x64.exe, as published at https://miktex.org/download
+    required: false
+    default: "14b42dd9f4b4a7813a8bfd69c8f99316c2888cc4ee26f631f397e163d85d6c62"
+  packages:
+    description: Space-separated MiKTeX packages to install after the basic set.
+    required: false
+    default: "latexmk biber biblatex"
+
+runs:
+  using: composite
+  steps:
+    - name: Download and check the installer
+      shell: pwsh
+      env:
+        MIKTEX_VERSION: ${{ inputs.version }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+      run: |
+        $name = "basic-miktex-$env:MIKTEX_VERSION-x64.exe"
+        $url = "https://miktex.org/download/ctan/systems/win32/miktex/setup/windows-x64/$name"
+        $dest = Join-Path $env:RUNNER_TEMP $name
+        Invoke-WebRequest -Uri $url -OutFile $dest -MaximumRetryCount 3 -RetryIntervalSec 10
+        $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
+        Write-Host "SHA-256 of $name : $actual"
+        if ($actual -ne $env:EXPECTED_SHA256.ToLowerInvariant()) {
+          Write-Error "SHA-256 mismatch: expected $env:EXPECTED_SHA256"
+          exit 1
+        }
+        "MIKTEX_INSTALLER=$dest" | Add-Content -Path $env:GITHUB_ENV
+
+    - name: Install MiKTeX for the current user
+      shell: pwsh
+      env:
+        INSTALL_DIR: ${{ inputs.install-dir }}
+      run: |
+        $sw = [Diagnostics.Stopwatch]::StartNew()
+        $opts = @("--unattended", "--private")
+        if ($env:INSTALL_DIR) { $opts += "--user-install=`"$env:INSTALL_DIR`"" }
+        $p = Start-Process -FilePath $env:MIKTEX_INSTALLER -ArgumentList $opts -Wait -PassThru
+        Write-Host "installer exit code $($p.ExitCode) after $([int]$sw.Elapsed.TotalSeconds) s"
+        if ($p.ExitCode -ne 0) { exit 1 }
+        # The folder is read from the Windows known-folder API, not %LOCALAPPDATA%, which a job may override.
+        $root = if ($env:INSTALL_DIR) { $env:INSTALL_DIR }
+                else { Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "Programs\MiKTeX" }
+        $initexmf = Get-ChildItem -Path $root -Recurse -Filter initexmf.exe -ErrorAction SilentlyContinue |
+                    Where-Object { $_.FullName -like "*bin*x64*" } | Select-Object -First 1
+        if (-not $initexmf) { Write-Error "initexmf.exe not found under $root"; exit 1 }
+        $bin = $initexmf.DirectoryName
+        Write-Host "MiKTeX bin folder: $bin"
+        $bin | Add-Content -Path $env:GITHUB_PATH
+        "MIKTEX_BIN=$bin" | Add-Content -Path $env:GITHUB_ENV
+
+    - name: Configure MiKTeX and install packages
+      shell: pwsh
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      run: |
+        # The GITHUB_PATH change above applies to later steps only.
+        $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
+        initexmf --set-config-value="[MPM]AutoInstall=0"
+        if ($LASTEXITCODE) { exit 1 }
+        mpm --update-db
+        if ($LASTEXITCODE) { exit 1 }
+        foreach ($pkg in $env:PACKAGES -split "\s+" | Where-Object { $_ }) {
+          mpm --install=$pkg
+          if ($LASTEXITCODE) { Write-Error "could not install $pkg"; exit 1 }
+        }
+        initexmf --update-fndb
+        latexmk -v
+        biber --version
+        perl -v
+        initexmf --report

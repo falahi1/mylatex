@@ -1,0 +1,186 @@
+name: Checks
+
+# The gate for a release: build the wheel once, install it like a user would on Windows with MiKTeX and drive it
+# through the MCP bridge (the smoke jobs), then run the whole test suite.
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      pypi_version:
+        description: Check this version from PyPI instead of building the wheel from the branch
+        required: false
+        default: ""
+  workflow_call:
+    inputs:
+      pypi_version:
+        description: Check this version from PyPI instead of building the wheel from the branch
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Build the wheel
+        if: ${{ inputs.pypi_version == '' }}
+        run: |
+          npm ci --prefix frontend
+          python scripts/build_package.py
+      - name: Download the wheel from PyPI
+        if: ${{ inputs.pypi_version != '' }}
+        env:
+          PYPI_VERSION: ${{ inputs.pypi_version }}
+        run: pip download "mylatex==$PYPI_VERSION" --no-deps --only-binary=:all: -d dist
+      - name: Check there is exactly one wheel
+        run: |
+          ls -l dist
+          test "$(ls dist/mylatex-*.whl | wc -l)" -eq 1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wheel
+          path: dist/mylatex-*.whl
+          if-no-files-found: error
+
+  smoke:
+    name: smoke-${{ matrix.name }}
+    needs: build
+    runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: pwsh
+            python: "3.14"
+            shell: pwsh
+          - name: cmd
+            python: "3.14"
+            shell: cmd
+          # Git Bash: its Perl stays first on PATH, as Git for Windows leaves it.
+          - name: bash
+            python: "3.14"
+            shell: bash
+          # A second smoke run with Perl off PATH must say so, not hang or crash.
+          - name: py313
+            python: "3.13"
+            shell: pwsh
+            noperl: true
+          - name: spaced-miktex
+            python: "3.14"
+            shell: pwsh
+            spaced: true
+          # Before MiKTeX is installed, LOCALAPPDATA moves to a folder with an accented name, so the app's data
+          # and builds take the ProgramData fallback.
+          - name: accented
+            python: "3.14"
+            shell: pwsh
+            accented: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheel
+          path: dist
+      - name: Move LOCALAPPDATA to an accented folder
+        if: ${{ matrix.accented }}
+        shell: pwsh
+        run: |
+          $dir = "C:\MyLaTeX Tëst\AppData\Local"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          "LOCALAPPDATA=$dir" | Add-Content -Path $env:GITHUB_ENV
+      - name: Choose the folders for the work and for pipx
+        shell: pwsh
+        run: |
+          $work = if ("${{ matrix.accented }}" -eq "true") { "C:\MyLaTeX Tëst\Projects" } else { Join-Path $env:RUNNER_TEMP "work" }
+          New-Item -ItemType Directory -Force -Path $work | Out-Null
+          # pipx's own folders go under RUNNER_TEMP so that they don't depend on LOCALAPPDATA.
+          $pipxBin = Join-Path $env:RUNNER_TEMP "pipx\bin"
+          "WORK=$work" | Add-Content -Path $env:GITHUB_ENV
+          "PIPX_HOME=$(Join-Path $env:RUNNER_TEMP 'pipx\home')" | Add-Content -Path $env:GITHUB_ENV
+          "PIPX_BIN_DIR=$pipxBin" | Add-Content -Path $env:GITHUB_ENV
+          $pipxBin | Add-Content -Path $env:GITHUB_PATH
+      - uses: ./.github/actions/miktex
+        with:
+          install-dir: ${{ matrix.spaced && format('{0}\Mi KTeX', runner.temp) || '' }}
+      - name: Install the wheel with pipx
+        shell: pwsh
+        run: |
+          python -m pip install pipx mcp==2.3.0 httpx==0.28.1
+          $wheels = @(Get-ChildItem dist\mylatex-*.whl)
+          if ($wheels.Count -ne 1) { Write-Error "expected one wheel in dist, found $($wheels.Count)"; exit 1 }
+          if ($wheels[0].Name -notmatch '^mylatex-(.+?)-py3') { Write-Error "unexpected wheel name $($wheels[0].Name)"; exit 1 }
+          "VERSION=$($Matches[1])" | Add-Content -Path $env:GITHUB_ENV
+          $py = python -c "import sys; print(sys.executable)"
+          python -m pipx install --python $py $wheels[0].FullName
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Smoke test (pwsh)
+        if: ${{ matrix.shell == 'pwsh' }}
+        shell: pwsh
+        run: python scripts/ci/smoke.py --work "$env:WORK\smoke projects" --expect-version $env:VERSION
+      - name: Smoke test (cmd)
+        if: ${{ matrix.shell == 'cmd' }}
+        shell: cmd
+        run: python scripts\ci\smoke.py --work "%WORK%\smoke projects" --expect-version %VERSION%
+      - name: Smoke test (Git Bash)
+        if: ${{ matrix.shell == 'bash' }}
+        shell: bash
+        run: python scripts/ci/smoke.py --work "$WORK\\smoke projects" --expect-version "$VERSION"
+      - name: Smoke test with Perl off PATH
+        if: ${{ !cancelled() && matrix.noperl }}
+        shell: pwsh
+        run: |
+          $keep = $env:PATH -split ";" | Where-Object {
+            $_ -and -not (Test-Path -LiteralPath (Join-Path $_ "perl.exe"))
+          }
+          $env:PATH = $keep -join ";"
+          if (Get-Command perl -ErrorAction SilentlyContinue) { Write-Error "perl is still on PATH"; exit 1 }
+          python scripts/ci/smoke.py --work "$env:WORK\no perl" --expect-version $env:VERSION --expect-no-perl
+
+  full-suite:
+    needs: build
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: ./.github/actions/miktex
+      - name: Install the dependencies
+        run: |
+          python scripts/install_deps.py --dev
+          if ($LASTEXITCODE) { exit 1 }
+          # Without this the installed metadata is missing and test_status_reports_the_app_version fails.
+          python -m pip install -e . --no-deps
+          if ($LASTEXITCODE) { exit 1 }
+          npm ci --prefix frontend
+          if ($LASTEXITCODE) { exit 1 }
+          npm --prefix frontend run build
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Backend tests
+        run: python -m pytest -q -m "not unreliable" --basetemp "$env:RUNNER_TEMP\pt"
+      - name: Frontend tests
+        if: ${{ !cancelled() }}
+        run: npm --prefix frontend test -- --run

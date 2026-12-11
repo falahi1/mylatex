@@ -16,6 +16,7 @@ import os
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -30,6 +31,9 @@ OLD_LINE, NEW_LINE = "Hello from the smoke test.", "Hello again from the smoke t
 HTTP_TIMEOUT_S = 30
 MCP_TIMEOUT_S = 300  # a first xelatex/lualatex build can build the font cache
 QUIT_WAIT_S = 20
+ERR_TAIL_LINES = 20  # of the first bridge's stderr, shown when the backend doesn't start
+FAIL_DETAIL_CHARS = 600
+ERR_DETAIL_CHARS = 4000
 
 BIB = "@book{knuth,\n  author = {Donald E. Knuth},\n  title = {The {TeX}book},\n  publisher = {Addison-Wesley},\n  year = {1984}\n}\n"
 
@@ -87,11 +91,21 @@ def pdfs_since(start: float) -> set[Path]:
 
 # ---------------------------------------------------------------- MCP
 
+def tail_of(path: Path, lines: int = ERR_TAIL_LINES) -> str:
+    """The last lines of a text file, joined with ' | ' ('' when it is missing or empty)."""
+    try:
+        text = Path(path).read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return ""
+    return " | ".join([line.strip() for line in text.splitlines() if line.strip()][-lines:])
+
+
 @asynccontextmanager
-async def mcp_session(mylatex: str, cwd: Path):
-    """What an agent app starts: `mylatex mcp` in the folder, with the full environment."""
+async def mcp_session(mylatex: str, cwd: Path, errlog_path: Path | None = None):
+    """What an agent app starts: `mylatex mcp` in the folder, with the full environment. The bridge's stderr goes to
+    errlog_path, or is dropped."""
     params = StdioServerParameters(command=mylatex, args=["mcp"], cwd=str(cwd), env=dict(os.environ))
-    with open(os.devnull, "w") as errlog:
+    with open(errlog_path or os.devnull, "w", encoding="utf-8") as errlog:
         async with stdio_client(params, errlog=errlog) as (read, write):
             async with ClientSession(read, write, read_timeout_seconds=MCP_TIMEOUT_S,
                                      client_info=Implementation(name="claude-code", version="1.0")) as session:
@@ -125,11 +139,11 @@ class Report:
     def ok(self, check: str) -> None:
         print(f"ok  {check}", flush=True)
 
-    def fail(self, check: str, detail: str) -> None:
+    def fail(self, check: str, detail: str, limit: int = FAIL_DETAIL_CHARS) -> None:
         self.failed += 1
-        print(f"FAIL {check}: {' '.join(str(detail).split())[:600]}", flush=True)
+        print(f"FAIL {check}: {' '.join(str(detail).split())[:limit]}", flush=True)
 
-    async def run(self, check: str, fn, *args):
+    async def run(self, check: str, fn, *args, limit: int = FAIL_DETAIL_CHARS):
         """Run fn (a function or a coroutine function); report ok when it returns None, or FAIL with its message
         (or the exception). True when it passed."""
         try:
@@ -137,10 +151,10 @@ class Report:
             if asyncio.iscoroutine(problem):
                 problem = await problem
         except Exception as e:  # a check that can't run is a failed check, and the rest carry on
-            self.fail(check, f"{type(e).__name__}: {e}")
+            self.fail(check, f"{type(e).__name__}: {e}", limit)
             return False
         if problem:
-            self.fail(check, problem)
+            self.fail(check, problem, limit)
             return False
         self.ok(check)
         return True
@@ -154,12 +168,12 @@ def check_version(mylatex: str | None, expected: str) -> str | None:
     return None if got == f"mylatex {expected}" else f"expected 'mylatex {expected}', got {got!r}"
 
 
-async def check_start_backend(session) -> str | None:
+async def check_start_backend(session, errlog_path: Path) -> str | None:
     result = await session.call_tool("project_info", {})
     if not result.is_error:
         return f"project_info in an unregistered folder gave no error: {text_of(result)[:200]}"
     if read_instance() is None:
-        return f"no instance.json in {data_dir()}"
+        return f"no instance.json in {data_dir()}; bridge stderr: {tail_of(errlog_path) or '(empty)'}"
     return None
 
 
@@ -257,6 +271,7 @@ async def run_checks(args, report: Report) -> None:
     mylatex = shutil.which("mylatex")
     client = base = None
     stopped = False
+    errlog_path = Path(tempfile.mkdtemp(prefix="smoke-")) / "bridge-stderr.txt"
 
     def stop() -> None:
         nonlocal stopped
@@ -274,9 +289,10 @@ async def run_checks(args, report: Report) -> None:
         # The SDK's stdio client keeps what it starts in a job that ends with the session, and the backend
         # starts inside it when the job refuses breakaway. So this first session stays open to the end.
         try:
-            async with mcp_session(mylatex, args.work) as first:
+            async with mcp_session(mylatex, args.work, errlog_path) as first:
               try:
-                  started = await report.run("start backend", check_start_backend, first) and read_instance() is not None
+                  started = await report.run("start backend", check_start_backend, first, errlog_path,
+                                                   limit=ERR_DETAIL_CHARS) and read_instance() is not None
                   if started:
                       try:
                           client, base = sign_in()
@@ -298,7 +314,8 @@ async def run_checks(args, report: Report) -> None:
               finally:
                 stop()  # while the first session is still open
         except Exception as e:  # the first session itself could not start
-            report.fail("start backend", f"{type(e).__name__}: {e}")
+            report.fail("start backend", f"{type(e).__name__}: {e}; bridge stderr: {tail_of(errlog_path) or '(empty)'}",
+                        ERR_DETAIL_CHARS)
     finally:
         stop()
         if client is not None:
@@ -306,6 +323,7 @@ async def run_checks(args, report: Report) -> None:
 
 
 def main(argv: list[str]) -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a CI pipe is cp1252; a detail may not be
     ap = argparse.ArgumentParser(description="Smoke test for an installed MyLaTeX")
     ap.add_argument("--work", required=True, type=Path, help="folder to make the test projects in")
     ap.add_argument("--expect-version", required=True)

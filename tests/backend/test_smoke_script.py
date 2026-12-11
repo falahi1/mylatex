@@ -139,3 +139,11 @@ def test_smoke_no_perl_reports_perl(tmp_path, backend_cleanup):
     assert any((Path(d) / "latexmk.exe").is_file() for d in dirs), "the MiKTeX folder was dropped"
     result = run_smoke(tmp_path, "--expect-version", VERSION, "--expect-no-perl", env=smoke_env(dirs))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_tail_of_keeps_the_last_lines_and_survives_a_missing_file(tmp_path):
+    smoke = load_smoke()
+    log = tmp_path / "err.txt"
+    log.write_text("\n".join(f"line {i}" for i in range(50)) + "\n\n", encoding="utf-8")
+    assert smoke.tail_of(log, 3) == "line 47 | line 48 | line 49"
+    assert smoke.tail_of(tmp_path / "missing.txt") == ""
