@@ -88,7 +88,13 @@ runs:
         $sw = [Diagnostics.Stopwatch]::StartNew()
         $opts = @("--unattended", "--private")
         if ($env:INSTALL_DIR) { $opts += "--user-install=`"$env:INSTALL_DIR`"" }
-        $p = Start-Process -FilePath $env:MIKTEX_INSTALLER -ArgumentList $opts -Wait -PassThru
+        $p = Start-Process -FilePath $env:MIKTEX_INSTALLER -ArgumentList $opts -PassThru
+        $null = $p.Handle  # keeps the exit code readable
+        if (-not $p.WaitForExit(900000)) {
+          taskkill /T /F /PID $p.Id | Out-Null
+          Write-Error "the MiKTeX installer did not finish within 15 minutes"
+          exit 1
+        }
         Write-Host "installer exit code $($p.ExitCode) after $([int]$sw.Elapsed.TotalSeconds) s"
         if ($p.ExitCode -ne 0) { exit 1 }
         # The folder is read from the Windows known-folder API, not %LOCALAPPDATA%, which a job may override.
@@ -109,20 +115,49 @@ runs:
       run: |
         # The GITHUB_PATH change above applies to later steps only.
         $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
+        # No MiKTeX program runs without a time limit: a fresh install is in "ask" mode, and a lookup for a
+        # missing file then waits for an install prompt that nobody answers. Every TeX lookup also carries
+        # the installer-off flag, and AutoInstall is 0 until the warm-up.
+        function Invoke-Limited([string]$Exe, [string[]]$ToolArgs, [int]$Seconds = 120, [string]$Dir = $PWD.Path) {
+          $path = (Get-Command $Exe -ErrorAction Stop).Source
+          $out = New-TemporaryFile
+          $err = New-TemporaryFile
+          $p = Start-Process -FilePath $path -ArgumentList $ToolArgs -WorkingDirectory $Dir -NoNewWindow -PassThru `
+                 -RedirectStandardOutput $out -RedirectStandardError $err
+          $null = $p.Handle  # keeps the exit code readable
+          if (-not $p.WaitForExit($Seconds * 1000)) {
+            taskkill /T /F /PID $p.Id | Out-Null
+            Write-Host (Get-Content $out -Raw)
+            Write-Host (Get-Content $err -Raw)
+            Write-Error "timed out after $Seconds s: $Exe $($ToolArgs -join ' ')"
+            exit 1
+          }
+          $p.WaitForExit()
+          $result = @{ Code = $p.ExitCode; Out = [string](Get-Content $out -Raw); Err = [string](Get-Content $err -Raw) }
+          Remove-Item $out, $err -Force -ErrorAction SilentlyContinue
+          return $result
+        }
+        function Show($r) { Write-Host $r.Out; Write-Host $r.Err }
+        function Find-Tex([string]$Name) {
+          $r = Invoke-Limited "kpsewhich" @("--miktex-disable-installer", $Name)
+          return ($r.Code -eq 0 -and $r.Out.Trim().Length -gt 0)
+        }
+        $r = Invoke-Limited "initexmf" @("--set-config-value=[MPM]AutoInstall=0"); Show $r
+        if ($r.Code) { exit 1 }
         # What the smoke projects and the tests need, by the check that proves it is there and the MiKTeX package
         # that supplies it when it is not. biber.exe is already in the basic install; its package ids are per
         # platform (biber-windows-x64), there is no package named "biber".
         $required = @(
-          @{ Name = "latexmk";            Id = "latexmk";            Test = { [bool](Get-Command latexmk -ErrorAction SilentlyContinue) } },
-          @{ Name = "biber";              Id = "biber-windows-x64";  Test = { biber --version *> $null; $LASTEXITCODE -eq 0 } },
-          @{ Name = "biblatex.sty";       Id = "biblatex";           Test = { [bool](kpsewhich biblatex.sty) } },
-          @{ Name = "infwarerr.sty";      Id = "infwarerr";          Test = { [bool](kpsewhich infwarerr.sty) } }
+          @{ Name = "latexmk";       Id = "latexmk";           Test = { [bool](Get-Command latexmk -ErrorAction SilentlyContinue) } },
+          @{ Name = "biber";         Id = "biber-windows-x64"; Test = { (Invoke-Limited "biber" @("--version")).Code -eq 0 } },
+          @{ Name = "biblatex.sty";  Id = "biblatex";          Test = { Find-Tex "biblatex.sty" } },
+          @{ Name = "infwarerr.sty"; Id = "infwarerr";         Test = { Find-Tex "infwarerr.sty" } }
         )
         function Get-Missing { @($required | Where-Object { -not (& $_.Test) }) }
         function Invoke-Miktex([string[]]$MiktexArgs) {
-          $out = & miktex @MiktexArgs 2>&1 | Out-String
-          Write-Host $out
-          return @{ Code = $LASTEXITCODE; Output = $out }
+          $r = Invoke-Limited "miktex" $MiktexArgs 300
+          Show $r
+          return @{ Code = $r.Code; Output = $r.Out + $r.Err }
         }
         foreach ($r in $required) { if (& $r.Test) { Write-Host "$($r.Name): present" } else { Write-Host "$($r.Name): MISSING (package $($r.Id))" } }
         # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
@@ -133,7 +168,7 @@ runs:
         foreach ($mirror in $mirrors) {
           Write-Host "::group::package repository $mirror"
           # On-the-fly installs (the warm-up below) use this repository too.
-          mpm --set-repository=$mirror
+          Show (Invoke-Limited "mpm" @("--set-repository=$mirror"))
           $all = $true
           if ((Get-Missing).Count) {
             $ready = $false
@@ -170,9 +205,10 @@ runs:
         # Warm-up: with on-the-fly installation on, build one small document per engine and bibliography tool,
         # shaped like the ones scripts/ci/smoke.py writes, so that MiKTeX fetches every package they need
         # (latexmk -pdf / -xelatex / -lualatex). It never builds a document that uses a package that does not
-        # exist: test_missing_package_named_with_no_dialog needs one missing.
-        initexmf --set-config-value="[MPM]AutoInstall=1"
-        if ($LASTEXITCODE) { exit 1 }
+        # exist: test_missing_package_named_with_no_dialog needs one missing. This is the only place the
+        # installer is on, and each build has a time limit.
+        $r = Invoke-Limited "initexmf" @("--set-config-value=[MPM]AutoInstall=1"); Show $r
+        if ($r.Code) { exit 1 }
         $bib = "@book{knuth,`n  author = {Donald E. Knuth},`n  title = {The {TeX}book},`n  publisher = {Addison-Wesley},`n  year = {1984}`n}`n"
         $engines = @(@("pdflatex", "-pdf"), @("xelatex", "-xelatex"), @("lualatex", "-lualatex"))
         foreach ($e in $engines) {
@@ -187,33 +223,32 @@ runs:
             }
             Set-Content -Path (Join-Path $dir "main.tex") -Value $tex -Encoding utf8NoBOM
             Write-Host "::group::warm-up $($e[0]) $tool"
-            Push-Location $dir
-            latexmk $e[1] -interaction=nonstopmode -halt-on-error main.tex
-            $rc = $LASTEXITCODE
-            Pop-Location
+            $b = Invoke-Limited "latexmk" @($e[1], "-interaction=nonstopmode", "-halt-on-error", "main.tex") 600 $dir
+            Show $b
             Write-Host "::endgroup::"
-            if ($rc) {
+            if ($b.Code) {
               $mlog = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log\latexmk.log"
               foreach ($f in $mlog, (Join-Path $dir "main.log")) {
                 Write-Host "---- tail of $f"
                 if (Test-Path $f) { Get-Content $f -Tail 40 } else { Write-Host "(not found)" }
               }
-              Write-Error "warm-up build $($e[0]) $tool failed with exit code $rc"; exit 1
+              Write-Error "warm-up build $($e[0]) $tool failed with exit code $($b.Code)"; exit 1
             }
           }
         }
         # Back to the state the app expects: never install on the fly.
-        initexmf --set-config-value="[MPM]AutoInstall=0"
-        if ($LASTEXITCODE) { exit 1 }
-        initexmf --update-fndb
-        # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
+        $r = Invoke-Limited "initexmf" @("--set-config-value=[MPM]AutoInstall=0"); Show $r
+        if ($r.Code) { exit 1 }
+        Show (Invoke-Limited "initexmf" @("--update-fndb"))
         $still = Get-Missing
         if ($still.Count) { Write-Error "missing after the warm-up: $($still.Name -join ', ')"; exit 1 }
         Write-Host "latexmk, biber, biblatex.sty and infwarerr.sty are all present"
-        $shown = @(initexmf --disable-installer --show-config-value="[MPM]AutoInstall" 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
+        $v = Invoke-Limited "initexmf" @("--disable-installer", "--show-config-value=[MPM]AutoInstall")
+        $shown = @(($v.Out + $v.Err) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
         Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed: $($shown -join ' | ')"
         if ($shown[-1] -ne "0") { Write-Error "AutoInstall is not 0"; exit 1 }
-        latexmk -v
-        biber --version
-        perl -v
-        initexmf --report
+        Show (Invoke-Limited "latexmk" @("-v"))
+        Show (Invoke-Limited "biber" @("--version"))
+        Show (Invoke-Limited "perl" @("-v"))
+        Show (Invoke-Limited "initexmf" @("--report"))
