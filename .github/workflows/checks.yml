@@ -86,7 +86,7 @@ jobs:
             python: "3.14"
             shell: pwsh
             spaced: true
-          # Before MiKTeX is installed, LOCALAPPDATA moves to a folder with an accented name, so the app's data
+          # After MiKTeX is set up, LOCALAPPDATA moves to a folder with an accented name, so the app's data
           # and builds take the ProgramData fallback.
           - name: accented
             python: "3.14"
@@ -101,13 +101,6 @@ jobs:
         with:
           name: wheel
           path: dist
-      - name: Move LOCALAPPDATA to an accented folder
-        if: ${{ matrix.accented }}
-        shell: pwsh
-        run: |
-          $dir = "C:\MyLaTeX Tëst\AppData\Local"
-          New-Item -ItemType Directory -Force -Path $dir | Out-Null
-          "LOCALAPPDATA=$dir" | Add-Content -Path $env:GITHUB_ENV
       - name: Choose the folders for the work and for pipx
         shell: pwsh
         run: |
@@ -122,6 +115,15 @@ jobs:
       - uses: ./.github/actions/miktex
         with:
           install-dir: ${{ matrix.spaced && format('{0}\Mi KTeX', runner.temp) || '' }}
+      - name: Move LOCALAPPDATA to an accented folder
+        if: ${{ matrix.accented }}
+        shell: pwsh
+        # After MiKTeX is set up: MiKTeX's own tools break on a moved LOCALAPPDATA; only MyLaTeX should see it.
+        run: |
+          $dir = "C:\MyLaTeX Tëst\AppData\Local"
+          New-Item -ItemType Directory -Force -Path $dir | Out-Null
+          "LOCALAPPDATA=$dir" | Add-Content -Path $env:GITHUB_ENV
+          Write-Host "LOCALAPPDATA for the next steps: $dir"
       - name: Install the wheel with pipx
         shell: pwsh
         run: |
@@ -136,7 +138,9 @@ jobs:
       - name: Smoke test (pwsh)
         if: ${{ matrix.shell == 'pwsh' }}
         shell: pwsh
-        run: python scripts/ci/smoke.py --work "$env:WORK\smoke projects" --expect-version $env:VERSION
+        run: |
+          Write-Host "LOCALAPPDATA: $env:LOCALAPPDATA"
+          python scripts/ci/smoke.py --work "$env:WORK\smoke projects" --expect-version $env:VERSION
       - name: Smoke test (cmd)
         if: ${{ matrix.shell == 'cmd' }}
         shell: cmd
