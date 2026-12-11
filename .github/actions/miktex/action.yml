@@ -15,11 +15,6 @@ inputs:
     description: SHA-256 of basic-miktex-<version>-x64.exe, as published at https://miktex.org/download
     required: false
     default: "14b42dd9f4b4a7813a8bfd69c8f99316c2888cc4ee26f631f397e163d85d6c62"
-  packages:
-    description: Space-separated MiKTeX packages to install after the basic set.
-    required: false
-    default: "latexmk biber biblatex infwarerr"
-
   mirrors:
     description: Space-separated CTAN package repositories (MiKTeX tm/packages folders), tried in order.
     required: false
@@ -110,42 +105,59 @@ runs:
     - name: Configure MiKTeX, install packages and warm up
       shell: pwsh
       env:
-        PACKAGES: ${{ inputs.packages }}
         MIRRORS: ${{ inputs.mirrors }}
       run: |
         # The GITHUB_PATH change above applies to later steps only.
         $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
-        # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
-        # one of these, in order; the next is tried when updating the package database or an install fails.
-        $mirrors = $env:MIRRORS -split "\s+" | Where-Object { $_ }
-        $packages = $env:PACKAGES -split "\s+" | Where-Object { $_ }
+        # What the smoke projects and the tests need, by the check that proves it is there and the MiKTeX package
+        # that supplies it when it is not. biber.exe is already in the basic install; its package ids are per
+        # platform (biber-windows-x64), there is no package named "biber".
+        $required = @(
+          @{ Name = "latexmk";            Id = "latexmk";            Test = { [bool](Get-Command latexmk -ErrorAction SilentlyContinue) } },
+          @{ Name = "biber";              Id = "biber-windows-x64";  Test = { biber --version *> $null; $LASTEXITCODE -eq 0 } },
+          @{ Name = "biblatex.sty";       Id = "biblatex";           Test = { [bool](kpsewhich biblatex.sty) } },
+          @{ Name = "infwarerr.sty";      Id = "infwarerr";          Test = { [bool](kpsewhich infwarerr.sty) } }
+        )
+        function Get-Missing { @($required | Where-Object { -not (& $_.Test) }) }
         function Invoke-Miktex([string[]]$MiktexArgs) {
           $out = & miktex @MiktexArgs 2>&1 | Out-String
           Write-Host $out
           return @{ Code = $LASTEXITCODE; Output = $out }
         }
+        foreach ($r in $required) { if (& $r.Test) { Write-Host "$($r.Name): present" } else { Write-Host "$($r.Name): MISSING (package $($r.Id))" } }
+        # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
+        # one of these, in order. A network failure (the database update, a download) tries the next one; an
+        # unknown package id is a mistake here and stops the step.
+        $mirrors = $env:MIRRORS -split "\s+" | Where-Object { $_ }
         $chosen = $null
         foreach ($mirror in $mirrors) {
           Write-Host "::group::package repository $mirror"
           # On-the-fly installs (the warm-up below) use this repository too.
           mpm --set-repository=$mirror
-          $ready = $false
-          for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
-            $ready = (Invoke-Miktex @("packages", "update-package-database", "--repository", $mirror)).Code -eq 0
-            if (-not $ready) { Start-Sleep -Seconds (10 * $attempt) }
-          }
-          $all = $ready
-          # On-the-fly installation is not reliable (infwarerr was skipped once), so the list is explicit.
-          foreach ($pkg in $packages) {
-            if (-not $all) { break }
-            $done = $false
-            for ($attempt = 1; $attempt -le 2 -and -not $done; $attempt++) {
-              $r = Invoke-Miktex @("packages", "install", "--repository", $mirror, $pkg)
-              $done = $r.Code -eq 0 -or $r.Output -match "already installed"
-              if (-not $done) { Start-Sleep -Seconds (10 * $attempt) }
+          $all = $true
+          if ((Get-Missing).Count) {
+            $ready = $false
+            for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
+              $ready = (Invoke-Miktex @("packages", "update-package-database", "--repository", $mirror)).Code -eq 0
+              if (-not $ready) { Start-Sleep -Seconds (10 * $attempt) }
             }
-            $all = $done
-            if (-not $done) { Write-Host "could not install $pkg from $mirror" }
+            $all = $ready
+            foreach ($r in (Get-Missing)) {
+              if (-not $all) { break }
+              $done = $false
+              for ($attempt = 1; $attempt -le 2 -and -not $done; $attempt++) {
+                $res = Invoke-Miktex @("packages", "install", "--repository", $mirror, $r.Id)
+                if ($res.Output -match "requested package is unknown") {
+                  Write-Host "::endgroup::"
+                  Write-Error "MiKTeX has no package with the id '$($r.Id)' (needed for $($r.Name))"
+                  exit 1
+                }
+                $done = $res.Code -eq 0 -or $res.Output -match "already installed"
+                if (-not $done) { Start-Sleep -Seconds (10 * $attempt) }
+              }
+              $all = $done
+              if (-not $done) { Write-Host "could not install $($r.Id) from $mirror" }
+            }
           }
           Write-Host "::endgroup::"
           if ($all) { $chosen = $mirror; break }
@@ -153,6 +165,8 @@ runs:
         }
         if (-not $chosen) { Write-Error "no package repository worked: $($mirrors -join ' ')"; exit 1 }
         Write-Host "package repository used: $chosen"
+        $still = Get-Missing
+        if ($still.Count) { Write-Error "still missing after the install: $($still.Name -join ', ')"; exit 1 }
         # Warm-up: with on-the-fly installation on, build one small document per engine and bibliography tool,
         # shaped like the ones scripts/ci/smoke.py writes, so that MiKTeX fetches every package they need
         # (latexmk -pdf / -xelatex / -lualatex). It never builds a document that uses a package that does not
@@ -193,9 +207,9 @@ runs:
         if ($LASTEXITCODE) { exit 1 }
         initexmf --update-fndb
         # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
-        $found = kpsewhich infwarerr.sty
-        Write-Host "kpsewhich infwarerr.sty: $found"
-        if (-not $found) { Write-Error "infwarerr.sty is not installed"; exit 1 }
+        $still = Get-Missing
+        if ($still.Count) { Write-Error "missing after the warm-up: $($still.Name -join ', ')"; exit 1 }
+        Write-Host "latexmk, biber, biblatex.sty and infwarerr.sty are all present"
         $shown = @(initexmf --disable-installer --show-config-value="[MPM]AutoInstall" 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
         Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed: $($shown -join ' | ')"
         if ($shown[-1] -ne "0") { Write-Error "AutoInstall is not 0"; exit 1 }
