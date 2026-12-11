@@ -159,6 +159,34 @@ runs:
           Show $r
           return @{ Code = $r.Code; Output = $r.Out + $r.Err }
         }
+        function Get-File([string]$Url, [string]$Dest) {
+          # Invoke-WebRequest, not MiKTeX's downloader (which stalls on some runner VMs): retries, sane timeout.
+          for ($attempt = 1; $attempt -le 4; $attempt++) {
+            try { Invoke-WebRequest -Uri $Url -OutFile $Dest -TimeoutSec 120; return $true }
+            catch {
+              Write-Host "download of $Url failed (attempt $attempt): $($_.Exception.Message)"
+              Start-Sleep -Seconds (5 * $attempt)
+            }
+          }
+          return $false
+        }
+        function Show-Evidence([string]$Mirror) {
+          # Why a mirror failed: MiKTeX's own package log, DNS (are there AAAA records?) and a plain HEAD request.
+          Write-Host "---- evidence for $Mirror"
+          $logs = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log"
+          Get-ChildItem $logs -Filter *.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+            Select-Object -First 2 | ForEach-Object { Write-Host "-- tail of $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
+          $hostName = ([uri]$Mirror).Host
+          try {
+            [System.Net.Dns]::GetHostAddresses($hostName) | ForEach-Object { Write-Host "$hostName -> $_ ($($_.AddressFamily))" }
+          } catch { Write-Host "DNS lookup of $hostName failed: $($_.Exception.Message)" }
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          try {
+            $h = Invoke-WebRequest -Method Head -Uri ($Mirror + "miktex-zzdb3-2.9.tar.lzma") -TimeoutSec 30
+            Write-Host "HEAD of the package database: HTTP $($h.StatusCode) in $([int]$t.Elapsed.TotalMilliseconds) ms"
+          } catch { Write-Host "HEAD failed after $([int]$t.Elapsed.TotalMilliseconds) ms: $($_.Exception.Message)" }
+          Write-Host "---- end of evidence"
+        }
         foreach ($r in $required) { if (& $r.Test) { Write-Host "$($r.Name): present" } else { Write-Host "$($r.Name): MISSING (package $($r.Id))" } }
         # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
         # one of these, in order. A network failure (the database update, a download) tries the next one; an
@@ -194,11 +222,44 @@ runs:
               if (-not $done) { Write-Host "could not install $($r.Id) from $mirror" }
             }
           }
+          if (-not $all) { Show-Evidence $mirror }
           Write-Host "::endgroup::"
           if ($all) { $chosen = $mirror; break }
           Write-Host "repository $mirror failed; trying the next one"
         }
-        if (-not $chosen) { Write-Error "no package repository worked: $($mirrors -join ' ')"; exit 1 }
+        if (-not $chosen) {
+          # MiKTeX's downloader failed on every mirror. Fetch the package database and the missing packages with
+          # Invoke-WebRequest into a folder laid out like the remote repository (pr.ini, miktex-zzdb3-2.9.tar.lzma
+          # and <id>.tar.lzma at its top level) and install from that. Dependencies of a package are not
+          # resolved here: the usual missing package is a leaf such as infwarerr, and MiKTeX says so if not.
+          Write-Host "::group::local package repository (MiKTeX's downloader failed)"
+          $local = Join-Path $env:RUNNER_TEMP "miktex-repo"
+          New-Item -ItemType Directory -Force -Path $local | Out-Null
+          $source = $null
+          foreach ($mirror in $mirrors) {
+            if ((Get-File ($mirror + "pr.ini") (Join-Path $local "pr.ini")) -and
+                (Get-File ($mirror + "miktex-zzdb3-2.9.tar.lzma") (Join-Path $local "miktex-zzdb3-2.9.tar.lzma"))) { $source = $mirror; break }
+          }
+          if (-not $source) { Write-Host "::endgroup::"; Write-Error "no mirror answered for the package database: $($mirrors -join ' ')"; exit 1 }
+          Write-Host "package files come from $source"
+          foreach ($r in (Get-Missing)) {
+            $got = $false
+            foreach ($ext in ".tar.lzma", ".tar.bz2", ".cab") {
+              if (-not $got) { $got = Get-File ($source + $r.Id + $ext) (Join-Path $local ($r.Id + $ext)) }
+            }
+            if (-not $got) { Write-Host "::endgroup::"; Write-Error "could not download package $($r.Id) from $source"; exit 1 }
+          }
+          $res = Invoke-Miktex @("packages", "update-package-database", "--repository", $local)
+          if ($res.Code) { Write-Host "::endgroup::"; Write-Error "update-package-database from the local repository failed"; exit 1 }
+          foreach ($r in (Get-Missing)) {
+            $res = Invoke-Miktex @("packages", "install", "--repository", $local, $r.Id)
+            if ($res.Code -and $res.Output -notmatch "already installed") { Write-Host "::endgroup::"; Write-Error "could not install $($r.Id) from the local repository"; exit 1 }
+          }
+          Write-Host "::endgroup::"
+          # The warm-up's on-the-fly installs still use a remote repository.
+          Show (Invoke-Limited "mpm" @("--set-repository=$source"))
+          $chosen = "$local (files from $source)"
+        }
         Write-Host "package repository used: $chosen"
         $still = Get-Missing
         if ($still.Count) { Write-Error "still missing after the install: $($still.Name -join ', ')"; exit 1 }
