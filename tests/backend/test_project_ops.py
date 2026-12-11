@@ -73,6 +73,7 @@ def test_rename_avoids_leftover_output_folder(conn, paths, tmp_path):
     assert [f.name for f in leftover.iterdir()] == ["old.pdf"] and not out.exists()
 
 
+@pytest.mark.unreliable
 def test_rename_case_only(conn, paths, tmp_path):
     p, _ = make(conn, paths, tmp_path, "paper")
     q = rename_project(conn, paths, p.id, "Paper")

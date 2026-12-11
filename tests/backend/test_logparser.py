@@ -266,9 +266,18 @@ def test_open_file_tokens(opening, file):
 
 
 def test_parenthesis_heavy_log_is_linear():
-    t = time.time()
-    parse_log("(" * (2 * 1024 * 1024) + "\n" + "(a b\n" * 300_000, "pdflatex")
-    assert time.time() - t < 10
+    def best_of_3(n):
+        log = "(" * (2 * 1024 * 1024 * n) + "\n" + "(a b\n" * (300_000 * n)
+        runs = []
+        for _ in range(3):
+            t = time.perf_counter()
+            parse_log(log, "pdflatex")
+            runs.append(time.perf_counter() - t)
+        return min(runs)
+
+    t_n, t_2n = best_of_3(1), best_of_3(2)
+    # A linear parser gives a ratio near 2, a quadratic one near 4.
+    assert t_2n / t_n < 3.0
 
 
 # ---- fix round 2 ----------------------------------------------------------------------------
