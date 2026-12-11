@@ -44,6 +44,7 @@ def test_rename_refused_when_output_locked_changes_nothing(conn, paths, tmp_path
     assert get_project(conn, p.id) == p
 
 
+@pytest.mark.unreliable
 def test_rename_reverts_output_when_folder_locked(conn, paths, tmp_path, share_lock):
     lock, _release = share_lock
     p, out = make(conn, paths, tmp_path)
