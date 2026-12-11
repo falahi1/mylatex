@@ -63,22 +63,55 @@ runs:
         $bin | Add-Content -Path $env:GITHUB_PATH
         "MIKTEX_BIN=$bin" | Add-Content -Path $env:GITHUB_ENV
 
-    - name: Configure MiKTeX and install packages
+    - name: Configure MiKTeX, install packages and warm up
       shell: pwsh
       env:
         PACKAGES: ${{ inputs.packages }}
       run: |
         # The GITHUB_PATH change above applies to later steps only.
         $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
-        initexmf --set-config-value="[MPM]AutoInstall=0"
-        if ($LASTEXITCODE) { exit 1 }
         mpm --update-db
         if ($LASTEXITCODE) { exit 1 }
         foreach ($pkg in $env:PACKAGES -split "\s+" | Where-Object { $_ }) {
           mpm --install=$pkg
           if ($LASTEXITCODE) { Write-Error "could not install $pkg"; exit 1 }
         }
+        # Warm-up: with on-the-fly installation on, build one small document per engine and bibliography tool,
+        # shaped like the ones scripts/ci/smoke.py writes, so that MiKTeX fetches every package they need
+        # (latexmk -pdf / -xelatex / -lualatex). It never builds a document that uses a package that does not
+        # exist: test_missing_package_named_with_no_dialog needs one missing.
+        initexmf --set-config-value="[MPM]AutoInstall=1"
+        if ($LASTEXITCODE) { exit 1 }
+        $bib = "@book{knuth,`n  author = {Donald E. Knuth},`n  title = {The {TeX}book},`n  publisher = {Addison-Wesley},`n  year = {1984}`n}`n"
+        $engines = @(@("pdflatex", "-pdf"), @("xelatex", "-xelatex"), @("lualatex", "-lualatex"))
+        foreach ($e in $engines) {
+          foreach ($tool in "bibtex", "biber") {
+            $dir = Join-Path $env:RUNNER_TEMP "miktex-warmup\$($e[0]) $tool"
+            New-Item -ItemType Directory -Force -Path $dir | Out-Null
+            Set-Content -Path (Join-Path $dir "refs.bib") -Value $bib -Encoding utf8NoBOM
+            if ($tool -eq "bibtex") {
+              $tex = "\documentclass{article}`n\begin{document}`nHello \cite{knuth}`n`n\bibliographystyle{plain}`n\bibliography{refs}`n\end{document}`n"
+            } else {
+              $tex = "\documentclass{article}`n\usepackage[backend=biber]{biblatex}`n\addbibresource{refs.bib}`n\begin{document}`nHello \cite{knuth}`n`n\printbibliography`n\end{document}`n"
+            }
+            Set-Content -Path (Join-Path $dir "main.tex") -Value $tex -Encoding utf8NoBOM
+            Write-Host "::group::warm-up $($e[0]) $tool"
+            Push-Location $dir
+            latexmk $e[1] -interaction=nonstopmode -halt-on-error main.tex
+            $rc = $LASTEXITCODE
+            Pop-Location
+            Write-Host "::endgroup::"
+            if ($rc) { Write-Error "warm-up build $($e[0]) $tool failed with exit code $rc"; exit 1 }
+          }
+        }
+        # Back to the state the app expects: never install on the fly.
+        initexmf --set-config-value="[MPM]AutoInstall=0"
+        if ($LASTEXITCODE) { exit 1 }
         initexmf --update-fndb
+        # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
+        $shown = @(initexmf --disable-installer --show-config-value="[MPM]AutoInstall" 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
+        Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed: $($shown -join ' | ')"
+        if ($shown[-1] -ne "0") { Write-Error "AutoInstall is not 0"; exit 1 }
         latexmk -v
         biber --version
         perl -v

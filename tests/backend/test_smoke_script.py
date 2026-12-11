@@ -147,3 +147,22 @@ def test_tail_of_keeps_the_last_lines_and_survives_a_missing_file(tmp_path):
     log.write_text("\n".join(f"line {i}" for i in range(50)) + "\n\n", encoding="utf-8")
     assert smoke.tail_of(log, 3) == "line 47 | line 48 | line 49"
     assert smoke.tail_of(tmp_path / "missing.txt") == ""
+
+
+def test_annotation_is_one_line_escaped_and_truncated():
+    smoke = load_smoke()
+    line = smoke.annotation("project a b", "100% bad\r\nsecond\nline " + "x" * 2000)
+    assert line.startswith("::error title=smoke::project a b: 100%25 bad second line xxx")
+    assert "\n" not in line and "\r" not in line
+    assert len(line) < len("::error title=smoke::project a b: ") + 900 + 5
+
+
+def test_fail_prints_an_annotation_only_on_github_actions(monkeypatch, capsys):
+    smoke = load_smoke()
+    monkeypatch.delenv("GITHUB_ACTIONS", raising=False)
+    smoke.Report().fail("c", "d")
+    assert "::error" not in capsys.readouterr().out
+    monkeypatch.setenv("GITHUB_ACTIONS", "true")
+    smoke.Report().fail("c", "d")
+    out = capsys.readouterr().out
+    assert out.splitlines() == ["FAIL c: d", "::error title=smoke::c: d"]

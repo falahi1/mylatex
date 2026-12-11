@@ -34,6 +34,7 @@ QUIT_WAIT_S = 20
 ERR_TAIL_LINES = 20  # of the first bridge's stderr, shown when the backend doesn't start
 FAIL_DETAIL_CHARS = 600
 ERR_DETAIL_CHARS = 4000
+ANNOTATION_CHARS = 900
 
 BIB = "@book{knuth,\n  author = {Donald E. Knuth},\n  title = {The {TeX}book},\n  publisher = {Addison-Wesley},\n  year = {1984}\n}\n"
 
@@ -132,6 +133,12 @@ async def drive_project(mylatex: str, folder: Path) -> dict:
 
 # ---------------------------------------------------------------- the checks
 
+def annotation(check: str, detail: str) -> str:
+    """A GitHub Actions error annotation for a failed check, on one line (`::error` data escapes %, CR and LF)."""
+    text = f"{check}: {' '.join(str(detail).split())[:ANNOTATION_CHARS]}"
+    return "::error title=smoke::" + text.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+
 class Report:
     def __init__(self):
         self.failed = 0
@@ -142,6 +149,8 @@ class Report:
     def fail(self, check: str, detail: str, limit: int = FAIL_DETAIL_CHARS) -> None:
         self.failed += 1
         print(f"FAIL {check}: {' '.join(str(detail).split())[:limit]}", flush=True)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(annotation(check, detail), flush=True)
 
     async def run(self, check: str, fn, *args, limit: int = FAIL_DETAIL_CHARS):
         """Run fn (a function or a coroutine function); report ok when it returns None, or FAIL with its message

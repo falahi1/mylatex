@@ -78,7 +78,10 @@ def auto_install_setting(bin_dir: str | None = None) -> str:
             result = run_tool([initexmf, "--disable-installer", "--show-config-value=[MPM]AutoInstall"],
                               AUTO_INSTALL_TIMEOUT_S, env)
             if result.returncode == 0 and not result.timed_out:
-                value = _AUTO_INSTALL_VALUES.get(result.output.strip(), "unknown")
+                # initexmf says "security risk: running with elevated privileges" on the merged stderr when it runs
+                # as an administrator: the value is the last line.
+                lines = [ln.strip() for ln in result.output.splitlines() if ln.strip()]
+                value = _AUTO_INSTALL_VALUES.get(lines[-1] if lines else "", "unknown")
         except OSError:
             pass
     with _auto_lock:
