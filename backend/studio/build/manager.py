@@ -158,7 +158,7 @@ def _bib_rule_active(out_dir: Path, job_name: str, bcf_before: tuple[int, int] |
     document's. Two signals, each used only when it can be read; without a readable record, assume it is.
     1. latexmk's record: older latexmk drops the BibTeX or Biber rule once the document has none; latexmk 4.90
        keeps it [T: CI], so the record alone is not enough.
-    2. The run itself: a biblatex document rewrites its .bcf on every run, and a BibTeX document's .aux holds
+    2. The run itself: a biblatex document rewrites its .bcf on every run (an absent .bcf counts as not used), and a BibTeX document's .aux holds
        \\bibdata. The old files stay on disk when the document stops using them."""
     try:
         text = (out_dir / f"{job_name}.fdb_latexmk").read_text(encoding="utf-8", errors="replace")
@@ -169,8 +169,8 @@ def _bib_rule_active(out_dir: Path, job_name: str, bcf_before: tuple[int, int] |
         return False
     if "biber" in tools:
         bcf = _stamp(out_dir / f"{job_name}.bcf")
-        if bcf is not None and bcf == bcf_before:
-            tools.discard("biber")  # the .bcf was not written by this run
+        if bcf is None or bcf == bcf_before:
+            tools.discard("biber")  # no .bcf, or not written by this run: this run's LaTeX pass did not use biblatex
     if "bibtex" in tools and _aux_has_bibdata(out_dir, job_name) is False:
         tools.discard("bibtex")
     return bool(tools)

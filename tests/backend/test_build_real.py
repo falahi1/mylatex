@@ -117,6 +117,16 @@ def summary(row, ps):
     return row.status, [(p.severity, p.category, p.file, p.line, p.message) for p in ps]
 
 
+def removed_diag(mgr, proj, row, ps):
+    """What to read when a build after a bibliography was removed differs: the problems with their latexmk console
+    excerpts, the output folder's files and the .fdb_latexmk."""
+    out = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex")
+    fdb = out / "main.fdb_latexmk"
+    return (summary(row, ps), [(p.category, (p.raw_excerpt or "")[-1500:]) for p in ps],
+            sorted(f.name for f in out.iterdir()) if out.is_dir() else None,
+            fdb.read_text(encoding="utf-8", errors="replace")[:2500] if fdb.is_file() else None)
+
+
 def tree_hash(folder):
     return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(Path(folder).rglob("*")) if p.is_file()}
@@ -276,11 +286,11 @@ def test_old_blg_problems_are_gone_when_the_bibliography_is_removed(mgr, make_pr
     (Path(proj.path) / "main.tex").write_text(NO_BIB, encoding="utf-8")
     row, ps = build(mgr, proj)  # the build right after the removal
     got = [p.category for p in ps]
-    assert not set(got) & BIB_CATEGORIES, summary(row, ps)  # the old tool's problems are gone
+    assert not set(got) & BIB_CATEGORIES, removed_diag(mgr, proj, row, ps)  # the old tool's problems are gone
     # latexmk still exits non-zero for the old tool (4.86a once, 4.90 on every build [T]); that is not reported
-    assert row.status == after and got == categories, summary(row, ps)
+    assert row.status == after and got == categories, removed_diag(mgr, proj, row, ps)
     row, ps = build(mgr, proj)
-    assert row.status == "succeeded" and ps == [], summary(row, ps)
+    assert row.status == "succeeded" and ps == [], removed_diag(mgr, proj, row, ps)
 
 
 def test_a_good_bib_that_becomes_broken_is_reported(mgr, make_project):

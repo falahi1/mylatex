@@ -912,6 +912,7 @@ WARNING_BLG = "This is BibTeX, Version 0.99d\nWarning--empty author in k\n"
 ])
 def test_blg_counts_only_while_latexmk_still_has_a_bibliography_rule(mgr, proj, fake, fdb, counted):
     fake.blg, fake.fdb = WARNING_BLG, fdb
+    fake.bcf = "<bcf>" if fdb and "biber" in fdb else None  # a biblatex run writes its .bcf
     r = run(mgr, proj)
     assert [p.category for p in problems(mgr, r.id)] == (["bib_warning"] if counted else [])
     assert r.status == ("succeeded_with_warnings" if counted else "succeeded")
@@ -995,6 +996,20 @@ def test_latexmk_4_90_exit_for_an_old_bibliography_is_not_reported(mgr, proj, fa
     fake.bcf = None  # no new .bcf: the document no longer uses biblatex
     r = run(mgr, proj)
     assert r.status == "succeeded" and problems(mgr, r.id) == [] and r.exit_code == 12
+
+
+def test_a_bibliography_that_left_no_bcf_is_not_active(mgr, proj, fake):
+    """latexmk 4.90 may remove the stale .bcf; a build whose .bcf is absent did not use biblatex."""
+    fake.exit_code, fake.lines = 12, LATEXMK_4_90_SUMMARY
+    fake.fdb, fake.blg = PDFLATEX_ONLY + BIBER_RULE, BIBER_BLG["broken"][0]
+    fake.bcf = "<bcf>"
+    assert "bib_error" in [p.category for p in problems(mgr, run(mgr, proj).id)]  # active: reported
+    fake.bcf = None
+    (out_dir(mgr, proj) / "main.bcf").unlink()  # the run (4.90) removed it
+    r = run(mgr, proj)
+    assert r.status == "succeeded" and problems(mgr, r.id) == []
+    fake.bcf = "<bcf>"  # and a biblatex run writes it again
+    assert "bib_error" in [p.category for p in problems(mgr, run(mgr, proj).id)]
 
 
 def test_a_non_zero_exit_keeps_tool_exit_unless_the_summary_is_only_an_inactive_bibliography(mgr, proj, fake):
