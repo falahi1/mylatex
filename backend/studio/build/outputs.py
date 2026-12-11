@@ -230,6 +230,30 @@ def prepare_output(out_dir: Path, engine: str, job: str = "main", owner_root: Pa
     _write_engines(marker, default, jobs)
 
 
+BIB_LEFTOVERS = (".bcf", ".bbl", ".blg", ".run.xml")
+
+
+def remove_bibliography_leftovers(out_dir: Path, job: str) -> list[Path]:
+    """Delete the job's .bcf, .bbl, .blg and .run.xml from Studio's own output folder, only there: a document that
+    no longer uses a bibliography tool leaves them behind, and latexmk 4.90 runs Biber on a stale .bcf on every
+    build [T: CI]. Returns the files it could not delete (held open or refused); never raises for those."""
+    out_dir = Path(out_dir)
+    if not _marked(out_dir):
+        return []
+    left: list[Path] = []
+    for ext in BIB_LEFTOVERS:
+        p = out_dir / f"{job}{ext}"
+        if _is_link(p) or not p.is_file():
+            continue
+        if _held_open(p):
+            left.append(p)
+            continue
+        failed: list = []
+        _remove(p, failed)
+        left.extend(path for path, _ in failed)
+    return left
+
+
 def clean_output(out_dir: Path) -> None:
     out_dir = Path(out_dir)
     _require_owned(out_dir)

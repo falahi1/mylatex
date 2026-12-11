@@ -1012,6 +1012,64 @@ def test_a_bibliography_that_left_no_bcf_is_not_active(mgr, proj, fake):
     assert "bib_error" in [p.category for p in problems(mgr, run(mgr, proj).id)]
 
 
+LEFTOVERS = ("main.bcf", "main.bbl", "main.blg", "main.run.xml")
+
+
+def _leftovers(mgr, proj):
+    """Stale bibliography files in the build folder, and a user's own .bbl in the project folder."""
+    out = out_dir(mgr, proj)
+    for name in LEFTOVERS:
+        (out / name).write_text("old")
+    (Path(proj.path) / "main.bbl").write_text("the user's own")
+    return out
+
+
+def _present(out):
+    return [n for n in LEFTOVERS if (out / n).exists()]
+
+
+def test_leftovers_of_a_dropped_bibliography_are_removed_from_the_build_folder_only(mgr, proj, fake):
+    assert run(mgr, proj).status == "succeeded"
+    out = _leftovers(mgr, proj)
+    fake.fdb = PDFLATEX_ONLY  # the record has no bibliography rule: the document no longer uses one
+    assert run(mgr, proj).status == "succeeded"
+    assert _present(out) == [] and (out / "main.pdf").exists()
+    assert (Path(proj.path) / "main.bbl").read_text() == "the user's own"
+
+
+def test_leftovers_stay_while_the_bibliography_is_active(mgr, proj, fake):
+    assert run(mgr, proj).status == "succeeded"
+    out = _leftovers(mgr, proj)
+    fake.fdb, fake.bcf = PDFLATEX_ONLY + BIBER_RULE, "<new bcf>"  # a biblatex run writes its .bcf
+    run(mgr, proj)
+    assert sorted(_present(out)) == sorted(LEFTOVERS)
+
+
+def test_leftovers_stay_when_the_record_cannot_be_read_or_the_build_failed(mgr, proj, fake):
+    assert run(mgr, proj).status == "succeeded"
+    out = _leftovers(mgr, proj)
+    (out / "main.fdb_latexmk").mkdir()  # unreadable record: counts as active
+    assert run(mgr, proj).status == "succeeded"
+    assert sorted(_present(out)) == sorted(LEFTOVERS)
+    (out / "main.fdb_latexmk").rmdir()
+    fake.fdb, fake.log = PDFLATEX_ONLY, ERROR_LOG  # a LaTeX error: nothing is cleaned
+    assert run(mgr, proj).status == "failed"
+    assert sorted(_present(out)) == sorted(LEFTOVERS)
+
+
+def test_a_leftover_held_open_is_left_and_the_build_still_succeeds(mgr, proj, fake, share_lock):
+    lock, release = share_lock
+    assert run(mgr, proj).status == "succeeded"
+    out = _leftovers(mgr, proj)
+    lock(out / "main.bbl")
+    fake.fdb = PDFLATEX_ONLY
+    try:
+        assert run(mgr, proj).status == "succeeded"
+        assert _present(out) == ["main.bbl"]
+    finally:
+        release()
+
+
 def test_a_non_zero_exit_keeps_tool_exit_unless_the_summary_is_only_an_inactive_bibliography(mgr, proj, fake):
     fake.exit_code, fake.fdb = 12, PDFLATEX_ONLY + BIBER_RULE
     fake.bcf = "<old bcf>"

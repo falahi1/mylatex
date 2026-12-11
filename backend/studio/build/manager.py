@@ -18,7 +18,7 @@ from studio.analysis.roots import read_prefix, scan_bib_resources, scan_bib_styl
 from studio.build.command import (
     ENGINES, CompileCommand, build_command, shadowing_program, unreachable_by_perl, unsupported_root_name,
 )
-from studio.build.outputs import check_path_limits, output_dir_for, prepare_output
+from studio.build.outputs import check_path_limits, output_dir_for, prepare_output, remove_bibliography_leftovers
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
     create_build, get_build, prune_builds, save_problems, set_status,
@@ -732,12 +732,18 @@ class BuildManager:
                 has_error = True
             # latexmk 4.90 keeps exiting non-zero for the old bibliography's error after the document stops
             # using one; that is not this build's.
-            old_bib_exit = (_summary_names_only_bibliography(console)
-                            and not _bib_rule_active(cmd.out_dir, cmd.job_name, prep.before[".bcf"]))
+            bib_inactive = not _bib_rule_active(cmd.out_dir, cmd.job_name, prep.before[".bcf"])
+            old_bib_exit = _summary_names_only_bibliography(console) and bib_inactive
             if outcome.exit_code and not has_error and not old_bib_exit:  # BibTeX warnings can exit non-zero
                 problems.append(Problem("warning", "tool_exit", None, None,
                                         f"latexmk exited with code {outcome.exit_code} but reported no error",
                                         console))
+            # The document no longer uses a bibliography tool and this build was clean: its old .bcf, .bbl and
+            # .blg in the build folder would be run or read again by latexmk 4.90. An unreadable record counts
+            # as active (bib_inactive is False), so nothing is deleted then.
+            if bib_inactive and pdf_exists and not has_error:
+                for left in remove_bibliography_leftovers(cmd.out_dir, cmd.job_name):
+                    log.warning("could not remove %s from the build folder", left)
         if outcome.reason != "cancelled" and (not pdf_exists or any(p.severity == "error" for p in problems)):
             # A file OneDrive could not fetch reads as a missing input or an empty file in the log;
             # one the log never names was not reached and is not to blame.
