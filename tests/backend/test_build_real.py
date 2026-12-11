@@ -264,6 +264,9 @@ REMOVED = [
 ]
 
 
+BIB_CATEGORIES = {"bib_error", "bib_warning", "undefined_citation", "missing_bib"}
+
+
 @pytest.mark.parametrize("label,files,first,after,categories", REMOVED, ids=[r[0] for r in REMOVED])
 def test_old_blg_problems_are_gone_when_the_bibliography_is_removed(mgr, make_project, label, files, first,
                                                                     after, categories):
@@ -272,7 +275,11 @@ def test_old_blg_problems_are_gone_when_the_bibliography_is_removed(mgr, make_pr
     assert row.status == first, summary(row, ps)
     (Path(proj.path) / "main.tex").write_text(NO_BIB, encoding="utf-8")
     row, ps = build(mgr, proj)  # the build right after the removal
-    assert row.status == after and [p.category for p in ps] == categories, summary(row, ps)
+    got = [p.category for p in ps]
+    assert not set(got) & BIB_CATEGORIES, summary(row, ps)  # the old tool's problems are gone
+    # latexmk 4.86a exits non-zero once more after the removal (a tool_exit warning); 4.90 rebuilds cleanly [T: CI]
+    accepted = [(after, categories)] + ([("succeeded", [])] if label == "biber broken" else [])
+    assert (row.status, got) in accepted, summary(row, ps)
     row, ps = build(mgr, proj)
     assert row.status == "succeeded" and ps == [], summary(row, ps)
 
