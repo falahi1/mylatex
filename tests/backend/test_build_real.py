@@ -117,14 +117,55 @@ def summary(row, ps):
     return row.status, [(p.severity, p.category, p.file, p.line, p.message) for p in ps]
 
 
-def removed_diag(mgr, proj, row, ps):
-    """What to read when a build after a bibliography was removed differs: the problems with their latexmk console
-    excerpts, the output folder's files and the .fdb_latexmk."""
+BIB_FILES = ("main.bcf", "main.bbl", "main.blg", "main.aux")
+
+
+def out_snapshot(mgr, proj):
+    """Presence, mtime and size of the bibliography-related files in the output folder."""
     out = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex")
+    snap = {}
+    for name in BIB_FILES:
+        try:
+            st = (out / name).stat()
+            snap[name] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            snap[name] = None
+    return snap
+
+
+def removed_diag(mgr, proj, row, ps, before=None):
+    """Prints, for a build after a bibliography was removed: the problems with the latexmk console the app kept, the
+    bibliography files before and after, each signal `_bib_rule_active` reads and its result, and what the parser
+    found in latexmk's "Collected error summary"."""
+    from studio.build.manager import _aux_has_bibdata, _bib_rule_active, _summary_names_only_bibliography
+    out = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex")
+    after = out_snapshot(mgr, proj)
     fdb = out / "main.fdb_latexmk"
-    return (summary(row, ps), [(p.category, (p.raw_excerpt or "")[-1500:]) for p in ps],
-            sorted(f.name for f in out.iterdir()) if out.is_dir() else None,
-            fdb.read_text(encoding="utf-8", errors="replace")[:2500] if fdb.is_file() else None)
+    fdb_text = fdb.read_text(encoding="utf-8", errors="replace") if fdb.is_file() else None
+    console = next((p.raw_excerpt for p in ps if p.raw_excerpt and "latexmk" in p.raw_excerpt.lower()), "")
+    lines = console.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("Collected error summary")), None)
+    entries = []
+    for ln in lines[start + 1:] if start is not None else []:
+        if not ln.strip() or ln.startswith("Latexmk:"):
+            break
+        entries.append(ln)
+    bcf_before = before.get("main.bcf") if before else None
+    report = [
+        f"status: {row.status}, exit code: {getattr(row, 'exit_code', None)}",
+        f"problems: {summary(row, ps)}",
+        f"bibliography files before: {before}", f"bibliography files after:  {after}",
+        f"output folder: {sorted(f.name for f in out.iterdir()) if out.is_dir() else None}",
+        f"fdb rules: {[ln for ln in (fdb_text or '').splitlines() if ln.startswith('[')]}",
+        f"signals: bcf before={bcf_before} after={after.get('main.bcf')} (unchanged or absent = inactive); "
+        f"aux has bibdata={_aux_has_bibdata(out, 'main')}",
+        f"_bib_rule_active(bcf_before) = {_bib_rule_active(out, 'main', bcf_before)}",
+        f"summary found: {start is not None}; entries: {entries}; only bibliography: {_summary_names_only_bibliography(console)}",
+        "--- latexmk console the app kept:", console[-3000:] or "(none kept)",
+        "--- main.fdb_latexmk:", (fdb_text or "(none)")[:3000],
+    ]
+    text = "\n".join(str(r) for r in report)
+    print(text)
 
 
 def tree_hash(folder):
@@ -284,13 +325,20 @@ def test_old_blg_problems_are_gone_when_the_bibliography_is_removed(mgr, make_pr
     row, ps = build(mgr, proj)
     assert row.status == first, summary(row, ps)
     (Path(proj.path) / "main.tex").write_text(NO_BIB, encoding="utf-8")
+    before = out_snapshot(mgr, proj)
     row, ps = build(mgr, proj)  # the build right after the removal
     got = [p.category for p in ps]
-    assert not set(got) & BIB_CATEGORIES, removed_diag(mgr, proj, row, ps)  # the old tool's problems are gone
+    ok = not set(got) & BIB_CATEGORIES and row.status == after and got == categories
     # latexmk still exits non-zero for the old tool (4.86a once, 4.90 on every build [T]); that is not reported
-    assert row.status == after and got == categories, removed_diag(mgr, proj, row, ps)
+    if not ok:
+        removed_diag(mgr, proj, row, ps, before)  # prints the full diagnostics
+    assert ok, summary(row, ps)
+    before = out_snapshot(mgr, proj)
     row, ps = build(mgr, proj)
-    assert row.status == "succeeded" and ps == [], removed_diag(mgr, proj, row, ps)
+    ok = row.status == "succeeded" and ps == []
+    if not ok:
+        removed_diag(mgr, proj, row, ps, before)  # prints the full diagnostics
+    assert ok, summary(row, ps)
 
 
 def test_a_good_bib_that_becomes_broken_is_reported(mgr, make_project):
