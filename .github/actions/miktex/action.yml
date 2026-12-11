@@ -20,6 +20,11 @@ inputs:
     required: false
     default: "latexmk biber biblatex infwarerr"
 
+  mirrors:
+    description: Space-separated CTAN package repositories (MiKTeX tm/packages folders), tried in order.
+    required: false
+    default: "https://ctan.math.illinois.edu/systems/win32/miktex/tm/packages/ https://mirrors.rit.edu/CTAN/systems/win32/miktex/tm/packages/ https://ftp.fau.de/ctan/systems/win32/miktex/tm/packages/"
+
 runs:
   using: composite
   steps:
@@ -106,21 +111,48 @@ runs:
       shell: pwsh
       env:
         PACKAGES: ${{ inputs.packages }}
+        MIRRORS: ${{ inputs.mirrors }}
       run: |
         # The GITHUB_PATH change above applies to later steps only.
         $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
-        mpm --update-db
-        if ($LASTEXITCODE) { exit 1 }
-        foreach ($pkg in $env:PACKAGES -split "\s+" | Where-Object { $_ }) {
-          # On-the-fly installation is not reliable (infwarerr was skipped once), so the list is explicit; a
-          # download that fails is tried again.
-          for ($attempt = 1; $attempt -le 3; $attempt++) {
-            mpm --install=$pkg
-            if (-not $LASTEXITCODE) { break }
-            if ($attempt -eq 3) { Write-Error "could not install $pkg"; exit 1 }
-            Start-Sleep -Seconds (10 * $attempt)
-          }
+        # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
+        # one of these, in order; the next is tried when updating the package database or an install fails.
+        $mirrors = $env:MIRRORS -split "\s+" | Where-Object { $_ }
+        $packages = $env:PACKAGES -split "\s+" | Where-Object { $_ }
+        function Invoke-Miktex([string[]]$MiktexArgs) {
+          $out = & miktex @MiktexArgs 2>&1 | Out-String
+          Write-Host $out
+          return @{ Code = $LASTEXITCODE; Output = $out }
         }
+        $chosen = $null
+        foreach ($mirror in $mirrors) {
+          Write-Host "::group::package repository $mirror"
+          # On-the-fly installs (the warm-up below) use this repository too.
+          mpm --set-repository=$mirror
+          $ready = $false
+          for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
+            $ready = (Invoke-Miktex @("packages", "update-package-database", "--repository", $mirror)).Code -eq 0
+            if (-not $ready) { Start-Sleep -Seconds (10 * $attempt) }
+          }
+          $all = $ready
+          # On-the-fly installation is not reliable (infwarerr was skipped once), so the list is explicit.
+          foreach ($pkg in $packages) {
+            if (-not $all) { break }
+            $done = $false
+            for ($attempt = 1; $attempt -le 2 -and -not $done; $attempt++) {
+              $r = Invoke-Miktex @("packages", "install", "--repository", $mirror, $pkg)
+              $done = $r.Code -eq 0 -or $r.Output -match "already installed"
+              if (-not $done) { Start-Sleep -Seconds (10 * $attempt) }
+            }
+            $all = $done
+            if (-not $done) { Write-Host "could not install $pkg from $mirror" }
+          }
+          Write-Host "::endgroup::"
+          if ($all) { $chosen = $mirror; break }
+          Write-Host "repository $mirror failed; trying the next one"
+        }
+        if (-not $chosen) { Write-Error "no package repository worked: $($mirrors -join ' ')"; exit 1 }
+        Write-Host "package repository used: $chosen"
         # Warm-up: with on-the-fly installation on, build one small document per engine and bibliography tool,
         # shaped like the ones scripts/ci/smoke.py writes, so that MiKTeX fetches every package they need
         # (latexmk -pdf / -xelatex / -lualatex). It never builds a document that uses a package that does not
@@ -146,7 +178,14 @@ runs:
             $rc = $LASTEXITCODE
             Pop-Location
             Write-Host "::endgroup::"
-            if ($rc) { Write-Error "warm-up build $($e[0]) $tool failed with exit code $rc"; exit 1 }
+            if ($rc) {
+              $mlog = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log\latexmk.log"
+              foreach ($f in $mlog, (Join-Path $dir "main.log")) {
+                Write-Host "---- tail of $f"
+                if (Test-Path $f) { Get-Content $f -Tail 40 } else { Write-Host "(not found)" }
+              }
+              Write-Error "warm-up build $($e[0]) $tool failed with exit code $rc"; exit 1
+            }
           }
         }
         # Back to the state the app expects: never install on the fly.

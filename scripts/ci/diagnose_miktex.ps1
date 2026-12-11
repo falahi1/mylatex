@@ -1,5 +1,5 @@
-# Prints what the full-suite job needs to explain two failures seen on the runner (read the log, nothing is
-# asserted): (1) latexmk run in a folder named with non-ANSI characters, (2) what latexmk and Biber leave behind
+# Run by hand (not by the workflow) when a build on a runner fails in a way a laptop does not: prints what
+# explained two such failures (nothing is asserted): (1) latexmk run in a folder named with non-ANSI characters, (2) what latexmk and Biber leave behind
 # when a bibliography is removed. Never fails the job.
 # Needs MiKTeX and Perl on PATH. PowerShell 7 (pwsh).
 $ErrorActionPreference = "Continue"

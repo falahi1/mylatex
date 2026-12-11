@@ -155,7 +155,6 @@ jobs:
           python scripts/ci/smoke.py --work "$env:WORK\no perl" --expect-version $env:VERSION --expect-no-perl
 
   full-suite:
-    needs: build
     runs-on: windows-latest
     defaults:
       run:
@@ -181,9 +180,6 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           npm --prefix frontend run build
           if ($LASTEXITCODE) { exit 1 }
-      - name: MiKTeX diagnostics
-        continue-on-error: true
-        run: ./scripts/ci/diagnose_miktex.ps1
       - name: Backend tests
         # The temp folder is on C:, as a user's projects are: D: on a runner has 8.3 names off, and a folder
         # named outside the ANSI code page cannot be reached there (the app now says so instead of building).
