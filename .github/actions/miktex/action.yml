@@ -161,7 +161,7 @@ runs:
         # biber.exe is already in the basic install, so no package is fetched for it. A document that fails in the
         # warm-up below names a missing file: that file becomes a new row here.
         $required = @(
-          @{ Name = "latexmk";       Id = "latexmk";           Test = { [bool](Get-Command latexmk -ErrorAction SilentlyContinue) } },
+          @{ Name = "latexmk";       Id = "latexmk";           Test = { (Invoke-Limited "latexmk" @("-v")).Code -eq 0 } },
           @{ Name = "biber";         Id = "biber-windows-x64"; Test = { (Invoke-Limited "biber" @("--version")).Code -eq 0 } },
           @{ Name = "biblatex.sty";  Id = "biblatex";          Test = { Find-Tex "biblatex.sty" } },
           @{ Name = "infwarerr.sty"; Id = "infwarerr";         Test = { Find-Tex "infwarerr.sty" } }
@@ -174,8 +174,12 @@ runs:
           $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
           if (-not $sevenZip -and (Test-Path "C:\Program Files\7-Zip\7z.exe")) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
           Write-Host "7-Zip: $sevenZip"
-          $root = Join-Path $env:RUNNER_TEMP "texmf-extra"
-          New-Item -ItemType Directory -Force -Path $root | Out-Null
+          # MiKTeX's own per-user root, not a new one: registering a further root broke MiKTeX's lookup of its
+          # own scripts. The install folder is <root>\miktex\bin\x64 up three levels, and holds tex\, fonts\ ...
+          $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:MIKTEX_BIN))
+          if (-not (Test-Path (Join-Path $root "tex"))) { Write-Error "no tex folder under the MiKTeX root $root"; exit 1 }
+          Write-Host "MiKTeX user root: $root"
+          Write-Host (((Invoke-Limited "initexmf" @("--report")).Out -split "\r?\n" | Where-Object { $_ -match "UserInstall|UserData|UserConfig" }) -join "`n")
           foreach ($m in $missing) {
             Write-Host "::group::fetch package $($m.Id)"
             $archive = Join-Path $env:RUNNER_TEMP "$($m.Id).tar.lzma"
@@ -198,13 +202,15 @@ runs:
             }
             Write-Host "files in the archive:"
             Get-ChildItem $stage -Recurse -File | ForEach-Object { Write-Host "  $($_.FullName.Substring($stage.Length + 1))" }
-            # The tree is the archive's texmf folder when it has one, else the archive's own top level.
+            # The tree is the archive's texmf folder when it has one, else the archive's own top level. Its
+            # documentation, sources and package record (tpm) are not copied.
             $src = if (Test-Path (Join-Path $stage "texmf")) { Join-Path $stage "texmf" } else { $stage }
-            Copy-Item (Join-Path $src "*") $root -Recurse -Force
+            foreach ($top in Get-ChildItem $src -Directory | Where-Object { $_.Name -notin "doc", "source", "tpm" }) {
+              Copy-Item $top.FullName (Join-Path $root $top.Name) -Recurse -Force
+              Write-Host "copied $($top.Name)\ into $root"
+            }
             Write-Host "::endgroup::"
           }
-          $r = Invoke-Limited "initexmf" @("--register-root=$root"); Show $r
-          if ($r.Code) { Write-Error "initexmf --register-root failed"; exit 1 }
           $r = Invoke-Limited "initexmf" @("--update-fndb") 300; Show $r
           $still = Get-Missing
           if ($still.Count) { Write-Error "still missing after fetching: $($still.Name -join ', ')"; exit 1 }
