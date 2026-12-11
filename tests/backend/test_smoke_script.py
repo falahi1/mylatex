@@ -1,0 +1,141 @@
+"""scripts/ci/smoke.py: the smoke script the cloud checks run against an installed MyLaTeX. The unit tests cover the
+project maker and the snapshot; the end-to-end tests run the script as a subprocess against the dev venv's editable
+`mylatex`, with LOCALAPPDATA and PROGRAMDATA pointed at temp folders (conftest)."""
+import importlib.util
+import json
+import os
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+import pytest
+
+REPO = Path(__file__).resolve().parents[2]
+SCRIPT = REPO / "scripts" / "ci" / "smoke.py"
+VERSION = "0.1.3"
+
+
+def load_smoke():
+    spec = importlib.util.spec_from_file_location("smoke_script", SCRIPT)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------- unit tests
+
+def test_make_projects_covers_every_engine_and_tool(tmp_path):
+    smoke = load_smoke()
+    folders = smoke.make_projects(tmp_path)
+    assert sorted(f.name for f in folders) == sorted(
+        f"{e} {t}" for e in ("pdflatex", "xelatex", "lualatex") for t in ("bibtex", "biber"))
+    for folder in folders:
+        engine, tool = folder.name.split(" ")
+        tex = (folder / "main.tex").read_text(encoding="utf-8")
+        assert tex.startswith(f"% !TEX program = {engine}\n")
+        assert "Hello from the smoke test." in tex
+        if tool == "bibtex":
+            assert "\\bibliographystyle{plain}" in tex and "\\bibliography{refs}" in tex
+            assert "biblatex" not in tex
+        else:
+            assert "backend=biber" in tex and "\\addbibresource{refs.bib}" in tex and "\\printbibliography" in tex
+            assert "\\bibliographystyle" not in tex
+        bib = (folder / "refs.bib").read_text(encoding="utf-8")
+        key = bib.split("{", 1)[1].split(",", 1)[0]
+        assert f"\\cite{{{key}}}" in tex
+
+
+def test_make_projects_no_perl_makes_one(tmp_path):
+    smoke = load_smoke()
+    folders = smoke.make_projects(tmp_path, no_perl=True)
+    assert [f.name for f in folders] == ["pdflatex bibtex"]
+
+
+def test_snapshot_detects_change_add_and_remove(tmp_path):
+    smoke = load_smoke()
+    (tmp_path / "a.tex").write_text("a", encoding="utf-8")
+    (tmp_path / "b.tex").write_text("b", encoding="utf-8")
+    (tmp_path / "sub").mkdir()
+    (tmp_path / "sub" / "c.tex").write_text("c", encoding="utf-8")
+    before = smoke.snapshot(tmp_path)
+    assert sorted(before) == ["a.tex", "b.tex", "sub/c.tex"]
+    assert smoke.snapshot(tmp_path) == before
+    (tmp_path / "a.tex").write_text("changed", encoding="utf-8")
+    changed = smoke.snapshot(tmp_path)
+    assert {k for k in changed if changed[k] != before.get(k)} == {"a.tex"}
+    (tmp_path / "new.tex").write_text("n", encoding="utf-8")
+    assert set(smoke.snapshot(tmp_path)) - set(before) == {"new.tex"}
+    (tmp_path / "b.tex").unlink()
+    assert set(before) - set(smoke.snapshot(tmp_path)) == {"b.tex"}
+
+
+def test_smoke_does_not_import_studio():
+    source = SCRIPT.read_text(encoding="utf-8")
+    assert "import studio" not in source and "from studio" not in source
+
+
+# ---------------------------------------------------------------- end to end
+
+def smoke_env(path_dirs=None) -> dict:
+    """The dev venv's Scripts folder first on PATH, so `mylatex` is the editable install of this worktree."""
+    venv_scripts = str(Path(sys.executable).parent)
+    rest = path_dirs if path_dirs is not None else os.environ["PATH"].split(os.pathsep)
+    return dict(os.environ, PATH=os.pathsep.join([venv_scripts, *rest]))
+
+
+def run_smoke(tmp_path, *extra, env=None):
+    work = tmp_path / "Thèse 1"
+    return subprocess.run([sys.executable, str(SCRIPT), "--work", str(work), *extra],
+                          env=env or smoke_env(), capture_output=True, text=True, encoding="utf-8", timeout=900)
+
+
+def _alive(pid: int) -> bool:
+    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True)
+    return f'"{pid}"' in out.stdout
+
+
+def _kill_backend() -> None:
+    """Whatever the script left running in the temp app data, so a failing test leaves nothing behind."""
+    path = Path(os.environ["LOCALAPPDATA"]) / "LocalLaTeXStudio" / "instance.json"
+    if path.exists():
+        pid = json.loads(path.read_text(encoding="utf-8"))["pid"]
+        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+
+
+@pytest.fixture
+def backend_cleanup():
+    yield
+    _kill_backend()
+
+
+@pytest.mark.tex
+def test_smoke_passes_against_the_dev_install(tmp_path, backend_cleanup):
+    result = run_smoke(tmp_path, "--expect-version", VERSION)
+    assert result.returncode == 0, result.stdout + result.stderr
+    lines = [line for line in result.stdout.splitlines() if line.strip()]
+    assert lines and all(line.startswith("ok") for line in lines), result.stdout
+
+
+@pytest.mark.tex
+def test_smoke_stops_the_backend_after_a_failure(tmp_path, backend_cleanup):
+    result = run_smoke(tmp_path, "--expect-version", "0.0.0")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert any(line.startswith("FAIL") and "version" in line for line in result.stdout.splitlines()), result.stdout
+    assert "ok  start backend" in result.stdout and "ok  stop backend" in result.stdout, result.stdout
+    # A backend that quit removes its instance.json; one that is still named there must not be running.
+    path = Path(os.environ["LOCALAPPDATA"]) / "LocalLaTeXStudio" / "instance.json"
+    if path.exists():
+        pid = json.loads(path.read_text("utf-8"))["pid"]
+        deadline = time.monotonic() + 5
+        while _alive(pid) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        assert not _alive(pid), "the backend is still running"
+
+
+@pytest.mark.tex
+def test_smoke_no_perl_reports_perl(tmp_path, backend_cleanup):
+    dirs = [d for d in os.environ["PATH"].split(os.pathsep) if d and not (Path(d) / "perl.exe").is_file()]
+    assert any((Path(d) / "latexmk.exe").is_file() for d in dirs), "the MiKTeX folder was dropped"
+    result = run_smoke(tmp_path, "--expect-version", VERSION, "--expect-no-perl", env=smoke_env(dirs))
+    assert result.returncode == 0, result.stdout + result.stderr
