@@ -23,7 +23,16 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Download and check the installer
+    # The installer is cached for reliability (miktex.org once timed out), not for speed. The hash is checked
+    # every time, cached or not, so the cache is never trusted.
+    - name: Restore the cached installer
+      id: installer-cache
+      uses: actions/cache/restore@v6
+      with:
+        path: ${{ runner.temp }}\miktex-installer
+        key: miktex-installer-${{ inputs.version }}-${{ inputs.expected-sha256 }}
+
+    - name: Download (if not cached) and check the installer
       shell: pwsh
       env:
         MIKTEX_VERSION: ${{ inputs.version }}
@@ -31,15 +40,45 @@ runs:
       run: |
         $name = "basic-miktex-$env:MIKTEX_VERSION-x64.exe"
         $url = "https://miktex.org/download/ctan/systems/win32/miktex/setup/windows-x64/$name"
-        $dest = Join-Path $env:RUNNER_TEMP $name
-        Invoke-WebRequest -Uri $url -OutFile $dest -MaximumRetryCount 3 -RetryIntervalSec 10
-        $actual = (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant()
-        Write-Host "SHA-256 of $name : $actual"
-        if ($actual -ne $env:EXPECTED_SHA256.ToLowerInvariant()) {
+        $folder = Join-Path $env:RUNNER_TEMP "miktex-installer"
+        $dest = Join-Path $folder $name
+        New-Item -ItemType Directory -Force -Path $folder | Out-Null
+        $expected = $env:EXPECTED_SHA256.ToLowerInvariant()
+        function Get-Sha { (Get-FileHash -Algorithm SHA256 -Path $dest).Hash.ToLowerInvariant() }
+        $fromCache = Test-Path $dest
+        if ($fromCache -and (Get-Sha) -ne $expected) {
+          Write-Host "the cached installer has the wrong hash; downloading it again"
+          Remove-Item $dest -Force
+          $fromCache = $false
+        }
+        if (-not $fromCache) {
+          # Invoke-WebRequest's own retry does not retry a connection failure, so the loop does.
+          for ($attempt = 1; $attempt -le 5; $attempt++) {
+            try {
+              Invoke-WebRequest -Uri $url -OutFile $dest -TimeoutSec 600
+              break
+            } catch {
+              Write-Host "download attempt $attempt failed: $($_.Exception.Message)"
+              if ($attempt -eq 5) { throw }
+              Start-Sleep -Seconds (15 * $attempt)
+            }
+          }
+        }
+        $actual = Get-Sha
+        Write-Host "SHA-256 of $name : $actual (from cache: $fromCache)"
+        if ($actual -ne $expected) {
           Write-Error "SHA-256 mismatch: expected $env:EXPECTED_SHA256"
           exit 1
         }
         "MIKTEX_INSTALLER=$dest" | Add-Content -Path $env:GITHUB_ENV
+        "MIKTEX_INSTALLER_CACHED=$fromCache" | Add-Content -Path $env:GITHUB_ENV
+
+    - name: Save the installer to the cache
+      if: ${{ env.MIKTEX_INSTALLER_CACHED == 'False' }}
+      uses: actions/cache/save@v6
+      with:
+        path: ${{ runner.temp }}\miktex-installer
+        key: miktex-installer-${{ inputs.version }}-${{ inputs.expected-sha256 }}
 
     - name: Install MiKTeX for the current user
       shell: pwsh

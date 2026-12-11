@@ -180,6 +180,9 @@ jobs:
           if ($LASTEXITCODE) { exit 1 }
           npm --prefix frontend run build
           if ($LASTEXITCODE) { exit 1 }
+      - name: MiKTeX diagnostics
+        continue-on-error: true
+        run: ./scripts/ci/diagnose_miktex.ps1
       - name: Backend tests
         run: python -m pytest -q -m "not unreliable" --basetemp "$env:RUNNER_TEMP\pt"
       - name: Frontend tests
