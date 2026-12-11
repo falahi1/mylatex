@@ -180,6 +180,8 @@ def _fake_initexmf(monkeypatch, result, calls=None):
     ("initexmf: security risk: running with elevated privileges\r\n0\r\n", 0, False, "never"),
     ("initexmf: security risk: running with elevated privileges\n2\n", 0, False, "ask"),
     ("initexmf: security risk: running with elevated privileges\n", 0, False, "unknown"),
+    ("0\r\ninitexmf: security risk: running with elevated privileges\r\n", 0, False, "never"),
+    ("initexmf: security risk: running with elevated privileges\n1\ninitexmf: major issue: not checked\n", 0, False, "always"),
 ])
 def test_auto_install_setting_values(monkeypatch, fresh_setting_cache, out, rc, timed_out, expected):
     from studio.tex.env import auto_install_setting

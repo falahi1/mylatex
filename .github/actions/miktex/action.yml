@@ -245,8 +245,9 @@ runs:
         Write-Host "latexmk, biber, biblatex.sty and infwarerr.sty are all present"
         # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
         $v = Invoke-Limited "initexmf" @("--disable-installer", "--show-config-value=[MPM]AutoInstall")
-        $shown = @(($v.Out + $v.Err) -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })
-        Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed: $($shown -join ' | ')"
+        Show $v
+        $shown = @($v.Out -split "\r?\n" | ForEach-Object { $_.Trim() } | Where-Object { $_ })  # stdout only
+        Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed on stdout: $($shown -join ' | ')"
         if ($shown[-1] -ne "0") { Write-Error "AutoInstall is not 0"; exit 1 }
         Show (Invoke-Limited "latexmk" @("-v"))
         Show (Invoke-Limited "biber" @("--version"))
