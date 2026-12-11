@@ -1,4 +1,5 @@
 """The latexmk command line for one compile, per engine and trust level."""
+import ctypes
 import os
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -37,6 +38,27 @@ def ansi_safe(s: str) -> bool:
     except UnicodeEncodeError:
         return False
     return True
+
+
+def short_path(path: str) -> str:
+    """path with every part that has an 8.3 short name shortened (GetShortPathNameW); path itself when Windows
+    has none, as on a volume with 8.3 name creation off, and on any failure."""
+    try:
+        buf = ctypes.create_unicode_buffer(32768)
+        n = ctypes.windll.kernel32.GetShortPathNameW(os.path.abspath(path), buf, len(buf))
+    except (AttributeError, OSError):
+        return path
+    return buf.value if 0 < n < len(buf) else path
+
+
+def unreachable_by_perl(folder: Path) -> str | None:
+    """The name of the first part of folder that Perl (latexmk) cannot reach, or None. Perl reads the working
+    folder through the ANSI code page, so a part outside it works only through its 8.3 short name [T: CI, a
+    folder named 日本 on a volume with 8.3 names off gave "Cannot chdir back" and no log]."""
+    full = os.path.abspath(folder)
+    if ansi_safe(full) or ansi_safe(short_path(full)):
+        return None
+    return next((part for part in Path(full).parts if not ansi_safe(part)), Path(full).name)
 
 
 # latexmk.pl's $illegal_in_texname: TeX or kpsewhich would expand these in a file name, so latexmk stops.

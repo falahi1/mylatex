@@ -58,6 +58,8 @@ class FakeRunner:
         self.blg = None
         self.blg_as_dir = False
         self.fdb = None  # text of <job>.fdb_latexmk; None writes none
+        self.bcf = None  # text of <job>.bcf this run writes (a biblatex document does, every run)
+        self.aux = None  # text of <job>.aux this run writes
         self.write_pdf = True
         self.exit_code = 0
         self.outcome = None
@@ -91,6 +93,10 @@ class FakeRunner:
             (cmd.out_dir / f"{cmd.job_name}.blg").write_text(self.blg)
         if self.fdb is not None:
             (cmd.out_dir / f"{cmd.job_name}.fdb_latexmk").write_text(self.fdb)
+        if self.bcf is not None:
+            (cmd.out_dir / f"{cmd.job_name}.bcf").write_text(self.bcf)
+        if self.aux is not None:
+            (cmd.out_dir / f"{cmd.job_name}.aux").write_text(self.aux)
         if self.write_pdf:
             try:
                 (cmd.out_dir / f"{cmd.job_name}.pdf").write_bytes(b"%PDF-1.5 fake")
@@ -909,6 +915,66 @@ def test_blg_counts_only_while_latexmk_still_has_a_bibliography_rule(mgr, proj, 
     r = run(mgr, proj)
     assert [p.category for p in problems(mgr, r.id)] == (["bib_warning"] if counted else [])
     assert r.status == ("succeeded_with_warnings" if counted else "succeeded")
+
+
+BIBER_BLG = {
+    "broken": ("[526] Utils.pm:410> ERROR - BibTeX subsystem: refs.bib, line 2, syntax error\n"
+               "[526] Biber.pm:136> INFO - ERRORS: 1\n", "bib_error"),
+    "missing key": ("[574] Biber.pm:131> WARN - I didn't find a database entry for 'nokey' (section 0)\n"
+                    "[526] Biber.pm:136> INFO - WARNINGS: 1\n", "undefined_citation"),
+}
+
+
+@pytest.mark.parametrize("shape", list(BIBER_BLG))
+def test_old_biber_blg_is_dropped_though_latexmk_4_90_keeps_the_rule(mgr, proj, fake, shape):
+    """latexmk 4.90 leaves ["biber main"] in the .fdb_latexmk after the document stops using biblatex [T: CI]; the
+    .bcf is then the old one, not rewritten by this run, so the .blg is the old document's."""
+    blg, category = BIBER_BLG[shape]
+    fake.blg, fake.fdb = blg, PDFLATEX_ONLY + BIBER_RULE
+    fake.bcf = "<old bcf>"
+    assert category in [p.category for p in problems(mgr, run(mgr, proj).id)]  # a biblatex document: counted
+    fake.bcf = None  # the document no longer uses biblatex: the .bcf stays, untouched
+    fake.blg = blg + "\n"  # the tool still ran once on the old files: a new .blg
+    r = run(mgr, proj)
+    assert problems(mgr, r.id) == [] and r.status == "succeeded"
+    fake.bcf = "<new bcf>"  # and a biblatex document again
+    assert category in [p.category for p in problems(mgr, run(mgr, proj).id)]
+
+
+def test_old_bibtex_blg_is_dropped_when_the_aux_has_no_bibdata(mgr, proj, fake):
+    fake.blg, fake.fdb = WARNING_BLG, PDFLATEX_ONLY + BIBTEX_RULE
+    fake.aux = "\\relax\n\\bibdata{refs}\n"
+    assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["bib_warning"]
+    fake.aux = "\\relax\n"
+    assert problems(mgr, run(mgr, proj).id) == []
+    fake.aux = "\\relax\n\\@input{ch.aux}\n"  # \include: the \bibdata is in the chapter's .aux
+    (out_dir(mgr, proj) / "ch.aux").write_text("\\bibdata{refs}\n")
+    assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["bib_warning"]
+
+
+def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, paths, tmp_path, fake, monkeypatch):
+    """Perl reaches a non-ANSI folder only through its 8.3 name; on a volume with 8.3 names off there is none
+    [T: CI, drive D:], and latexmk died with "Cannot chdir back" and wrote no log."""
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path)  # no short name: the long path back
+    proj = _project(conn, paths, tmp_path, "日本")
+    r = run(mgr, proj)
+    ps = problems(mgr, r.id)
+    assert r.status == "failed" and fake.calls == []
+    assert [p.category for p in ps] == ["path_not_reachable"] and ps[0].severity == "error"
+    assert ps[0].message == ('The folder "日本" has characters Windows cannot pass to LaTeX on this drive. '
+                             "Rename the folder using Latin letters, or move the project to drive C:.")
+
+
+def test_a_non_ansi_folder_with_a_short_name_builds(mgr, conn, paths, tmp_path, fake, monkeypatch):
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path.replace("日本", "78E1~1"))
+    proj = _project(conn, paths, tmp_path, "日本")
+    r = run(mgr, proj)
+    assert r.status == "succeeded" and len(fake.calls) == 1
+
+
+def test_an_ansi_folder_needs_no_short_name_lookup(mgr, proj, fake, monkeypatch):
+    monkeypatch.setattr("studio.build.command.short_path", raise_(AssertionError("looked up")))
+    assert run(mgr, proj).status == "succeeded"
 
 
 def test_an_unreadable_latexmk_record_counts_the_blg(mgr, proj, fake):

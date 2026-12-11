@@ -15,7 +15,9 @@ from pathlib import Path, PurePosixPath
 
 from studio.analysis.magic import read_magic
 from studio.analysis.roots import read_prefix, scan_bib_resources, scan_bib_styles, scan_filecontents, scan_inputs
-from studio.build.command import ENGINES, CompileCommand, build_command, shadowing_program, unsupported_root_name
+from studio.build.command import (
+    ENGINES, CompileCommand, build_command, shadowing_program, unreachable_by_perl, unsupported_root_name,
+)
 from studio.build.outputs import check_path_limits, output_dir_for, prepare_output
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
@@ -124,15 +126,54 @@ def _line_count(project_root: Path, rel: str) -> int | None:
         return None
 
 
-def _bib_rule_active(out_dir: Path, job_name: str) -> bool:
-    """Whether latexmk still has a BibTeX or Biber rule for this job. latexmk runs the tool first on the
-    old .aux, so after a bibliography is removed the .blg is new once more but is the old document's.
-    Without a readable record, assume it is."""
+_AUX_INPUT = re.compile(r"\\@input\{([^}]*)\}")
+_MAX_AUX_FILES = 200
+
+
+def _aux_has_bibdata(out_dir: Path, job_name: str) -> bool | None:
+    """Whether the job's .aux, or an .aux it pulls in (\\include writes its own), holds \\bibdata; None when
+    the .aux cannot be read."""
+    todo, seen = [f"{job_name}.aux"], set()
+    while todo and len(seen) < _MAX_AUX_FILES:
+        name = todo.pop()
+        if name in seen:
+            continue
+        seen.add(name)
+        try:
+            text = (out_dir / name).read_text(encoding="utf-8", errors="replace")
+        except (OSError, ValueError):
+            if name == f"{job_name}.aux":
+                return None
+            continue
+        if "\\bibdata{" in text:
+            return True
+        todo += [n for n in _AUX_INPUT.findall(text)
+                 if n.lower().endswith(".aux") and not os.path.isabs(n) and ".." not in n.replace("\\", "/").split("/")]
+    return False
+
+
+def _bib_rule_active(out_dir: Path, job_name: str, bcf_before: tuple[int, int] | None = None) -> bool:
+    """Whether this run's document still uses a bibliography tool, so that the .blg is its. latexmk runs the
+    tool first on the old .aux, so after a bibliography is removed the .blg is new once more but is the old
+    document's. Two signals, each used only when it can be read; without a readable record, assume it is.
+    1. latexmk's record: older latexmk drops the BibTeX or Biber rule once the document has none; latexmk 4.90
+       keeps it [T: CI], so the record alone is not enough.
+    2. The run itself: a biblatex document rewrites its .bcf on every run, and a BibTeX document's .aux holds
+       \\bibdata. The old files stay on disk when the document stops using them."""
     try:
         text = (out_dir / f"{job_name}.fdb_latexmk").read_text(encoding="utf-8", errors="replace")
     except OSError:
         return True
-    return re.search(r'^\["(?:bibtex|biber) ', text, re.M) is not None
+    tools = set(re.findall(r'^\["(bibtex|biber) ', text, re.M))
+    if not tools:
+        return False
+    if "biber" in tools:
+        bcf = _stamp(out_dir / f"{job_name}.bcf")
+        if bcf is not None and bcf == bcf_before:
+            tools.discard("biber")  # the .bcf was not written by this run
+    if "bibtex" in tools and _aux_has_bibdata(out_dir, job_name) is False:
+        tools.discard("bibtex")
+    return bool(tools)
 
 
 def _pdf_is_locked(pdf: Path) -> bool:
@@ -529,6 +570,12 @@ class BuildManager:
             trust = self._trust_override.get(build_id, project.trust)
         cmd = build_command(project_root, build.root, build.engine, trust, out_dir,
                             settings["tex.bin_dir"].value)
+        if (part := unreachable_by_perl(cmd.cwd)) is not None:
+            blocked = [Problem("error", "path_not_reachable", None, None,
+                               f'The folder "{part}" has characters Windows cannot pass to LaTeX on this drive. '
+                               "Rename the folder using Latin letters, or move the project to drive C:.",
+                               detail={"folder": part})]
+            return _Prepared(cmd, settings, build.engine, build.root, project_root, blocked, {})
         try:
             prepare_output(out_dir, build.engine, cmd.job_name, output_root / project.output_slug)
         except FileLocked as e:  # an aux file to clear for the engine change is held open: nothing deleted
@@ -540,7 +587,7 @@ class BuildManager:
         # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
         # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
         # run is not this build's.
-        before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg")}
+        before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg", ".bcf")}
         preflight = self._bib_preflight(project_root, build.root, cmd)
         if trust == "restricted":
             preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
@@ -761,7 +808,7 @@ class BuildManager:
         blg_path = cmd.out_dir / f"{cmd.job_name}.blg"
         stamp = _stamp(blg_path)
         if (stamp is not None and stamp != prep.before[".blg"]  # an unchanged .blg is an old build's
-                and _bib_rule_active(cmd.out_dir, cmd.job_name)):
+                and _bib_rule_active(cmd.out_dir, cmd.job_name, prep.before[".bcf"])):
             try:
                 blg_text = _read(blg_path)
                 blg_problems = parse_blg(blg_text)

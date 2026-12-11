@@ -18,7 +18,7 @@ inputs:
   packages:
     description: Space-separated MiKTeX packages to install after the basic set.
     required: false
-    default: "latexmk biber biblatex"
+    default: "latexmk biber biblatex infwarerr"
 
 runs:
   using: composite
@@ -112,8 +112,14 @@ runs:
         mpm --update-db
         if ($LASTEXITCODE) { exit 1 }
         foreach ($pkg in $env:PACKAGES -split "\s+" | Where-Object { $_ }) {
-          mpm --install=$pkg
-          if ($LASTEXITCODE) { Write-Error "could not install $pkg"; exit 1 }
+          # On-the-fly installation is not reliable (infwarerr was skipped once), so the list is explicit; a
+          # download that fails is tried again.
+          for ($attempt = 1; $attempt -le 3; $attempt++) {
+            mpm --install=$pkg
+            if (-not $LASTEXITCODE) { break }
+            if ($attempt -eq 3) { Write-Error "could not install $pkg"; exit 1 }
+            Start-Sleep -Seconds (10 * $attempt)
+          }
         }
         # Warm-up: with on-the-fly installation on, build one small document per engine and bibliography tool,
         # shaped like the ones scripts/ci/smoke.py writes, so that MiKTeX fetches every package they need
@@ -148,6 +154,9 @@ runs:
         if ($LASTEXITCODE) { exit 1 }
         initexmf --update-fndb
         # The value as the app reads it (backend/studio/tex/env.py): this command, last line of the output.
+        $found = kpsewhich infwarerr.sty
+        Write-Host "kpsewhich infwarerr.sty: $found"
+        if (-not $found) { Write-Error "infwarerr.sty is not installed"; exit 1 }
         $shown = @(initexmf --disable-installer --show-config-value="[MPM]AutoInstall" 2>&1 | ForEach-Object { "$_".Trim() } | Where-Object { $_ })
         Write-Host "initexmf --show-config-value=[MPM]AutoInstall printed: $($shown -join ' | ')"
         if ($shown[-1] -ne "0") { Write-Error "AutoInstall is not 0"; exit 1 }

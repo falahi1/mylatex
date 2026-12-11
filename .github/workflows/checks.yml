@@ -144,7 +144,7 @@ jobs:
         shell: bash
         run: python scripts/ci/smoke.py --work "$WORK\\smoke projects" --expect-version "$VERSION"
       - name: Smoke test with Perl off PATH
-        if: ${{ !cancelled() && matrix.noperl }}
+        if: ${{ matrix.noperl }}
         shell: pwsh
         run: |
           $keep = $env:PATH -split ";" | Where-Object {
@@ -170,6 +170,7 @@ jobs:
           node-version: 22
       - uses: ./.github/actions/miktex
       - name: Install the dependencies
+        id: install
         run: |
           python scripts/install_deps.py --dev
           if ($LASTEXITCODE) { exit 1 }
@@ -184,7 +185,9 @@ jobs:
         continue-on-error: true
         run: ./scripts/ci/diagnose_miktex.ps1
       - name: Backend tests
-        run: python -m pytest -q -m "not unreliable" --basetemp "$env:RUNNER_TEMP\pt"
+        # The temp folder is on C:, as a user's projects are: D: on a runner has 8.3 names off, and a folder
+        # named outside the ANSI code page cannot be reached there (the app now says so instead of building).
+        run: python -m pytest -q -m "not unreliable" --basetemp "C:\pt"
       - name: Frontend tests
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm --prefix frontend test -- --run
