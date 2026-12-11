@@ -23,9 +23,9 @@ Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script 
    - `.claude-plugin/plugin.json`
    - `gemini-extension.json`
    - `server.json`, in both `version` fields
-2. Run the tests, then commit the bump.
+2. Run the tests, then commit the bump. The cloud checks must be green on the commit you release: see the Checks runs on the repository's Actions tab on GitHub.
 3. Push the commit, then tag it, for example `git tag v0.1.0` and `git push origin v0.1.0`.
-4. On GitHub, publish a release for that tag. Publishing the release starts the Release workflow, which builds the interface and the wheel and uploads it to PyPI.
+4. On GitHub, publish a release for that tag. Publishing the release starts the Release workflow. It runs the checks again on a freshly built wheel, which takes about 30 minutes, and uploads that same wheel to PyPI only if they all pass.
    Publish a normal release, not a pre-release: a pre-release also starts the upload.
 5. Wait for the workflow to finish, then check that the new version is on https://pypi.org/project/mylatex/.
 6. Publish to the MCP Registry, from the repository root and only after step 5:
@@ -39,4 +39,4 @@ Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script 
 
 ## If the workflow fails
 
-Re-run it from the Actions tab on GitHub. A version already on PyPI can never be uploaded again, so if a bad release got through, fix the problem and release a new version number.
+A failed check uploads nothing. Fix the problem, then publish a new release for a new tag. If no upload happened, you can instead delete the release and its tag and publish them again on the fixed commit. A failed run can also be re-run from the Actions tab. A version already on PyPI can never be uploaded again, so if a bad release got through, fix the problem and release a new version number.
