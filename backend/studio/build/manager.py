@@ -176,6 +176,24 @@ def _bib_rule_active(out_dir: Path, job_name: str, bcf_before: tuple[int, int] |
     return bool(tools)
 
 
+_BIB_SUMMARY_LINE = re.compile(r"^\s+(?:biber|bibtex)\b", re.I)
+
+
+def _summary_names_only_bibliography(console: str) -> bool:
+    """Whether latexmk's "Collected error summary" lists only BibTeX or Biber rules. latexmk 4.90 keeps a
+    bibliography rule, and its old error, after the document stops using one, and exits 12 on every build [T: CI]."""
+    lines = console.splitlines()
+    start = next((i for i, ln in enumerate(lines) if ln.startswith("Collected error summary")), None)
+    if start is None:
+        return False
+    entries = []
+    for ln in lines[start + 1:]:
+        if not ln.strip() or ln.startswith("Latexmk:"):
+            break
+        entries.append(ln)
+    return bool(entries) and all(_BIB_SUMMARY_LINE.match(ln) for ln in entries)
+
+
 def _pdf_is_locked(pdf: Path) -> bool:
     """Whether a program holds the PDF so that it cannot be written. Opens it without truncating."""
     try:
@@ -712,7 +730,11 @@ class BuildManager:
                 problems.append(Problem("error", "no_pdf", None, None,
                                         "The build finished without producing a PDF", console))
                 has_error = True
-            if outcome.exit_code and not has_error:  # BibTeX warnings can exit non-zero: not a failure
+            # latexmk 4.90 keeps exiting non-zero for the old bibliography's error after the document stops
+            # using one; that is not this build's.
+            old_bib_exit = (_summary_names_only_bibliography(console)
+                            and not _bib_rule_active(cmd.out_dir, cmd.job_name, prep.before[".bcf"]))
+            if outcome.exit_code and not has_error and not old_bib_exit:  # BibTeX warnings can exit non-zero
                 problems.append(Problem("warning", "tool_exit", None, None,
                                         f"latexmk exited with code {outcome.exit_code} but reported no error",
                                         console))

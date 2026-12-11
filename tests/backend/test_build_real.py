@@ -258,8 +258,8 @@ INCLUDE_CH = "A \\cite{k}.\n\\bibliographystyle{plain}\n\\bibliography{refs}\n"
 # .blg is new but is the old document's. (first build, build after the removal)
 REMOVED = [
     ("bibtex warnings", {"main.tex": BIBTEX_DOC, "refs.bib": WARNING_BIB}, "succeeded_with_warnings", "succeeded", []),
-    ("bibtex broken", {"main.tex": BIBTEX_DOC, "refs.bib": BROKEN_BIB}, "failed", "succeeded_with_warnings", ["tool_exit"]),
-    ("biber broken", {"main.tex": BIBER_DOC % "k", "refs.bib": BROKEN_BIB}, "failed", "succeeded_with_warnings", ["tool_exit"]),
+    ("bibtex broken", {"main.tex": BIBTEX_DOC, "refs.bib": BROKEN_BIB}, "failed", "succeeded", []),
+    ("biber broken", {"main.tex": BIBER_DOC % "k", "refs.bib": BROKEN_BIB}, "failed", "succeeded", []),
     ("biber missing key", {"main.tex": BIBER_DOC % "nokey", "refs.bib": GOOD_BIB}, "succeeded_with_warnings", "succeeded", []),
 ]
 
@@ -277,9 +277,8 @@ def test_old_blg_problems_are_gone_when_the_bibliography_is_removed(mgr, make_pr
     row, ps = build(mgr, proj)  # the build right after the removal
     got = [p.category for p in ps]
     assert not set(got) & BIB_CATEGORIES, summary(row, ps)  # the old tool's problems are gone
-    # latexmk 4.86a exits non-zero once more after the removal (a tool_exit warning); 4.90 rebuilds cleanly [T: CI]
-    accepted = [(after, categories)] + ([("succeeded", [])] if label == "biber broken" else [])
-    assert (row.status, got) in accepted, summary(row, ps)
+    # latexmk still exits non-zero for the old tool (4.86a once, 4.90 on every build [T]); that is not reported
+    assert row.status == after and got == categories, summary(row, ps)
     row, ps = build(mgr, proj)
     assert row.status == "succeeded" and ps == [], summary(row, ps)
 

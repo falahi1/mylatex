@@ -977,6 +977,45 @@ def test_an_ansi_folder_needs_no_short_name_lookup(mgr, proj, fake, monkeypatch)
     assert run(mgr, proj).status == "succeeded"
 
 
+LATEXMK_4_90_SUMMARY = [
+    "Latexmk: All targets (out/main.pdf) are up-to-date\n",
+    "Collected error summary (may duplicate other messages):\n",
+    "  biber out/main: Biber errors: See file 'out/main.blg'\n",
+    "\n",
+    "Latexmk: Errors, so I did not complete making targets\n",
+]
+
+
+def test_latexmk_4_90_exit_for_an_old_bibliography_is_not_reported(mgr, proj, fake):
+    """After a bibliography is removed, 4.90 keeps its biber rule and error in the summary and exits 12 [T: CI]."""
+    fake.exit_code, fake.lines = 12, LATEXMK_4_90_SUMMARY
+    fake.fdb = PDFLATEX_ONLY + BIBER_RULE
+    fake.bcf = "<old bcf>"
+    assert run(mgr, proj).status == "succeeded_with_warnings"  # a biblatex document: the exit is reported
+    fake.bcf = None  # no new .bcf: the document no longer uses biblatex
+    r = run(mgr, proj)
+    assert r.status == "succeeded" and problems(mgr, r.id) == [] and r.exit_code == 12
+
+
+def test_a_non_zero_exit_keeps_tool_exit_unless_the_summary_is_only_an_inactive_bibliography(mgr, proj, fake):
+    fake.exit_code, fake.fdb = 12, PDFLATEX_ONLY + BIBER_RULE
+    fake.bcf = "<old bcf>"
+    run(mgr, proj)
+    fake.bcf = None
+    for lines in (["Collected error summary (may duplicate other messages):\n",
+                   "  biber out/main: Biber errors: See file 'out/main.blg'\n",
+                   "  pdflatex: something else\n"],  # another rule in the summary
+                  ["Latexmk: Errors, so I did not complete making targets\n"],  # no summary at all
+                  []):
+        fake.lines = lines
+        r = run(mgr, proj)
+        assert [p.category for p in problems(mgr, r.id)] == ["tool_exit"], lines
+    fake.lines = LATEXMK_4_90_SUMMARY
+    fake.fdb = None
+    (out_dir(mgr, proj) / "main.fdb_latexmk").unlink()  # no latexmk record to read: the bibliography counts as active
+    assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["tool_exit"]
+
+
 def test_an_unreadable_latexmk_record_counts_the_blg(mgr, proj, fake):
     assert run(mgr, proj).status == "succeeded"  # creates the output folder
     (out_dir(mgr, proj) / "main.fdb_latexmk").mkdir()
