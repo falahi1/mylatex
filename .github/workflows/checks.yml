@@ -45,7 +45,8 @@ jobs:
         if: ${{ inputs.pypi_version != '' }}
         env:
           PYPI_VERSION: ${{ inputs.pypi_version }}
-        run: pip download "mylatex==$PYPI_VERSION" --no-deps --only-binary=:all: -d dist
+        run: |
+          pip download "mylatex==$PYPI_VERSION" --no-deps --only-binary=:all: -d dist
       - name: Check there is exactly one wheel
         run: |
           ls -l dist
