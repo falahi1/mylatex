@@ -4,7 +4,6 @@ how much typing was lost (plan 6 spec 7.2; workflow design 6.1 to 6.6).
 The loss is the time from the last character typed to the last one that came back; above 6.0 s fails. The editor gets
 only lowercase letters and spaces, so nothing is auto-paired or indented and the restored text can be compared exactly.
 """
-import random
 import re
 import time
 from pathlib import Path
@@ -15,10 +14,18 @@ from ui.conftest import TYPING_LOSS_LIMIT_S, editor_text, pick_folder, record_ty
 
 CYCLE = "abcdefghij klmnopqrst "
 MAIN = "\\documentclass{article}\n\\begin{document}\nKilled while typing.\n\\end{document}\n"
+RATE_HZ = 10.0
+MIN_TYPING_S = 8.0
 
-# Kill points: between 8 and 18 s of typing, the same every run.
-_rng = random.Random(6)
-KILL_AFTER_S = {scenario: _rng.uniform(8.0, 18.0) for scenario in ("browser", "both", "backend")}
+# The window sends a draft at least every MAX_WAIT_MS during continuous typing (frontend/src/drafts/sender.ts).
+_SENDER = Path(__file__).parents[3] / "frontend" / "src" / "drafts" / "sender.ts"
+_max_wait = re.search(r"export const MAX_WAIT_MS = (\d+);", _SENDER.read_text(encoding="utf-8"))
+assert _max_wait, f"MAX_WAIT_MS not found in {_SENDER}"
+MAX_WAIT_S = int(_max_wait[1]) / 1000
+# The worst point to be killed: just before the next forced send. That send goes MAX_WAIT_S after the first key
+# typed after the last one, so two keys early is still before it.
+KILL_AFTER_SEND_S = MAX_WAIT_S - 2 / RATE_HZ
+WORST_POINT_TIMEOUT_S = MIN_TYPING_S + 2 * MAX_WAIT_S + 5  # by then a send has been seen and the point reached
 
 DOWN_MS = 15_000  # the window calls the backend down after the socket closes and two pings fail (about 2 s)
 RESCUE_MS = 35_000  # Copy unsaved text appears 30 s after the down banner (RESCUE_AFTER_MS)
@@ -26,18 +33,47 @@ RECONNECT_MS = 30_000
 RESTORE_MS = 30_000
 
 
-def type_steadily(page, seconds: float, rate_hz: float = 10.0) -> list[tuple[str, float]]:
-    """Type CYCLE over and over, one character every 1/rate_hz s, for `seconds`; each character with the
-    time.monotonic() just after it was typed."""
+def _type_until(page, done, rate_hz: float) -> list[tuple[str, float]]:
+    """Type CYCLE over and over, one character every 1/rate_hz s, until done(seconds typed so far) is true."""
     typed: list[tuple[str, float]] = []
     start = time.monotonic()
-    while len(typed) / rate_hz < seconds:
+    while not done(len(typed) / rate_hz):
         wait = start + len(typed) / rate_hz - time.monotonic()
         if wait > 0:
-            time.sleep(wait)
+            page.wait_for_timeout(wait * 1000)  # unlike time.sleep, lets the page's events through on time
         ch = CYCLE[len(typed) % len(CYCLE)]
         page.keyboard.type(ch)
         typed.append((ch, time.monotonic()))
+    return typed
+
+
+def type_steadily(page, seconds: float, rate_hz: float = RATE_HZ) -> list[tuple[str, float]]:
+    """Type CYCLE over and over, one character every 1/rate_hz s, for `seconds`; each character with the
+    time.monotonic() just after it was typed."""
+    return _type_until(page, lambda elapsed: elapsed >= seconds, rate_hz)
+
+
+def _is_draft_send(request) -> bool:
+    return request.method == "PUT" and request.url.split("?")[0].endswith("/draft")
+
+
+def type_to_the_worst_point(page) -> list[tuple[str, float]]:
+    """Type for at least MIN_TYPING_S, then on until KILL_AFTER_SEND_S after the window's last draft send, just
+    before its next forced send; then stop every request from the window, so the kill lands at the last key.
+    (A kill takes about a second to land, by which time the 1 s idle send would have stored everything.)"""
+    sends: list[float] = []
+    on_request = lambda request: _is_draft_send(request) and sends.append(time.monotonic())  # noqa: E731
+    page.on("request", on_request)
+    start = time.monotonic()
+
+    def done(elapsed: float) -> bool:
+        assert time.monotonic() - start < WORST_POINT_TIMEOUT_S, f"no worst point reached; draft sends at {sends}"
+        return elapsed >= MIN_TYPING_S and bool(sends) and time.monotonic() >= sends[-1] + KILL_AFTER_SEND_S
+
+    typed = _type_until(page, done, RATE_HZ)
+    page.route("**/api/**", lambda route: route.abort())
+    page.remove_listener("request", on_request)
+    assert sends[-1] < typed[-1][1], "a draft send went after the last key, before the kill point"
     return typed
 
 
@@ -81,8 +117,8 @@ def _tab(page):
                                                                        selected=True)
 
 
-def _open_and_type(studio, edge_factory, tmp_path: Path, scenario: str):
-    """Open a project with main.tex, click into it, go to its end and type until this scenario's kill point.
+def _open_and_type(studio, edge_factory, tmp_path: Path, type_it):
+    """Open a project with main.tex, click into it, go to its end and type with type_it(page) up to the kill point.
     Answers the Edge and what was typed; the editor holds exactly MAIN plus the typed text."""
     project = tmp_path / "paper"
     project.mkdir()
@@ -98,7 +134,7 @@ def _open_and_type(studio, edge_factory, tmp_path: Path, scenario: str):
 
     page.locator(".cm-content").click()
     page.keyboard.press("Control+End")
-    typed = type_steadily(page, KILL_AFTER_S[scenario])
+    typed = type_it(page)
     assert editor_text(page) == MAIN + _text(typed)
     return edge, typed
 
@@ -118,11 +154,7 @@ def _measure(scenario: str, typed, restored: str) -> None:
 
 
 def test_kill_browser_while_typing(studio, edge_factory, tmp_path):
-    edge, typed = _open_and_type(studio, edge_factory, tmp_path, "browser")
-    # The kill lands about a second after the last key (edge.kill() first looks up the Edge's processes), when the
-    # 1 s idle send would already have stored everything typed. So the window's requests stop here, at the kill
-    # point; one already on its way still lands, as it might in a real crash.
-    edge.page.route("**/api/**", lambda route: route.abort())
+    edge, typed = _open_and_type(studio, edge_factory, tmp_path, type_to_the_worst_point)
     edge.kill()
 
     page = edge_factory(studio.url).page
@@ -131,7 +163,7 @@ def test_kill_browser_while_typing(studio, edge_factory, tmp_path):
 
 def test_kill_both_while_typing(studio, edge_factory, tmp_path):
     """J6: a power cut. Both die at once; the next start restores the drafts with the crash notice."""
-    edge, typed = _open_and_type(studio, edge_factory, tmp_path, "both")
+    edge, typed = _open_and_type(studio, edge_factory, tmp_path, type_to_the_worst_point)
     studio.kill()
     edge.kill()
     studio.restart()
@@ -146,7 +178,7 @@ def test_kill_both_while_typing(studio, edge_factory, tmp_path):
 
 def test_kill_backend_while_typing(studio, edge_factory, tmp_path):
     """The window lives: it keeps everything, offers the text, asks before closing, and reconnects."""
-    edge, typed = _open_and_type(studio, edge_factory, tmp_path, "backend")
+    edge, typed = _open_and_type(studio, edge_factory, tmp_path, lambda page: type_steadily(page, MIN_TYPING_S))
     page = edge.page
     studio.kill()
     typed += type_steadily(page, 2.0)
