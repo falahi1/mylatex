@@ -107,18 +107,41 @@ runs:
         Write-Host "MiKTeX bin folder: $bin"
         $bin | Add-Content -Path $env:GITHUB_PATH
         "MIKTEX_BIN=$bin" | Add-Content -Path $env:GITHUB_ENV
+        # The folders a per-user MiKTeX uses (cached below once provisioned): its install root (three levels up
+        # from the bin folder), its data (%LOCALAPPDATA%\MiKTeX) and its configuration (%APPDATA%\MiKTeX), by the
+        # known-folder API.
+        $installRoot = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $bin))
+        "MIKTEX_ROOT=$installRoot" | Add-Content -Path $env:GITHUB_ENV
+        "MIKTEX_USERDATA=$(Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'MiKTeX')" | Add-Content -Path $env:GITHUB_ENV
+        "MIKTEX_USERCONFIG=$(Join-Path ([Environment]::GetFolderPath('ApplicationData')) 'MiKTeX')" | Add-Content -Path $env:GITHUB_ENV
+        $tag = [BitConverter]::ToString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes([string]$env:INSTALL_DIR))).Replace("-", "").Substring(0, 8).ToLower()
+        "MIKTEX_DIRTAG=$tag" | Add-Content -Path $env:GITHUB_ENV
 
-    - name: Configure MiKTeX, fetch missing packages and warm up
+    # The provisioned MiKTeX (packages fetched and the warm-up passed) is cached so that later runs need no package
+    # downloads. The installer still runs each time (offline, about a minute): it registers the per-user install.
+    # The key changes with the version, the installer hash, the install folder and this file (the package table
+    # and the warm-up documents are in it).
+    - name: Restore the provisioned MiKTeX
+      id: provisioned
+      uses: actions/cache/restore@v6
+      with:
+        path: |
+          ${{ env.MIKTEX_ROOT }}
+          ${{ env.MIKTEX_USERDATA }}
+          ${{ env.MIKTEX_USERCONFIG }}
+        key: miktex-provisioned-v1-${{ inputs.version }}-${{ substring(inputs.expected-sha256, 0, 12) }}-${{ env.MIKTEX_DIRTAG }}-${{ hashFiles('.github/actions/miktex/action.yml') }}
+
+    - name: Prepare MiKTeX (from the cache, or fetch packages and warm up)
       shell: pwsh
       env:
         MIRRORS: ${{ inputs.mirrors }}
+        CACHE_HIT: ${{ steps.provisioned.outputs.cache-hit }}
       run: |
         # The GITHUB_PATH change above applies to later steps only.
         $env:PATH = "$env:MIKTEX_BIN;$env:PATH"
         # No MiKTeX program runs without a time limit: a fresh install is in "ask" mode, and a lookup for a
-        # missing file then waits for an install prompt that nobody answers. Every TeX lookup also carries
-        # the installer-off flag, and AutoInstall is 0 from the first command to the last: MiKTeX's own
-        # downloader stalls on some runner VMs, so nothing here lets MiKTeX fetch a package.
+        # missing file then waits for an install prompt that nobody answers. Every TeX lookup also carries the
+        # installer-off flag. AutoInstall is 0 except while a fresh provisioning warms up.
         function Invoke-Limited([string]$Exe, [string[]]$ToolArgs, [int]$Seconds = 120, [string]$Dir = $PWD.Path) {
           $path = (Get-Command $Exe -ErrorAction Stop).Source
           $out = New-TemporaryFile
@@ -143,23 +166,35 @@ runs:
           $r = Invoke-Limited "kpsewhich" @("--miktex-disable-installer", $Name)
           return ($r.Code -eq 0 -and $r.Out.Trim().Length -gt 0)
         }
-        function Get-File([string]$Url, [string]$Dest) {
-          # Invoke-WebRequest: retries and a sane timeout.
-          for ($attempt = 1; $attempt -le 4; $attempt++) {
-            try { Invoke-WebRequest -Uri $Url -OutFile $Dest -TimeoutSec 120; return $true }
-            catch {
-              Write-Host "download of $Url failed (attempt $attempt): $($_.Exception.Message)"
-              Start-Sleep -Seconds (5 * $attempt)
-            }
-          }
-          return $false
+        function Set-AutoInstall([int]$Value) {
+          $r = Invoke-Limited "initexmf" @("--set-config-value=[MPM]AutoInstall=$Value"); Show $r
+          if ($r.Code) { Write-Error "could not set AutoInstall=$Value"; exit 1 }
         }
-        $r = Invoke-Limited "initexmf" @("--set-config-value=[MPM]AutoInstall=0"); Show $r
-        if ($r.Code) { exit 1 }
+        function Invoke-Miktex([string[]]$MiktexArgs) {
+          $r = Invoke-Limited "miktex" $MiktexArgs 300
+          Show $r
+          return @{ Code = $r.Code; Output = $r.Out + $r.Err }
+        }
+        function Show-Evidence([string]$Mirror) {
+          # Why a mirror failed: MiKTeX's own logs, DNS (are there AAAA records?) and a plain HEAD request.
+          Write-Host "---- evidence for $Mirror"
+          $logs = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log"
+          Get-ChildItem $logs -Filter *.log -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending |
+            Select-Object -First 2 | ForEach-Object { Write-Host "-- tail of $($_.FullName)"; Get-Content $_.FullName -Tail 30 }
+          $hostName = ([uri]$Mirror).Host
+          try {
+            [System.Net.Dns]::GetHostAddresses($hostName) | ForEach-Object { Write-Host "$hostName -> $_ ($($_.AddressFamily))" }
+          } catch { Write-Host "DNS lookup of $hostName failed: $($_.Exception.Message)" }
+          $t = [Diagnostics.Stopwatch]::StartNew()
+          try {
+            $h = Invoke-WebRequest -Method Head -Uri ($Mirror + "miktex-zzdb3-2.9.tar.lzma") -TimeoutSec 30
+            Write-Host "HEAD of the package database: HTTP $($h.StatusCode) in $([int]$t.Elapsed.TotalMilliseconds) ms"
+          } catch { Write-Host "HEAD failed after $([int]$t.Elapsed.TotalMilliseconds) ms: $($_.Exception.Message)" }
+          Write-Host "---- end of evidence"
+        }
         # What the smoke projects and the tests need, by the check that proves it is there and the MiKTeX package
-        # (an archive <id>.tar.lzma in the CTAN copy of MiKTeX's repository) that supplies it when it is not.
-        # biber.exe is already in the basic install, so no package is fetched for it. A document that fails in the
-        # warm-up below names a missing file: that file becomes a new row here.
+        # that supplies it when it is not. biber.exe is already in the basic install; its package ids are per
+        # platform (biber-windows-x64), there is no package named "biber".
         $required = @(
           @{ Name = "latexmk";       Id = "latexmk";           Test = { (Invoke-Limited "latexmk" @("-v")).Code -eq 0 } },
           @{ Name = "biber";         Id = "biber-windows-x64"; Test = { (Invoke-Limited "biber" @("--version")).Code -eq 0 } },
@@ -167,89 +202,122 @@ runs:
           @{ Name = "infwarerr.sty"; Id = "infwarerr";         Test = { Find-Tex "infwarerr.sty" } }
         )
         function Get-Missing { @($required | Where-Object { -not (& $_.Test) }) }
-        foreach ($r in $required) { if (& $r.Test) { Write-Host "$($r.Name): present" } else { Write-Host "$($r.Name): MISSING (package $($r.Id))" } }
-        $missing = Get-Missing
-        if ($missing.Count) {
-          $mirrors = $env:MIRRORS -split "\s+" | Where-Object { $_ }
-          $sevenZip = (Get-Command 7z -ErrorAction SilentlyContinue).Source
-          if (-not $sevenZip -and (Test-Path "C:\Program Files\7-Zip\7z.exe")) { $sevenZip = "C:\Program Files\7-Zip\7z.exe" }
-          Write-Host "7-Zip: $sevenZip"
-          # MiKTeX's own per-user root, not a new one: registering a further root broke MiKTeX's lookup of its
-          # own scripts. The install folder is <root>\miktex\bin\x64 up three levels, and holds tex\, fonts\ ...
-          $root = Split-Path -Parent (Split-Path -Parent (Split-Path -Parent $env:MIKTEX_BIN))
-          if (-not (Test-Path (Join-Path $root "tex"))) { Write-Error "no tex folder under the MiKTeX root $root"; exit 1 }
-          Write-Host "MiKTeX user root: $root"
-          Write-Host (((Invoke-Limited "initexmf" @("--report")).Out -split "\r?\n" | Where-Object { $_ -match "UserInstall|UserData|UserConfig" }) -join "`n")
-          foreach ($m in $missing) {
-            Write-Host "::group::fetch package $($m.Id)"
-            $archive = Join-Path $env:RUNNER_TEMP "$($m.Id).tar.lzma"
-            $got = $false
-            foreach ($mirror in $mirrors) {
-              if (-not $got) { $got = Get-File ($mirror + $m.Id + ".tar.lzma") $archive; if ($got) { Write-Host "from $mirror" } }
-            }
-            if (-not $got) { Write-Host "::endgroup::"; Write-Error "could not download package $($m.Id) from any mirror"; exit 1 }
-            $stage = Join-Path $env:RUNNER_TEMP "stage-$($m.Id)"
-            Remove-Item $stage -Recurse -Force -ErrorAction SilentlyContinue
-            New-Item -ItemType Directory -Force -Path $stage | Out-Null
-            if ($sevenZip) {
-              $x = Invoke-Limited $sevenZip @("x", $archive, "-o$stage", "-y") 120; Show $x
-              $tar = Join-Path $stage "$($m.Id).tar"
-              if ($x.Code -or -not (Test-Path $tar)) { $tar = @(Get-ChildItem $stage -Filter *.tar)[0].FullName }
-              $x = Invoke-Limited $sevenZip @("x", $tar, "-o$stage", "-y") 120; Show $x
-              Remove-Item $tar -Force -ErrorAction SilentlyContinue
-            } else {
-              $x = Invoke-Limited "tar" @("-xf", $archive, "-C", $stage) 120; Show $x
-            }
-            Write-Host "files in the archive:"
-            Get-ChildItem $stage -Recurse -File | ForEach-Object { Write-Host "  $($_.FullName.Substring($stage.Length + 1))" }
-            # The tree is the archive's texmf folder when it has one, else the archive's own top level. Its
-            # documentation, sources and package record (tpm) are not copied.
-            $src = if (Test-Path (Join-Path $stage "texmf")) { Join-Path $stage "texmf" } else { $stage }
-            foreach ($top in Get-ChildItem $src -Directory | Where-Object { $_.Name -notin "doc", "source", "tpm" }) {
-              Copy-Item $top.FullName (Join-Path $root $top.Name) -Recurse -Force
-              Write-Host "copied $($top.Name)\ into $root"
-            }
-            Write-Host "::endgroup::"
-          }
-          $r = Invoke-Limited "initexmf" @("--update-fndb") 300; Show $r
-          $still = Get-Missing
-          if ($still.Count) { Write-Error "still missing after fetching: $($still.Name -join ', ')"; exit 1 }
-        }
-        # Warm-up: build one small document per engine and bibliography tool, shaped like the ones
-        # scripts/ci/smoke.py writes (latexmk -pdf / -xelatex / -lualatex), with AutoInstall 0 as the app
-        # requires: it proves the explicit set above is enough. A failure names the missing file in its log tail.
+        # One small document per engine and bibliography tool, shaped like the ones scripts/ci/smoke.py writes
+        # (latexmk -pdf / -xelatex / -lualatex). Returns $null when all build, else a text naming what failed.
         # It never builds a document that uses a package that does not exist:
         # test_missing_package_named_with_no_dialog needs one missing.
-        $bib = "@book{knuth,`n  author = {Donald E. Knuth},`n  title = {The {TeX}book},`n  publisher = {Addison-Wesley},`n  year = {1984}`n}`n"
-        $engines = @(@("pdflatex", "-pdf"), @("xelatex", "-xelatex"), @("lualatex", "-lualatex"))
-        foreach ($e in $engines) {
-          foreach ($tool in "bibtex", "biber") {
-            $dir = Join-Path $env:RUNNER_TEMP "miktex-warmup\$($e[0]) $tool"
-            New-Item -ItemType Directory -Force -Path $dir | Out-Null
-            Set-Content -Path (Join-Path $dir "refs.bib") -Value $bib -Encoding utf8NoBOM
-            if ($tool -eq "bibtex") {
-              $tex = "\documentclass{article}`n\begin{document}`nHello \cite{knuth}`n`n\bibliographystyle{plain}`n\bibliography{refs}`n\end{document}`n"
-            } else {
-              $tex = "\documentclass{article}`n\usepackage[backend=biber]{biblatex}`n\addbibresource{refs.bib}`n\begin{document}`nHello \cite{knuth}`n`n\printbibliography`n\end{document}`n"
-            }
-            Set-Content -Path (Join-Path $dir "main.tex") -Value $tex -Encoding utf8NoBOM
-            Write-Host "::group::warm-up $($e[0]) $tool"
-            $b = Invoke-Limited "latexmk" @($e[1], "-interaction=nonstopmode", "-halt-on-error", "main.tex") 600 $dir
-            Show $b
-            Write-Host "::endgroup::"
-            if ($b.Code) {
-              $mlog = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log\latexmk.log"
-              foreach ($f in $mlog, (Join-Path $dir "main.log")) {
-                Write-Host "---- tail of $f"
-                if (Test-Path $f) { Get-Content $f -Tail 40 } else { Write-Host "(not found)" }
+        function Invoke-Warmup {
+          $bib = "@book{knuth,`n  author = {Donald E. Knuth},`n  title = {The {TeX}book},`n  publisher = {Addison-Wesley},`n  year = {1984}`n}`n"
+          $engines = @(@("pdflatex", "-pdf"), @("xelatex", "-xelatex"), @("lualatex", "-lualatex"))
+          foreach ($e in $engines) {
+            foreach ($tool in "bibtex", "biber") {
+              $dir = Join-Path $env:RUNNER_TEMP "miktex-warmup\$($e[0]) $tool"
+              Remove-Item $dir -Recurse -Force -ErrorAction SilentlyContinue
+              New-Item -ItemType Directory -Force -Path $dir | Out-Null
+              Set-Content -Path (Join-Path $dir "refs.bib") -Value $bib -Encoding utf8NoBOM
+              if ($tool -eq "bibtex") {
+                $tex = "\documentclass{article}`n\begin{document}`nHello \cite{knuth}`n`n\bibliographystyle{plain}`n\bibliography{refs}`n\end{document}`n"
+              } else {
+                $tex = "\documentclass{article}`n\usepackage[backend=biber]{biblatex}`n\addbibresource{refs.bib}`n\begin{document}`nHello \cite{knuth}`n`n\printbibliography`n\end{document}`n"
               }
-              Write-Error "warm-up build $($e[0]) $tool failed with exit code $($b.Code)"; exit 1
+              Set-Content -Path (Join-Path $dir "main.tex") -Value $tex -Encoding utf8NoBOM
+              Write-Host "::group::warm-up $($e[0]) $tool"
+              $b = Invoke-Limited "latexmk" @($e[1], "-interaction=nonstopmode", "-halt-on-error", "main.tex") 600 $dir
+              Show $b
+              Write-Host "::endgroup::"
+              if ($b.Code) {
+                $mlog = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log\latexmk.log"
+                $tails = foreach ($f in $mlog, (Join-Path $dir "main.log")) {
+                  "---- tail of $f"
+                  if (Test-Path $f) { Get-Content $f -Tail 40 } else { "(not found)" }
+                }
+                Write-Host ($tails -join "`n")
+                return "warm-up build $($e[0]) $tool failed with exit code $($b.Code)"
+              }
             }
           }
+          return $null
         }
-        Show (Invoke-Limited "initexmf" @("--update-fndb") 300)
-        $still = Get-Missing
-        if ($still.Count) { Write-Error "missing after the warm-up: $($still.Name -join ', ')"; exit 1 }
+
+        Set-AutoInstall 0
+        $path = $null
+        if ($env:CACHE_HIT -eq "true") {
+          Write-Host "::group::provisioned MiKTeX restored from the cache; checking it"
+          try {
+            Show (Invoke-Limited "initexmf" @("--update-fndb") 300)
+            $missing = Get-Missing
+            if ($missing.Count) { Write-Host "from the cache but missing: $($missing.Name -join ', ')" }
+            else {
+              $why = Invoke-Warmup
+              if ($why) { Write-Host "from the cache but: $why" } else { $path = "MiKTeX from cache" }
+            }
+          } catch { Write-Host "the cached MiKTeX could not be checked: $_" }
+          Write-Host "::endgroup::"
+        }
+        if (-not $path) {
+          Write-Host "provisioning MiKTeX (packages from a mirror, then a warm-up)"
+          foreach ($r in $required) { if (& $r.Test) { Write-Host "$($r.Name): present" } else { Write-Host "$($r.Name): MISSING (package $($r.Id))" } }
+          if ((Get-Missing).Count) {
+            # MiKTeX picks a random CTAN mirror when none is set, and a slow one times out. So the repository is
+            # one of these, in order. A network failure (the database update, a download) tries the next one; an
+            # unknown package id is a mistake here and stops the step.
+            $mirrors = $env:MIRRORS -split "\s+" | Where-Object { $_ }
+            $chosen = $null
+            foreach ($mirror in $mirrors) {
+              Write-Host "::group::package repository $mirror"
+              # On-the-fly installs (the warm-up below) use this repository too.
+              Show (Invoke-Limited "mpm" @("--set-repository=$mirror"))
+              $all = $true
+              if ((Get-Missing).Count) {
+                $ready = $false
+                for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
+                  $ready = (Invoke-Miktex @("packages", "update-package-database", "--repository", $mirror)).Code -eq 0
+                  if (-not $ready) { Start-Sleep -Seconds (10 * $attempt) }
+                }
+                $all = $ready
+                foreach ($r in (Get-Missing)) {
+                  if (-not $all) { break }
+                  $done = $false
+                  for ($attempt = 1; $attempt -le 2 -and -not $done; $attempt++) {
+                    $res = Invoke-Miktex @("packages", "install", "--repository", $mirror, $r.Id)
+                    if ($res.Output -match "requested package is unknown") {
+                      Write-Host "::endgroup::"
+                      Write-Error "MiKTeX has no package with the id '$($r.Id)' (needed for $($r.Name))"
+                      exit 1
+                    }
+                    $done = $res.Code -eq 0 -or $res.Output -match "already installed"
+                    if (-not $done) { Start-Sleep -Seconds (10 * $attempt) }
+                  }
+                  $all = $done
+                  if (-not $done) { Write-Host "could not install $($r.Id) from $mirror" }
+                }
+              }
+              if (-not $all) { Show-Evidence $mirror }
+              Write-Host "::endgroup::"
+              if ($all) { $chosen = $mirror; break }
+              Write-Host "repository $mirror failed; trying the next one"
+            }
+            if (-not $chosen) { Write-Error "no package repository worked: $($mirrors -join ' ')"; exit 1 }
+            Write-Host "package repository used: $chosen"
+
+            $still = Get-Missing
+            if ($still.Count) { Write-Error "still missing after the install: $($still.Name -join ', ')"; exit 1 }
+          }
+          # With on-the-fly installation on, the warm-up lets MiKTeX fetch what the documents need, from the
+          # repository chosen above. Then AutoInstall goes back to 0 and the set is verified as the app runs.
+          Set-AutoInstall 1
+          $why = Invoke-Warmup
+          Set-AutoInstall 0
+          if ($why) { Write-Error $why; exit 1 }
+          Show (Invoke-Limited "initexmf" @("--update-fndb") 300)
+          $still = Get-Missing
+          if ($still.Count) { Write-Error "missing after the warm-up: $($still.Name -join ', ')"; exit 1 }
+          $why = Invoke-Warmup
+          if ($why) { Write-Error "with AutoInstall=0: $why"; exit 1 }
+          $path = "MiKTeX provisioned from a mirror"
+          "MIKTEX_SAVE=true" | Add-Content -Path $env:GITHUB_ENV
+        }
+        Write-Host "MiKTeX path: $path"
         Write-Host "latexmk, biber, biblatex.sty and infwarerr.sty are all present"
         # The value as the app reads it (backend/studio/tex/env.py): this command, last line of stdout.
         $v = Invoke-Limited "initexmf" @("--disable-installer", "--show-config-value=[MPM]AutoInstall")
@@ -261,3 +329,13 @@ runs:
         Show (Invoke-Limited "biber" @("--version"))
         Show (Invoke-Limited "perl" @("-v"))
         Show (Invoke-Limited "initexmf" @("--report"))
+
+    - name: Save the provisioned MiKTeX
+      if: ${{ env.MIKTEX_SAVE == 'true' }}
+      uses: actions/cache/save@v6
+      with:
+        path: |
+          ${{ env.MIKTEX_ROOT }}
+          ${{ env.MIKTEX_USERDATA }}
+          ${{ env.MIKTEX_USERCONFIG }}
+        key: miktex-provisioned-v1-${{ inputs.version }}-${{ substring(inputs.expected-sha256, 0, 12) }}-${{ env.MIKTEX_DIRTAG }}-${{ hashFiles('.github/actions/miktex/action.yml') }}
