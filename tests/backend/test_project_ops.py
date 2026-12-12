@@ -1,5 +1,6 @@
 import shutil
 import subprocess
+import threading
 from pathlib import Path
 
 import pytest
@@ -8,7 +9,7 @@ from studio.errors import FileLocked, TargetExists
 from studio.files.drafts import Draft, list_drafts, record_project, write_draft
 from studio.projects import registry
 from studio.projects.registry import (
-    create_project, duplicate_project, get_project, project_stats, rename_project,
+    RENAME_WAITS_S, create_project, duplicate_project, get_project, project_stats, rename_project,
 )
 
 
@@ -44,7 +45,6 @@ def test_rename_refused_when_output_locked_changes_nothing(conn, paths, tmp_path
     assert get_project(conn, p.id) == p
 
 
-@pytest.mark.unreliable
 def test_rename_reverts_output_when_folder_locked(conn, paths, tmp_path, share_lock):
     lock, _release = share_lock
     p, out = make(conn, paths, tmp_path)
@@ -54,6 +54,64 @@ def test_rename_reverts_output_when_folder_locked(conn, paths, tmp_path, share_l
     assert e.value.detail == {"reason": "folder_locked"}
     assert out.is_dir() and not (paths.output_root / "New").exists()
     assert get_project(conn, p.id) == p
+
+
+def test_rename_succeeds_when_folder_is_held_briefly(conn, paths, tmp_path, share_lock):
+    lock, release = share_lock
+    p, _ = make(conn, paths, tmp_path)
+    lock(tmp_path / "Old" / "main.tex")
+    threading.Timer(0.3, release).start()
+    q = rename_project(conn, paths, p.id, "New")
+    assert q.name == "New" and (tmp_path / "New").is_dir() and not (tmp_path / "Old").exists()
+
+
+def test_rename_succeeds_when_output_is_held_briefly(conn, paths, tmp_path, share_lock):
+    lock, release = share_lock
+    p, out = make(conn, paths, tmp_path)
+    lock(out / "main.pdf")
+    threading.Timer(0.3, release).start()
+    q = rename_project(conn, paths, p.id, "New")
+    assert q.name == "New" and (tmp_path / "New").is_dir() and not (tmp_path / "Old").exists()
+    assert (paths.output_root / "New" / "main.pdf").exists() and not out.exists()
+
+
+def test_rename_held_past_the_budget_is_folder_locked(conn, paths, tmp_path, share_lock):
+    lock, _release = share_lock
+    p, out = make(conn, paths, tmp_path)
+    lock(tmp_path / "Old" / "main.tex")
+    with pytest.raises(FileLocked) as e:
+        rename_project(conn, paths, p.id, "New")
+    assert e.value.detail == {"reason": "folder_locked"}
+    assert out.is_dir() and not (paths.output_root / "New").exists()
+    assert get_project(conn, p.id) == p
+
+
+def test_rename_retries_only_permission_errors(conn, paths, tmp_path, monkeypatch):
+    p, _ = make(conn, paths, tmp_path)
+    sleeps = []
+
+    def fail(self, target):
+        raise FileNotFoundError("gone")
+
+    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(registry.time, "sleep", sleeps.append)
+    with pytest.raises(FileNotFoundError):
+        rename_project(conn, paths, p.id, "New")
+    assert sleeps == []
+
+
+def test_rename_waits_follow_the_budget(conn, paths, tmp_path, monkeypatch):
+    p, _ = make(conn, paths, tmp_path)
+    sleeps = []
+
+    def fail(self, target):
+        raise PermissionError("held")
+
+    monkeypatch.setattr(Path, "rename", fail)
+    monkeypatch.setattr(registry.time, "sleep", sleeps.append)
+    with pytest.raises(FileLocked):
+        rename_project(conn, paths, p.id, "New")
+    assert sleeps == list(RENAME_WAITS_S)
 
 
 def test_rename_to_existing_folder_is_target_exists(conn, paths, tmp_path):
@@ -74,7 +132,6 @@ def test_rename_avoids_leftover_output_folder(conn, paths, tmp_path):
     assert [f.name for f in leftover.iterdir()] == ["old.pdf"] and not out.exists()
 
 
-@pytest.mark.unreliable
 def test_rename_case_only(conn, paths, tmp_path):
     p, _ = make(conn, paths, tmp_path, "paper")
     q = rename_project(conn, paths, p.id, "Paper")

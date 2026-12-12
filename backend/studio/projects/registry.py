@@ -4,6 +4,7 @@ import os
 import re
 import shutil
 import sqlite3
+import time
 import unicodedata
 import uuid
 from dataclasses import dataclass
@@ -331,6 +332,20 @@ def _same_folder(a: Path, b: Path) -> bool:
     return os.path.normcase(os.path.abspath(a)) == os.path.normcase(os.path.abspath(b))
 
 
+RENAME_WAITS_S: tuple[float, ...] = (0.05, 0.1, 0.2, 0.4, 0.75)
+
+
+def _rename_retrying(src: Path, dst: Path) -> None:
+    """src.rename(dst), retried after each wait when the folder is held briefly (antivirus, indexer)."""
+    for wait_s in RENAME_WAITS_S:
+        try:
+            src.rename(dst)
+            return
+        except PermissionError:
+            time.sleep(wait_s)
+    src.rename(dst)
+
+
 def rename_project(conn: sqlite3.Connection, paths: AppPaths, project_id: str, new_name: str) -> Project:
     """Rename the project folder, its output folder and its registry row: all of it or nothing."""
     project = get_project(conn, project_id)
@@ -349,19 +364,19 @@ def rename_project(conn: sqlite3.Connection, paths: AppPaths, project_id: str, n
     out_moved = old_out is not None and old_out.is_dir() and old_out.name != new_out.name
     if out_moved:
         try:
-            old_out.rename(new_out)
+            _rename_retrying(old_out, new_out)
         except PermissionError as exc:
             raise FileLocked("The output folder is in use", {"reason": "output_locked"}) from exc
 
     def revert_output() -> None:
         if out_moved:
             try:
-                new_out.rename(old_out)
+                _rename_retrying(new_out, old_out)
             except OSError:
                 log.exception("Could not undo the output folder rename %s -> %s", new_out, old_out)
 
     try:
-        old_folder.rename(new_folder)
+        _rename_retrying(old_folder, new_folder)
     except OSError as exc:
         revert_output()
         raise FileLocked("The project folder is in use", {"reason": "folder_locked"}) from exc
@@ -376,7 +391,7 @@ def rename_project(conn: sqlite3.Connection, paths: AppPaths, project_id: str, n
             raise
     except BaseException:
         try:
-            new_folder.rename(old_folder)
+            _rename_retrying(new_folder, old_folder)
         except OSError:
             log.exception("Could not undo the project folder rename %s -> %s", new_folder, old_folder)
         revert_output()
