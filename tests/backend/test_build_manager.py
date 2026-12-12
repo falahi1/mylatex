@@ -8,7 +8,9 @@ import pytest
 from conftest import raise_
 
 from studio.build.command import TOOLS
-from studio.build.manager import BuildManager, _pdf_is_locked, project_relative_file
+from studio.build.manager import (
+    BuildManager, _aux_has_bibdata, _pdf_is_locked, _unreachable_advice, project_relative_file,
+)
 from studio.build.outputs import MARKER, output_dir_for
 from studio.analysis.roots import read_prefix as prefix_reader
 from studio.build.runner import RunOutcome
@@ -953,7 +955,33 @@ def test_old_bibtex_blg_is_dropped_when_the_aux_has_no_bibdata(mgr, proj, fake):
     assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["bib_warning"]
 
 
-def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, paths, tmp_path, fake, monkeypatch):
+def test_aux_input_outside_the_output_folder_is_not_read(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    outside = tmp_path / "outside.aux"
+    outside.write_text("\\bibdata{refs}\n")
+    (out / "main.aux").write_text(f"\\@input{{../outside.aux}}\n\\@input{{{outside}}}\n")
+    assert _aux_has_bibdata(out, "main") is False
+    (out / "main.aux").write_text("\\@input{inside.aux}\n")  # the same file read from inside is found
+    (out / "inside.aux").write_text("\\bibdata{refs}\n")
+    assert _aux_has_bibdata(out, "main") is True
+
+
+def test_aux_input_chain_stops_at_the_file_cap(tmp_path):
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / "main.aux").write_text("".join(f"\\@input{{a{i}.aux}}\n" for i in range(1, 251)))
+    for i in range(1, 251):
+        (out / f"a{i}.aux").write_text("\\relax\n")
+    (out / "a250.aux").write_text("\\bibdata{refs}\n")  # read early (last in, first out): found
+    assert _aux_has_bibdata(out, "main") is True
+    (out / "a250.aux").write_text("\\relax\n")
+    (out / "a1.aux").write_text("\\bibdata{refs}\n")  # the 250th file: past the cap of 200, never read
+    assert _aux_has_bibdata(out, "main") is False
+
+
+def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, paths, tmp_path, fake, monkeypatch,
+                                                                   non_cjk_ansi):
     """Perl reaches a non-ANSI folder only through its 8.3 name; on a volume with 8.3 names off there is none
     [T: CI, drive D:], and latexmk died with "Cannot chdir back" and wrote no log."""
     monkeypatch.setattr("studio.build.command.short_path", lambda path: path)  # no short name: the long path back
@@ -962,11 +990,20 @@ def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, pa
     ps = problems(mgr, r.id)
     assert r.status == "failed" and fake.calls == []
     assert [p.category for p in ps] == ["path_not_reachable"] and ps[0].severity == "error"
+    on_c = os.path.splitdrive(os.path.abspath(tmp_path))[0].upper() == "C:"
     assert ps[0].message == ('The folder "日本" has characters Windows cannot pass to LaTeX on this drive. '
-                             "Rename the folder using Latin letters, or move the project to drive C:.")
+                             + ("Rename the folder using Latin letters." if on_c else
+                                "Rename the folder using Latin letters, or move the project to drive C:."))
 
 
-def test_a_non_ansi_folder_with_a_short_name_builds(mgr, conn, paths, tmp_path, fake, monkeypatch):
+def test_the_advice_to_move_to_drive_c_is_only_for_a_folder_that_is_not_there():
+    move = "Rename the folder using Latin letters, or move the project to drive C:."
+    assert _unreachable_advice(Path("D:/work/日本")) == move
+    assert _unreachable_advice(Path("c:/work/日本")) == "Rename the folder using Latin letters."
+    assert _unreachable_advice(Path("C:/work/日本")) == "Rename the folder using Latin letters."
+
+
+def test_a_non_ansi_folder_with_a_short_name_builds(mgr, conn, paths, tmp_path, fake, monkeypatch, non_cjk_ansi):
     monkeypatch.setattr("studio.build.command.short_path", lambda path: path.replace("日本", "78E1~1"))
     proj = _project(conn, paths, tmp_path, "日本")
     r = run(mgr, proj)
@@ -1087,6 +1124,19 @@ def test_a_non_zero_exit_keeps_tool_exit_unless_the_summary_is_only_an_inactive_
     fake.fdb = None
     (out_dir(mgr, proj) / "main.fdb_latexmk").unlink()  # no latexmk record to read: the bibliography counts as active
     assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["tool_exit"]
+
+
+def test_a_bibtex_only_summary_keeps_tool_exit_while_bibtex_is_active(mgr, proj, fake):
+    """The summary names only BibTeX, but this run's .aux holds \\bibdata: the bibliography is in use, so the exit
+    is reported."""
+    fake.exit_code, fake.fdb = 12, PDFLATEX_ONLY + BIBTEX_RULE
+    fake.lines = ["Collected error summary (may duplicate other messages):\n",
+                  "  bibtex out/main: Bibtex errors: See file 'out/main.blg'\n"]
+    fake.aux = "\\relax\n\\bibdata{refs}\n"
+    assert [p.category for p in problems(mgr, run(mgr, proj).id)] == ["tool_exit"]
+    fake.aux = "\\relax\n"  # no \bibdata: the old BibTeX rule is inactive and its exit is not reported
+    r = run(mgr, proj)
+    assert r.status == "succeeded" and problems(mgr, r.id) == []
 
 
 def test_an_unreadable_latexmk_record_counts_the_blg(mgr, proj, fake):

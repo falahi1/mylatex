@@ -67,6 +67,17 @@ def project(tmp_path):
     return root
 
 
+@pytest.fixture
+def non_cjk_ansi():
+    """Skip a test that needs 日本 to be outside the ANSI code page (it is inside on code pages 932, 936, 949,
+    950 and 65001)."""
+    try:
+        "日本".encode("mbcs")
+    except UnicodeEncodeError:
+        return
+    pytest.skip("the ANSI code page can encode 日本, so Perl reaches such a folder")
+
+
 def raise_(exc):
     def _raiser(*args, **kwargs):
         raise exc

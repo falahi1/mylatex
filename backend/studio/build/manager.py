@@ -117,6 +117,14 @@ def _read(path: Path) -> str:
     return path.read_text(encoding="utf-8", errors="replace")
 
 
+def _unreachable_advice(folder: Path) -> str:
+    """What to do about a folder Perl cannot reach: off drive C: moving there is an option (8.3 names are on
+    there); on C: only a rename helps."""
+    if os.path.splitdrive(os.path.abspath(folder))[0].upper() == "C:":
+        return "Rename the folder using Latin letters."
+    return "Rename the folder using Latin letters, or move the project to drive C:."
+
+
 def _line_count(project_root: Path, rel: str) -> int | None:
     """The number of lines the editor shows for a project file (the last one may be empty), or None
     if it is not a readable file in the project."""
@@ -158,8 +166,10 @@ def _bib_rule_active(out_dir: Path, job_name: str, bcf_before: tuple[int, int] |
     document's. Two signals, each used only when it can be read; without a readable record, assume it is.
     1. latexmk's record: older latexmk drops the BibTeX or Biber rule once the document has none; latexmk 4.90
        keeps it [T: CI], so the record alone is not enough.
-    2. The run itself: a biblatex document rewrites its .bcf on every run (an absent .bcf counts as not used), and a BibTeX document's .aux holds
-       \\bibdata. The old files stay on disk when the document stops using them."""
+    2. The run itself: a biblatex document rewrites its .bcf on every run (an absent .bcf counts as not used), and
+       a BibTeX document's .aux holds \\bibdata. The old files stay on disk when the document stops using them.
+    A run that a LaTeX error stopped before it wrote the .bcf (or \\bibdata) therefore hides that run's Biber or
+    BibTeX problems until the LaTeX error is fixed; the LaTeX error itself is reported."""
     try:
         text = (out_dir / f"{job_name}.fdb_latexmk").read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -591,7 +601,7 @@ class BuildManager:
         if (part := unreachable_by_perl(cmd.cwd)) is not None:
             blocked = [Problem("error", "path_not_reachable", None, None,
                                f'The folder "{part}" has characters Windows cannot pass to LaTeX on this drive. '
-                               "Rename the folder using Latin letters, or move the project to drive C:.",
+                               + _unreachable_advice(cmd.cwd),
                                detail={"folder": part})]
             return _Prepared(cmd, settings, build.engine, build.root, project_root, blocked, {})
         try:

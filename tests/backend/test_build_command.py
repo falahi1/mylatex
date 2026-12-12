@@ -138,7 +138,8 @@ def test_root_in_subfolder_runs_there_with_texinputs(tmp_path, bindir):
     assert c.env["TEXINPUTS"] == f"{tmp_path / 'proj'};"
 
 
-def test_texinputs_is_ascii_relative_when_the_project_path_is_outside_the_ansi_code_page(tmp_path, bindir):
+def test_texinputs_is_ascii_relative_when_the_project_path_is_outside_the_ansi_code_page(tmp_path, bindir,
+                                                                                         non_cjk_ansi):
     # Perl (latexmk) turns characters outside the ANSI code page into "?" in the environment it passes on.
     folder = tmp_path / "日本"
     c = build_command(folder, "src/deep/main.tex", "pdflatex", "restricted", tmp_path / "out")
