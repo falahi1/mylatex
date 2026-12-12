@@ -8,7 +8,7 @@ Plan 6a adds `checks.yml` (build, smoke jobs and the full suite on GitHub's Wind
 ## What was built
 
 - Task 1: the log-parser timing test is now a ratio test (clean ratios 1.86 to 2.14 over 10 runs, threshold 3.0). Two rename tests are quarantined with the `unreliable` marker, see Task 1 below.
-- Task 2: `scripts/smoke.py` (installed wheel, real MiKTeX, one line per check, stops the backend on every exit path).
+- Task 2: `scripts/ci/smoke.py` (installed wheel, real MiKTeX, one line per check, stops the backend on every exit path).
 - Task 3: `checks.yml`, the `.github/actions/miktex` action, `scripts/ci/`, and the app fixes below.
 - Task 4: `release.yml` calls the checks and publishes the same wheel; `docs/releasing.md` updated.
 - Task 5: this ledger and the project status.
@@ -21,7 +21,7 @@ Found from the runs (Windows runners):
 - Strawberry Perl 5.42 is on PATH. Git Bash's MSYS Perl (`C:\Program Files\Git\usr\bin\perl.exe`) is also on PATH (the diagnostics showed both). The Git Bash job exists to put MSYS Perl in front of latexmk in bash steps; that it reproduces the 0.1.2 bug is proved only by the pending 0.1.2 run below.
 - ANSI code page 1252, the same as this laptop. 8.3 short names are on for C: and off for D:. Edge was not checked (the browser tests of Plan 6b will need it). The runner user is an administrator, so every `initexmf` call prints "security risk: running with elevated privileges" on stderr.
 - The installer ignores a moved `%LOCALAPPDATA%`, so MiKTeX always lands under the runner's real profile.
-- MiKTeX install time: the installer step took 75 s (run 13, default path, cached installer) and 57 s (run 11, smoke-spaced-miktex); the whole action took about 1 min 21 s in run 2, before any warm-up existed.
+- MiKTeX install time: the installer step took 75 s (run 8, smoke-pwsh) and 57 s (run 11, smoke-spaced-miktex); the whole action took about 1 min 21 s in run 2, before any warm-up existed.
 - Job times (run 13): full-suite 25.8 min (the first fully green backend and frontend), smoke 5.9 to 7.7 min, build 0.3 min. Backend tests alone took 13 to 17 min on C: in runs 5 to 12 (17m05, 16m04, 16m32, 13m13). Job limits: build 10, smoke 20, full-suite 45 minutes.
 
 ## Task 1 outcome
@@ -49,7 +49,7 @@ Each one is fixed on this branch and covered by tests:
 - Package ids must be real: `biber` is not a MiKTeX package (`biber-windows-x64` is). The old loop had ignored the error. An unknown id now fails at once, and only network failures move to the next mirror. The pinned mirror list (three CTAN copies, tried in order) exists because random mirrors timed out.
 - Hand-installed packages were not picked up: files copied into MiKTeX's root, or a root registered with an elevated `initexmf --register-root`, left `latexmk -v` failing. Healthy runs had relied on MiKTeX fetching `latexmk` on the fly.
 - Smaller things: an unquoted `: ` in a YAML plain scalar made `checks.yml` invalid (run 1); the installer download once timed out and the retry options did not retry a connection failure, so the installer is cached and re-checked by hash every time; `substring` is not an expression function in action metadata, so the cache key is computed in a PowerShell step; a step after a failed action must not run.
-- **User decision (2026-12-12): cache a provisioned MiKTeX.** The fetch-it-by-hand paths kept failing and the alternative was to accept reruns. The action now provisions MiKTeX once by the path run 13 proved (install, fetch what is missing, warm-up builds with AutoInstall 0), saves the install root and MiKTeX's user data and configuration to the actions cache, and saves only after every check has passed. On a hit it restores them and proves them with the same AutoInstall 0 checks and warm-up. The key is the MiKTeX version, the installer hash, the install directory and a hash of the action file. Each key is about 174 MB, and the installer still runs each time (it works offline). In run 17 the key was computed and the first caches were saved; cmd and bash stalled while provisioning on that cold run.
+- **User decision (2026-12-12): cache a provisioned MiKTeX.** The fetch-it-by-hand paths kept failing and the alternative was to accept reruns. The action now provisions MiKTeX once by the path run 13 proved (install, fetch what is missing, a warm-up build with AutoInstall 1, so MiKTeX may fetch packages on the fly, then AutoInstall set back to 0 and a second warm-up at 0 to verify), saves the install root and MiKTeX's user data and configuration to the actions cache, and saves only after every check has passed. On a hit it restores them and re-proves them with the same checks and a warm-up at AutoInstall 0. The key is the MiKTeX version, the installer hash, the install directory and a hash of the action file. Each key is about 174 MB, and the installer still runs each time (it works offline). In run 17 the key was computed and the first caches were saved; cmd and bash stalled while provisioning on that cold run.
 - Cache scope: GitHub lets a release tag read caches made on `main`, so `main` should be pushed, and its checks finished, before a release. `docs/releasing.md` says so.
 
 ## Pending: after the merge

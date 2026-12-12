@@ -1,6 +1,7 @@
 """scripts/ci/smoke.py: the smoke script the cloud checks run against an installed MyLaTeX. The unit tests cover the
 project maker and the snapshot; the end-to-end tests run the script as a subprocess against the dev venv's editable
 `mylatex`, with LOCALAPPDATA and PROGRAMDATA pointed at temp folders (conftest)."""
+import importlib.metadata
 import importlib.util
 import json
 import os
@@ -13,7 +14,7 @@ import pytest
 
 REPO = Path(__file__).resolve().parents[2]
 SCRIPT = REPO / "scripts" / "ci" / "smoke.py"
-VERSION = "0.1.3"
+VERSION = importlib.metadata.version("mylatex")
 
 
 def load_smoke():
@@ -68,6 +69,40 @@ def test_snapshot_detects_change_add_and_remove(tmp_path):
     assert set(smoke.snapshot(tmp_path)) - set(before) == {"new.tex"}
     (tmp_path / "b.tex").unlink()
     assert set(before) - set(smoke.snapshot(tmp_path)) == {"b.tex"}
+
+
+def test_expect_build_root_parsing():
+    smoke = load_smoke()
+    base = ["--work", "w", "--expect-version", "1.0.0"]
+    assert smoke.parse_args(base).expect_build_root is None
+    assert smoke.parse_args([*base, "--expect-build-root", "programdata"]).expect_build_root == "programdata"
+    assert smoke.parse_args([*base, "--expect-build-root", "appdata"]).expect_build_root == "appdata"
+    with pytest.raises(SystemExit):
+        smoke.parse_args([*base, "--expect-build-root", "elsewhere"])
+
+
+def test_build_roots_choose_one_or_both(monkeypatch, tmp_path):
+    smoke = load_smoke()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "pd"))
+    appdata = tmp_path / "local" / "LocalLaTeXStudio" / "builds"
+    programdata = tmp_path / "pd" / "LocalLaTeXStudio" / "builds"
+    assert smoke.build_roots() == [appdata, programdata]
+    assert smoke.build_roots("appdata") == [appdata]
+    assert smoke.build_roots("programdata") == [programdata]
+
+
+def test_pdfs_since_looks_only_under_the_chosen_root(monkeypatch, tmp_path):
+    smoke = load_smoke()
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    monkeypatch.setenv("PROGRAMDATA", str(tmp_path / "pd"))
+    in_app, in_pd = (r / "abc" / "main.pdf" for r in smoke.build_roots())
+    for pdf in (in_app, in_pd):
+        pdf.parent.mkdir(parents=True)
+        pdf.write_bytes(b"%PDF")
+    assert smoke.pdfs_since(0) == {in_app, in_pd}
+    assert smoke.pdfs_since(0, "appdata") == {in_app}
+    assert smoke.pdfs_since(0, "programdata") == {in_pd}
 
 
 def test_smoke_does_not_import_studio():

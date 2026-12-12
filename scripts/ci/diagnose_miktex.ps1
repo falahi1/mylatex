@@ -1,6 +1,7 @@
 # Run by hand (not by the workflow) when a build on a runner fails in a way a laptop does not: prints what
 # explained two such failures (nothing is asserted): (1) latexmk run in a folder named with non-ANSI characters, (2) what latexmk and Biber leave behind
 # when a bibliography is removed. Never fails the job.
+# For a GitHub Actions runner only: it uses RUNNER_TEMP and writes to C:\diag, so do not run it on a laptop.
 # Needs MiKTeX and Perl on PATH. PowerShell 7 (pwsh).
 $ErrorActionPreference = "Continue"
 $jp = [string]::Concat([char]0x65E5, [char]0x672C)   # the two characters of the test folder name, as code points

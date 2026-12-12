@@ -2,6 +2,7 @@
 `mylatex mcp` stdio bridge, then through the backend's HTTP API.
 
     python scripts/ci/smoke.py --work <folder> --expect-version <X.Y.Z> [--expect-no-perl]
+                                [--expect-build-root {appdata,programdata}]
 
 Every check runs even after one fails: one line per check (`ok  <check>` or `FAIL <check>: <detail>`), exit 0 when
 all passed and 1 otherwise. The backend the bridge starts is always stopped at the end.
@@ -74,9 +75,11 @@ def data_dir() -> Path:
     return Path(os.environ["LOCALAPPDATA"]) / "LocalLaTeXStudio"
 
 
-def build_roots() -> list[Path]:
+def build_roots(only: str | None = None) -> list[Path]:
+    """The build folders to look in: both, or with only="appdata" / "programdata", just that one."""
     programdata = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData")
-    return [data_dir() / "builds", programdata / "LocalLaTeXStudio" / "builds"]
+    roots = {"appdata": data_dir() / "builds", "programdata": programdata / "LocalLaTeXStudio" / "builds"}
+    return list(roots.values()) if only is None else [roots[only]]
 
 
 def read_instance() -> dict | None:
@@ -86,8 +89,8 @@ def read_instance() -> dict | None:
         return None
 
 
-def pdfs_since(start: float) -> set[Path]:
-    return {p for root in build_roots() if root.is_dir() for p in root.rglob("main.pdf") if p.stat().st_mtime >= start}
+def pdfs_since(start: float, only: str | None = None) -> set[Path]:
+    return {p for root in build_roots(only) if root.is_dir() for p in root.rglob("main.pdf") if p.stat().st_mtime >= start}
 
 
 # ---------------------------------------------------------------- MCP
@@ -213,7 +216,8 @@ def check_register(client: httpx.Client, base: str, folder: Path) -> str | None:
     return None if r.status_code == 200 else f"HTTP {r.status_code}: {r.text[:300]}"
 
 
-async def check_project(mylatex: str, folder: Path, start: float, seen_pdfs: set[Path], no_perl: bool) -> str | None:
+async def check_project(mylatex: str, folder: Path, start: float, seen_pdfs: set[Path], no_perl: bool,
+                        build_root: str | None = None) -> str | None:
     before = snapshot(folder)
     replies = await drive_project(mylatex, folder)
     problems = []
@@ -234,9 +238,10 @@ async def check_project(mylatex: str, folder: Path, start: float, seen_pdfs: set
         problems.append(f"problems: {replies['problems'][1][:300]}")
         problems.append(f"build_log: {replies['build_log'][1][:600]}")
     else:
-        new_pdfs = pdfs_since(start) - seen_pdfs
+        new_pdfs = pdfs_since(start, build_root) - seen_pdfs
         if not new_pdfs:
-            problems.append("no new main.pdf under the build folders")
+            where = f"the {build_root} build folder" if build_root else "the build folders"
+            problems.append(f"no new main.pdf under {where}")
         seen_pdfs |= new_pdfs
     after = snapshot(folder)
     changed = sorted(k for k in before.keys() & after.keys() if before[k] != after[k])
@@ -317,7 +322,7 @@ async def run_checks(args, report: Report) -> None:
                           report.fail(f"project {folder.name}", "not registered")
                       elif await report.run(f"register {folder.name}", check_register, client, base, folder):
                           await report.run(f"project {folder.name}", check_project, mylatex, folder, start, seen_pdfs,
-                                           args.expect_no_perl)
+                                           args.expect_no_perl, args.expect_build_root)
                       else:
                           report.fail(f"project {folder.name}", "not registered")
               finally:
@@ -331,13 +336,19 @@ async def run_checks(args, report: Report) -> None:
             client.close()
 
 
-def main(argv: list[str]) -> int:
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a CI pipe is cp1252; a detail may not be
+def parse_args(argv: list[str]) -> argparse.Namespace:
     ap = argparse.ArgumentParser(description="Smoke test for an installed MyLaTeX")
     ap.add_argument("--work", required=True, type=Path, help="folder to make the test projects in")
     ap.add_argument("--expect-version", required=True)
     ap.add_argument("--expect-no-perl", action="store_true", help="Perl is not on PATH: a build must say so")
-    args = ap.parse_args(argv)
+    ap.add_argument("--expect-build-root", choices=("appdata", "programdata"),
+                    help="the new main.pdf must be under this build folder only")
+    return ap.parse_args(argv)
+
+
+def main(argv: list[str]) -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # a CI pipe is cp1252; a detail may not be
+    args = parse_args(argv)
     report = Report()
     asyncio.run(run_checks(args, report))
     return 1 if report.failed else 0

@@ -23,7 +23,7 @@ Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script 
    - `.claude-plugin/plugin.json`
    - `gemini-extension.json`
    - `server.json`, in both `version` fields
-2. Run the tests, then commit the bump. The cloud checks must be green on the commit you release: see the Checks runs on the repository's Actions tab on GitHub.
+2. Run the tests, then commit the bump. The cloud checks must be green on the commit you release: see the Checks runs at https://github.com/falahi1/mylatex/actions .
 3. Push `main` first and let its checks finish, so the cached MiKTeX is warm: GitHub lets a release tag use caches made on `main`. A cold cache still works but downloads packages, and MiKTeX's downloader can stall. Then tag the commit, for example `git tag v0.1.0` and `git push origin v0.1.0`.
 4. On GitHub, publish a release for that tag. Publishing the release starts the Release workflow. It runs the checks again on a freshly built wheel, which takes about 30 minutes, and uploads that same wheel to PyPI only if they all pass.
    Publish a normal release, not a pre-release: a pre-release also starts the upload.
@@ -39,4 +39,4 @@ Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script 
 
 ## If the workflow fails
 
-A failed check uploads nothing. Fix the problem, then publish a new release for a new tag. If no upload happened, you can instead delete the release and its tag and publish them again on the fixed commit. A failed run can also be re-run from the Actions tab. A version already on PyPI can never be uploaded again, so if a bad release got through, fix the problem and release a new version number.
+A failed check uploads nothing. Fix the problem, then publish a new release for a new tag. If no upload happened, you can instead delete the release and its tag and publish them again on the fixed commit. A failed run can be re-run from the Actions tab only for an infrastructure failure (a runner or network problem), never to get past a failing test. A version already on PyPI can never be uploaded again, so if a bad release got through, fix the problem and release a new version number.

@@ -140,7 +140,9 @@ jobs:
         shell: pwsh
         run: |
           Write-Host "LOCALAPPDATA: $env:LOCALAPPDATA"
-          python scripts/ci/smoke.py --work "$env:WORK\smoke projects" --expect-version $env:VERSION
+          # The accented job must prove that builds took the ProgramData fallback.
+          $extra = if ("${{ matrix.accented }}" -eq "true") { @("--expect-build-root", "programdata") } else { @() }
+          python scripts/ci/smoke.py --work "$env:WORK\smoke projects" --expect-version $env:VERSION @extra
       - name: Smoke test (cmd)
         if: ${{ matrix.shell == 'cmd' }}
         shell: cmd
@@ -148,7 +150,10 @@ jobs:
       - name: Smoke test (Git Bash)
         if: ${{ matrix.shell == 'bash' }}
         shell: bash
-        run: python scripts/ci/smoke.py --work "$WORK\\smoke projects" --expect-version "$VERSION"
+        run: |
+          echo "perl: $(command -v perl)"
+          test "$(command -v perl)" = /usr/bin/perl || { echo "::error title=smoke::MSYS Perl is not first on PATH in Git Bash"; exit 1; }
+          python scripts/ci/smoke.py --work "$WORK\\smoke projects" --expect-version "$VERSION"
       - name: Smoke test with Perl off PATH
         if: ${{ matrix.noperl }}
         shell: pwsh
