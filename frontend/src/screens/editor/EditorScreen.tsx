@@ -16,7 +16,7 @@ import { NARROW_PX } from "../narrow";
 import type { SettingsTarget } from "../settings/SettingsScreen";
 import { BuildLog } from "./BuildLog";
 import { ChangesTab } from "./ChangesTab";
-import { CodeEditor } from "./CodeEditor";
+import { CodeEditor, focusEditor } from "./CodeEditor";
 import { CommandPalette, type PaletteCommand } from "./CommandPalette";
 import { ConflictCopies } from "./ConflictCopies";
 import { ConflictView } from "./ConflictView";
@@ -231,10 +231,21 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
   const toggleFiles = () => (narrow ? setNarrowTree((v) => !v) : patch({ tree_visible: !layout.tree_visible }));
   // In a narrow window the files open over the editor, as a drawer: picking a file or Esc closes it.
   const drawer = narrow && narrowTree;
+  // The drawer goes away with the focus in it: a picked file takes the focus once it shows, Esc gives it to Files.
+  const focusOnOpen = useRef<string | null>(null);
   const openFile = (path: string) => {
+    const shown = useEditor.getState().active === path;
     commands.onOpenFile(path);
-    if (narrow) setNarrowTree(false);
+    if (!narrow) return;
+    setNarrowTree(false);
+    if (shown) focusEditor();
+    else focusOnOpen.current = path;
   };
+  useEffect(() => {
+    if (!focusOnOpen.current || active !== focusOnOpen.current) return;
+    focusOnOpen.current = null;
+    if (activeState === "normal") focusEditor();
+  }, [active, activeState]);
   useEffect(() => {
     if (!drawer || hidden) return;
     function onKey(e: KeyboardEvent) {
@@ -242,6 +253,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
       if (e.key !== "Escape" || e.defaultPrevented || e.target instanceof HTMLInputElement) return;
       if (document.querySelector('[aria-modal="true"]')) return;
       setNarrowTree(false);
+      root.current?.querySelector<HTMLElement>('button[aria-label="Files"]')?.focus();
     }
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);

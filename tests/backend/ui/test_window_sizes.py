@@ -22,11 +22,15 @@ COMBOS = [(w, h, s, 100) for (w, h) in ((1024, 768), (1366, 768)) for s in (1.0,
 # An undefined citation in a project with two .bib files: the Problems row offers the "Open .bib file" menu.
 CITING = "\\documentclass{article}\n\\begin{document}\nSee \\cite{nowhere}.\n\\end{document}\n"
 PLAIN = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n"
-OTHERS = ["thesis", "lab-notes", "conference-poster", "grant-proposal", "lecture-slides", "old-draft", "gone"]
+# Opened in this order, so the list shows them the other way round: the project with the unsaved draft is the last
+# row, below the fold at every size (24 rows of 36 px are more than the tallest list area, 1366x768 at 100 %).
+OTHERS = ["lab-notes", *(f"chapter-{i:02}" for i in range(1, 17)),
+          "thesis", "conference-poster", "grant-proposal", "lecture-slides", "old-draft", "gone"]
+PROJECTS = len(OTHERS) + 1  # and the built one
 
 
 def _setup(studio, tmp_path, ui_scale: int) -> None:
-    """8 projects (one whose folder has gone, one with an unsaved draft) and the built, citing project."""
+    """The projects in OTHERS (one whose folder has gone, one with an unsaved draft) and the built, citing one."""
     with closing(studio.client()) as c:
         def open_project(name: str, tex: str) -> str:
             folder = tmp_path / "projects" / name
@@ -116,11 +120,15 @@ def _walk(page, seen: list[str]) -> None:
     """Every screen, menu and dialog in turn; each fault goes into seen."""
     # 1. The project list, and every row's menu (the last row's opens nearest the bottom edge).
     rows = page.locator("tr[data-id]")
-    expect(rows).to_have_count(8)
+    expect(rows).to_have_count(PROJECTS)
+    # The list scrolls, and the draft's row (with its hidden "unsaved, draft kept" label) is below the fold.
+    assert "lab-notes" in rows.last.inner_text()
+    assert rows.last.evaluate("(r) => r.getBoundingClientRect().top >= r.closest('table').parentElement"
+                              ".getBoundingClientRect().bottom")
     expect(page.get_by_role("button", name="Locate…")).to_be_visible()  # the missing folder's row
     _check(page, "project list", seen)
     names = _every_menu(page, "project list", seen)
-    assert len(names) == 8, names
+    assert len(names) == PROJECTS, names
     assert names[-1] == rows.last.locator("[aria-haspopup=menu]").get_attribute("aria-label"), names
 
     # 2. The dialogs: New project, then Rename and Delete from a row's menu.

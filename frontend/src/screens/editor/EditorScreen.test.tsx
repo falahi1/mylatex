@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-libra
 import { userEvent } from "@testing-library/user-event";
 import { useSession } from "../../stores/session";
 import { useConnection } from "../../stores/connection";
+import { useEditor } from "../../stores/editor";
 import { useProjects } from "../../stores/projects";
 import { project } from "../../test/fixtures";
 import { renderEditor } from "../../test/editor";
@@ -144,23 +145,34 @@ test("editor layout: in narrow mode the files are a drawer that picking a file o
   }
   vi.stubGlobal("ResizeObserver", FakeObserver);
   const user = userEvent.setup();
-  const { cmd } = renderEditor();
+  // Opening a file shows it in a tab, as the real command does once the file has been read.
+  const onOpenFile = vi.fn((path: string) => {
+    const tab = { path, text: "x", baseHash: "h", encoding: "utf-8", eol: "lf", unsaved: false, diskChanged: false,
+      state: "normal", cursor: { line: 1, column: 1 }, scrollTop: 0 } as const;
+    useEditor.setState({ tabs: [tab], active: path });
+  });
+  renderEditor({ commands: { onOpenFile } });
   await screen.findByRole("treeitem", { name: /main\.tex/ });
   expect(screen.getByRole("separator", { name: "Resize files panel" })).toBeInTheDocument(); // wide: a side panel
   notify(1000);
   const files = screen.getByRole("button", { name: /Files/ });
 
-  // Open, then pick a file: the file opens and the drawer closes. It lies over the editor, so it has no divider.
+  // Open, then pick a file: the file opens, the drawer closes and the focus is in the editor. It lies over the
+  // editor, so it has no divider.
   await user.click(files);
   await user.click(await screen.findByRole("treeitem", { name: /main\.tex/ }));
-  expect(cmd.onOpenFile).toHaveBeenCalledWith("main.tex");
+  expect(onOpenFile).toHaveBeenCalledWith("main.tex");
   expect(screen.queryByRole("complementary", { name: "Files" })).not.toBeInTheDocument();
+  await waitFor(() => expect(document.activeElement).toHaveClass("cm-content"));
 
+  // Esc from inside the drawer closes it and gives the focus to the Files button.
   await user.click(files);
   expect(await screen.findByRole("complementary", { name: "Files" })).toBeInTheDocument();
   expect(screen.queryByRole("separator", { name: "Resize files panel" })).not.toBeInTheDocument();
+  act(() => screen.getByRole("treeitem", { name: /main\.tex/ }).focus());
   await user.keyboard("{Escape}");
   expect(screen.queryByRole("complementary", { name: "Files" })).not.toBeInTheDocument();
+  expect(files).toHaveFocus();
 
   // Wide again: picking a file leaves the side panel open.
   notify(1400);

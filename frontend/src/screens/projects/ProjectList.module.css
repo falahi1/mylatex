@@ -44,7 +44,8 @@
 }
 .search input::placeholder { color: var(--text-secondary); }
 
-.content { flex: 1; min-height: 0; overflow: auto; }
+/* position: relative keeps hidden labels (position: absolute) in here: outside it they made the window scroll. */
+.content { position: relative; flex: 1; min-height: 0; overflow: auto; }
 
 .table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .table thead th {
