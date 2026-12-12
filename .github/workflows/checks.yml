@@ -4,6 +4,7 @@ name: Checks
 # through the MCP bridge (the smoke jobs), then run the whole test suite.
 on:
   push:
+    branches: ['**']  # not tags: a release run calls this workflow itself
   pull_request:
   workflow_dispatch:
     inputs:

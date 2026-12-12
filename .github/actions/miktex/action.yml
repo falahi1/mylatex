@@ -240,8 +240,13 @@ runs:
               Show $b
               Write-Host "::endgroup::"
               if ($b.Code) {
-                $mlog = Join-Path ([Environment]::GetFolderPath("LocalApplicationData")) "MiKTeX\miktex\log\latexmk.log"
-                $tails = foreach ($f in $mlog, (Join-Path $dir "main.log")) {
+                # MiKTeX writes latexmk.log to the per-user or the common log folder, by how it is installed.
+                $mlogs = foreach ($base in "LocalApplicationData", "CommonApplicationData") {
+                  Join-Path ([Environment]::GetFolderPath($base)) "MiKTeX\miktex\log\latexmk.log"
+                }
+                $found = @($mlogs | Where-Object { Test-Path $_ })
+                if (-not $found.Count) { Write-Host "no latexmk.log in: $($mlogs -join ' , ')" }
+                $tails = foreach ($f in $found + (Join-Path $dir "main.log")) {
                   "---- tail of $f"
                   if (Test-Path $f) { Get-Content $f -Tail 40 } else { "(not found)" }
                 }
@@ -280,13 +285,19 @@ runs:
             foreach ($mirror in $mirrors) {
               Write-Host "::group::package repository $mirror"
               # On-the-fly installs (the warm-up below) use this repository too.
-              Show (Invoke-Limited "mpm" @("--set-repository=$mirror"))
+              $set = Invoke-Limited "mpm" @("--set-repository=$mirror")
+              Show $set
+              if ($set.Code) {
+                Write-Host "::endgroup::"
+                Write-Error "mpm --set-repository=$mirror failed with exit code $($set.Code)"
+                exit 1
+              }
               $all = $true
               if ((Get-Missing).Count) {
                 $ready = $false
                 for ($attempt = 1; $attempt -le 2 -and -not $ready; $attempt++) {
                   $ready = (Invoke-Miktex @("packages", "update-package-database", "--repository", $mirror)).Code -eq 0
-                  if (-not $ready) { Start-Sleep -Seconds (10 * $attempt) }
+                  if (-not $ready -and $attempt -lt 2) { Start-Sleep -Seconds (10 * $attempt) }
                 }
                 $all = $ready
                 foreach ($r in (Get-Missing)) {
@@ -300,7 +311,7 @@ runs:
                       exit 1
                     }
                     $done = $res.Code -eq 0 -or $res.Output -match "already installed"
-                    if (-not $done) { Start-Sleep -Seconds (10 * $attempt) }
+                    if (-not $done -and $attempt -lt 2) { Start-Sleep -Seconds (10 * $attempt) }
                   }
                   $all = $done
                   if (-not $done) { Write-Host "could not install $($r.Id) from $mirror" }
