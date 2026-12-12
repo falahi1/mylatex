@@ -147,10 +147,11 @@ def _restored(page) -> str:
     return editor_text(page)
 
 
-def _measure(scenario: str, typed, restored: str) -> None:
+def _measure(scenario: str, typed, restored: str) -> float:
     loss = typing_loss(typed, restored, MAIN)
     record_typing_loss(scenario, loss)
     assert loss <= TYPING_LOSS_LIMIT_S, f"{loss:.2f} s of typing lost when the {scenario} was killed"
+    return loss
 
 
 def test_kill_browser_while_typing(studio, edge_factory, tmp_path):
@@ -208,8 +209,23 @@ def test_kill_backend_while_typing(studio, edge_factory, tmp_path):
 
     studio.restart()
     expect(banner).to_have_count(0, timeout=RECONNECT_MS)
-    page.wait_for_timeout(2000)
+    # Reconnected, the window sends what it kept: everything typed must reach the restarted backend.
+    expected = MAIN + _text(typed)
+    stored = None
+    c = studio.client()
+    try:
+        project = next(p for p in c.get(f"{studio.base}/api/v1/projects").json()
+                       if Path(p["path"]) == tmp_path / "paper")
+        deadline = time.monotonic() + RECONNECT_MS / 1000
+        while stored != expected:
+            assert time.monotonic() < deadline, f"the restarted backend's draft of main.tex is {stored!r}"
+            page.wait_for_timeout(200)
+            drafts = c.get(f"{studio.base}/api/v1/projects/{project['id']}/drafts").json()
+            stored = next((d["content"] for d in drafts if d["path"] == "main.tex"), None)
+    finally:
+        c.close()
     edge.close()
 
     page = edge_factory(studio.url).page
-    _measure("backend", typed, _restored(page))
+    loss = _measure("backend", typed, _restored(page))
+    assert loss == 0.0, f"{loss:.2f} s of typing lost although the window kept it all"
