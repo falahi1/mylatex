@@ -108,3 +108,22 @@ def test_checks_workflow_builds_one_wheel():
     assert re.search(r"^\s+name: wheel$", wf, re.M) and "actions/upload-artifact" in wf
     assert "build_package.py" in _job(wf, "build")
     assert wf.count("build_package.py") == 1
+
+
+def test_checks_workflow_has_a_browser_job():
+    browser = _job(_text(".github/workflows/checks.yml"), "browser")
+    assert re.search(r"^      - uses: \./\.github/actions/miktex$", browser, re.M)
+    assert re.search(r"python -m pytest .*-m \"browser", browser)
+
+
+def test_full_suite_leaves_out_browser_tests():
+    full = _job(_text(".github/workflows/checks.yml"), "full-suite")
+    lines = [line for line in full.splitlines() if "python -m pytest" in line]
+    assert len(lines) == 1, lines
+    assert "not browser" in lines[0]
+
+
+def test_workflows_have_no_tabs():
+    files = [p for p in (REPO / ".github").rglob("*") if p.is_file()]
+    assert files
+    assert [str(p.relative_to(REPO)) for p in files if b"\t" in p.read_bytes()] == []

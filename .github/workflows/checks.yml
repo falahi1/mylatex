@@ -196,7 +196,49 @@ jobs:
       - name: Backend tests
         # The temp folder is on C:, as a user's projects are: D: on a runner has 8.3 names off, and a folder
         # named outside the ANSI code page cannot be reached there (the app now says so instead of building).
-        run: python -m pytest -q -m "not unreliable" --basetemp "C:\pt"
+        # The drive test builds its non-ANSI projects on D: (the test creates the folder).
+        env:
+          MYLATEX_TEST_NO83_DIR: 'D:\mylatex-no83'
+        run: python -m pytest -q -m "not browser" --basetemp "C:\pt"
       - name: Frontend tests
         if: ${{ !cancelled() && steps.install.outcome == 'success' }}
         run: npm --prefix frontend test -- --run
+
+  # The browser and kill tests drive the runner's own Edge through Playwright (no browser download).
+  browser:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      # Its auto-install is Never, so no install banner covers the crash notice the kill tests look for.
+      - uses: ./.github/actions/miktex
+      - name: Check that Edge is installed
+        run: |
+          $edge = "${env:ProgramFiles(x86)}\Microsoft\Edge\Application\msedge.exe"
+          if (-not (Test-Path -LiteralPath $edge)) {
+            Write-Host "::error title=browser::Microsoft Edge not found at $edge; the browser tests need the installed Edge"
+            exit 1
+          }
+          Write-Host "Edge $((Get-Item -LiteralPath $edge).VersionInfo.ProductVersion) at $edge"
+      - name: Install the dependencies
+        run: |
+          python scripts/install_deps.py --dev
+          if ($LASTEXITCODE) { exit 1 }
+          python -m pip install -e . --no-deps
+          if ($LASTEXITCODE) { exit 1 }
+          npm ci --prefix frontend
+          if ($LASTEXITCODE) { exit 1 }
+          npm --prefix frontend run build
+          if ($LASTEXITCODE) { exit 1 }
+      - name: Browser and kill tests
+        # The kill tests write their typing-loss figures to this job's summary.
+        run: python -m pytest -q -rA -m "browser" --basetemp "C:\pb"
