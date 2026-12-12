@@ -121,6 +121,20 @@ runs:
     # downloads. The installer still runs each time (offline, about a minute): it registers the per-user install.
     # The key changes with the version, the installer hash, the install folder and this file (the package table
     # and the warm-up documents are in it).
+    - name: Compute the cache key of the provisioned MiKTeX
+      id: cache-key
+      shell: pwsh
+      env:
+        MIKTEX_VERSION: ${{ inputs.version }}
+        EXPECTED_SHA256: ${{ inputs.expected-sha256 }}
+      run: |
+        # Actions expressions have no substring, so the key is built here. This file's own hash stands in for the
+        # package table and the warm-up documents.
+        $self = (Get-FileHash -Algorithm SHA256 -Path (Join-Path $env:GITHUB_ACTION_PATH "action.yml")).Hash.ToLowerInvariant().Substring(0, 16)
+        $key = "miktex-provisioned-v1-$env:MIKTEX_VERSION-$($env:EXPECTED_SHA256.Substring(0, 12))-$env:MIKTEX_DIRTAG-$self"
+        Write-Host "cache key: $key"
+        "key=$key" | Add-Content -Path $env:GITHUB_OUTPUT
+
     - name: Restore the provisioned MiKTeX
       id: provisioned
       uses: actions/cache/restore@v6
@@ -129,7 +143,7 @@ runs:
           ${{ env.MIKTEX_ROOT }}
           ${{ env.MIKTEX_USERDATA }}
           ${{ env.MIKTEX_USERCONFIG }}
-        key: miktex-provisioned-v1-${{ inputs.version }}-${{ substring(inputs.expected-sha256, 0, 12) }}-${{ env.MIKTEX_DIRTAG }}-${{ hashFiles('.github/actions/miktex/action.yml') }}
+        key: ${{ steps.cache-key.outputs.key }}
 
     - name: Prepare MiKTeX (from the cache, or fetch packages and warm up)
       shell: pwsh
@@ -338,4 +352,4 @@ runs:
           ${{ env.MIKTEX_ROOT }}
           ${{ env.MIKTEX_USERDATA }}
           ${{ env.MIKTEX_USERCONFIG }}
-        key: miktex-provisioned-v1-${{ inputs.version }}-${{ substring(inputs.expected-sha256, 0, 12) }}-${{ env.MIKTEX_DIRTAG }}-${{ hashFiles('.github/actions/miktex/action.yml') }}
+        key: ${{ steps.cache-key.outputs.key }}
