@@ -52,16 +52,16 @@ Each one is fixed on this branch and covered by tests:
 - **User decision (2026-12-12): cache a provisioned MiKTeX.** The fetch-it-by-hand paths kept failing and the alternative was to accept reruns. The action now provisions MiKTeX once by the path run 13 proved (install, fetch what is missing, a warm-up build with AutoInstall 1, so MiKTeX may fetch packages on the fly, then AutoInstall set back to 0 and a second warm-up at 0 to verify), saves the install root and MiKTeX's user data and configuration to the actions cache, and saves only after every check has passed. On a hit it restores them and re-proves them with the same checks and a warm-up at AutoInstall 0. The key is the MiKTeX version, the installer hash, the install directory and a hash of the action file. Each key is about 174 MB, and the installer still runs each time (it works offline). In run 17 the key was computed and the first caches were saved; cmd and bash stalled while provisioning on that cold run.
 - Cache scope: GitHub lets a release tag read caches made on `main`, so `main` should be pushed, and its checks finished, before a release. `docs/releasing.md` says so.
 
-## Pending: after the merge
+## After the merge (2026-12-12)
 
-`workflow_dispatch` is offered only for workflows on the default branch, so these two runs happen after the branch is merged to `main` in the public repository:
+`workflow_dispatch` is offered only for workflows on the default branch, so these two runs happened after the branch was merged to `main` in the public repository. Both came out as expected.
 
-1. Run `checks.yml` by hand with `pypi_version` = `0.1.2`, the release that has the Git Bash Perl bug that 0.1.3 fixed. Expected: `smoke-bash` fails (a compile that wrote no log), and every other job passes. If `smoke-bash` passes, the Git Bash job does not reproduce the setup (for example MSYS Perl is not first on PATH in that shell): find out why and fix the job.
-   - Run URL: ________
-2. Run `release.yml` by hand. Expected: the checks run and the publish job is skipped, because publishing is guarded by the release event.
-   - Run URL: ________
+1. `checks.yml` by hand with `pypi_version` = `0.1.2`, the release that has the Git Bash Perl bug that 0.1.3 fixed: `smoke-bash` failed, every one of its six projects with "The build wrote no log (main.log)", and every other job passed. The gate catches the bug it was built for.
+   - https://github.com/falahi1/mylatex/actions/runs/48928483666
+2. `release.yml` by hand: every check passed and the publish job was skipped, so nothing was uploaded.
+   - https://github.com/falahi1/mylatex/actions/runs/48928547513
 
-The green run that proves the cache and the 0.1.3 smoke on `main`: ________
+Green runs: the last branch run (every job, 15 min 42 s, MiKTeX from the cache) https://github.com/falahi1/mylatex/actions/runs/48916654998 and the first run on `main` https://github.com/falahi1/mylatex/actions/runs/48920712368, which also saved the MiKTeX caches for release tags.
 
 ## Parked for the user
 
@@ -72,7 +72,6 @@ The green run that proves the cache and the 0.1.3 smoke on `main`: ________
 
 Not fixed; all are in the final review of this plan. In short:
 
-- Smoke script: the bridge's stderr tail is only kept on a start failure; `stop_backend` says ok when `instance.json` is absent; the `tasklist` call has no timeout; mixed indentation; the temp folder for bridge stderr is never removed; the test hard-codes version 0.1.3 and should read `importlib.metadata`.
+- Smoke script: the bridge's stderr tail is only kept on a start failure; `stop_backend` says ok when `instance.json` is absent; the `tasklist` call has no timeout; mixed indentation; the temp folder for bridge stderr is never removed.
 - App: bibliography problems stay hidden behind a fatal LaTeX error until it is fixed; the `path_not_reachable` message advises moving to drive C: even when C: has 8.3 off; the auto-install reader could prefer a known value over the last line only; missing tests for the absent-`.bcf` branch, for `_aux_has_bibdata` refusing `../` or absolute `\@input` and its 200-file cap, and for a bib-only summary with BibTeX `\bibdata` active; the new Japanese-name unit tests assume a non-CJK ANSI code page.
 - CI: the action's `latexmk.log` path assumes a per-user install; its retry loop sleeps after the last failed attempt; the result of `mpm --set-repository` is unchecked; the `push` trigger also fires on tag pushes (one extra checks run per release).
-- Docs: `docs/releasing.md` has no actual Actions-tab URL, and "re-run from the Actions tab" should say it is only for flaky infrastructure.
