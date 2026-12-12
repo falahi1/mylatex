@@ -39,6 +39,7 @@ Issues = "https://github.com/falahi1/mylatex/issues"
 dev = [
     "pytest==9.2.0",
     "httpx==0.28.1",
+    "playwright==1.66.0",
 ]
 
 [project.scripts]
@@ -59,6 +60,7 @@ markers = [
     "miktex_install: installs a real package",
     "onedrive: creates and recycles a throwaway folder in the real OneDrive",
     "unreliable: excluded from the cloud gate, see the Plan 6a ledger",
+    "browser: drives a real Edge through Playwright",
 ]
 addopts = "-m 'not recycle_bin and not miktex_install and not onedrive'"
 # Only the httpx-vs-starlette TestClient notice caused by the pinned httpx==0.28.1.

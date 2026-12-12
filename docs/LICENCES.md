@@ -76,6 +76,18 @@ accepted PSF-2.0 (pywin32) and MIT-0 (cffi) on 2026-11-29.
 | sse-starlette | 3.7.1 | BSD-3-Clause | SDK HTTP transport; loaded when the SDK's server module is imported, not otherwise used by the bridge |
 | truststore | 0.10.5 | MIT | SDK HTTP transport (not used by the bridge) |
 
+## Browser tests (dev only, Python)
+
+`playwright==1.66.0` drives the installed Microsoft Edge in the browser tests; it is not shipped. Versions and
+licences were read from `importlib.metadata` after `pip install playwright==1.66.0`, which added only these two.
+The wheel bundles its Node.js driver (Node.js 26.15.0, MIT) and the playwright-core package (Apache-2.0). No browser
+is downloaded: the tests use the installed Edge (`channel="msedge"`).
+
+| Package | Version | Licence | How it's used |
+|---|---|---|---|
+| playwright | 1.66.0 | Apache-2.0 | Drives Edge in `tests/backend/ui` (dev only) |
+| greenlet | 3.5.6 | MIT AND PSF-2.0 | Used by Playwright's sync API (dev only) |
+
 ## Build-time only (not shipped in frontend/dist)
 
 - lightningcss 1.33.0 and lightningcss-win32-x64-msvc 1.33.0 (MPL-2.0): a build-time dependency of vite. MPL-2.0 is file-level copyleft and does not apply to this project's code.
