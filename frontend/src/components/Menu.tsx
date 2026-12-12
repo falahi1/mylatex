@@ -21,6 +21,11 @@ interface MenuProps {
   triggerTabIndex?: number;
 }
 
+/** The CSS zoom in force on el (1 where the browser doesn't report it, as in tests). */
+function zoomOf(el: HTMLElement): number {
+  return el.currentCSSZoom || 1;
+}
+
 export function Menu({ items, label, triggerContent, triggerClassName, align = "end", triggerTabIndex }: MenuProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right?: number; left?: number }>({ top: 0, right: 0 });
@@ -28,18 +33,32 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
   const popup = useRef<HTMLDivElement>(null);
 
   function show() {
-    const r = trigger.current?.getBoundingClientRect();
-    if (r) setPos({ top: r.bottom + 2, ...(align === "start" ? { left: r.left } : { right: window.innerWidth - r.right }) });
+    const t = trigger.current;
+    if (t) {
+      // ui.scale is CSS zoom on the root: rectangles are in window pixels, the menu's top/left/right in zoomed ones.
+      const r = t.getBoundingClientRect();
+      const z = zoomOf(t);
+      setPos({ top: (r.bottom + 2) / z, ...(align === "start" ? { left: r.left / z } : { right: (window.innerWidth - r.right) / z }) });
+    }
     setOpen(true);
   }
 
-  // Keep the menu inside the window: a trigger near the left edge would push a right-aligned menu off-screen.
+  // Keep the menu inside the window: a trigger near the left edge would push a right-aligned menu off-screen, and
+  // one near the bottom edge opens the menu above it (or as low as the window allows).
   useLayoutEffect(() => {
-    const m = popup.current?.getBoundingClientRect();
-    if (!open || !m) return;
+    const el = popup.current;
+    const r = trigger.current?.getBoundingClientRect();
+    if (!open || !el || !r) return;
+    const m = el.getBoundingClientRect();
     const edge = 4;
     const left = Math.max(edge, Math.min(m.left, window.innerWidth - edge - m.width));
-    if (left !== m.left) setPos((p) => ({ top: p.top, left }));
+    let top = m.top;
+    if (m.bottom > window.innerHeight - edge) {
+      const above = r.top - 2 - m.height;
+      top = above >= edge ? above : Math.max(edge, window.innerHeight - edge - m.height);
+    }
+    const z = zoomOf(el);
+    if (left !== m.left || top !== m.top) setPos({ top: top / z, left: left / z });
   }, [open]);
 
   useEffect(() => {

@@ -42,3 +42,20 @@ test("menu: stays inside the window when its trigger is near the left edge", asy
   expect(screen.getByRole("menu").getBoundingClientRect().left).toBeGreaterThanOrEqual(0);
   rect.mockRestore();
 });
+
+test("menu: opens above its trigger when it would pass the bottom edge", async () => {
+  const user = userEvent.setup();
+  const height = 100;
+  const rect = vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (this.getAttribute("role") === "menu") {
+      return DOMRect.fromRect({ x: 0, y: parseFloat(this.style.top), width: 220, height });
+    }
+    return DOMRect.fromRect({ x: 300, y: window.innerHeight - 30, width: 20, height: 20 }); // trigger near the bottom
+  });
+  render(<Menu label="Actions" items={[{ label: "One", onSelect: () => {} }]} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const menu = screen.getByRole("menu").getBoundingClientRect();
+  expect(menu.bottom).toBeLessThanOrEqual(window.innerHeight - 30); // above the trigger
+  expect(menu.top).toBeGreaterThanOrEqual(0);
+  rect.mockRestore();
+});

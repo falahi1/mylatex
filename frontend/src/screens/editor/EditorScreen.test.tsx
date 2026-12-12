@@ -132,6 +132,42 @@ test("editor layout: narrow mode follows the editor root width", async () => {
   expect(await screen.findByRole("complementary", { name: "Files" })).toBeInTheDocument();
 });
 
+test("editor layout: in narrow mode the files are a drawer that picking a file or Esc closes", async () => {
+  const callbacks: ((e: { contentRect: { width: number } }[]) => void)[] = [];
+  const notify = (width: number) => act(() => callbacks.forEach((cb) => cb([{ contentRect: { width } }])));
+  class FakeObserver {
+    constructor(cb: (e: { contentRect: { width: number } }[]) => void) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", FakeObserver);
+  const user = userEvent.setup();
+  const { cmd } = renderEditor();
+  await screen.findByRole("treeitem", { name: /main\.tex/ });
+  expect(screen.getByRole("separator", { name: "Resize files panel" })).toBeInTheDocument(); // wide: a side panel
+  notify(1000);
+  const files = screen.getByRole("button", { name: /Files/ });
+
+  // Open, then pick a file: the file opens and the drawer closes. It lies over the editor, so it has no divider.
+  await user.click(files);
+  await user.click(await screen.findByRole("treeitem", { name: /main\.tex/ }));
+  expect(cmd.onOpenFile).toHaveBeenCalledWith("main.tex");
+  expect(screen.queryByRole("complementary", { name: "Files" })).not.toBeInTheDocument();
+
+  await user.click(files);
+  expect(await screen.findByRole("complementary", { name: "Files" })).toBeInTheDocument();
+  expect(screen.queryByRole("separator", { name: "Resize files panel" })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(screen.queryByRole("complementary", { name: "Files" })).not.toBeInTheDocument();
+
+  // Wide again: picking a file leaves the side panel open.
+  notify(1400);
+  await user.click(await screen.findByRole("treeitem", { name: /main\.tex/ }));
+  expect(screen.getByRole("complementary", { name: "Files" })).toBeInTheDocument();
+});
+
 test("top bar: Compile shows Ctrl+Enter; save badge reads '1 unsaved · draft kept' or 'All saved'", async () => {
   const user = userEvent.setup();
   const a = renderEditor({ unsaved: ["main.tex"] });

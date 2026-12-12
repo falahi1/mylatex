@@ -292,3 +292,32 @@ test("project list: the row menu pins and reveals", async () => {
   await user.click(screen.getByRole("menuitem", { name: "Show folder in Explorer" }));
   await waitFor(() => expect(api.keys()).toContain("POST /projects/a/reveal"));
 });
+
+test("project list: in a narrow window Open folder… and New project show only their icons, names kept", async () => {
+  const callbacks: ((e: { contentRect: { width: number } }[]) => void)[] = [];
+  const notify = (width: number) => act(() => callbacks.forEach((cb) => cb([{ contentRect: { width } }])));
+  class FakeObserver {
+    constructor(cb: (e: { contentRect: { width: number } }[]) => void) {
+      callbacks.push(cb);
+    }
+    observe() {}
+    disconnect() {}
+  }
+  vi.stubGlobal("ResizeObserver", FakeObserver);
+  mockApi(routes({ "GET /projects": [project({ id: "a", name: "alpha" })] }));
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  await screen.findByText("alpha");
+  const open = () => screen.getByRole("button", { name: "Open folder…" });
+  const create = () => screen.getAllByRole("button", { name: "New project" })[0];
+
+  notify(1400);
+  expect(open()).toHaveTextContent("Open folder…");
+  expect(create()).toHaveTextContent("New project");
+
+  notify(1000); // the editor's narrow width: e.g. a 1024 px window
+  for (const [button, title] of [[open(), "Open folder (Ctrl+O)"], [create(), "New project (Ctrl+N)"]] as const) {
+    expect(button).toHaveTextContent(/^$/);
+    expect(button.querySelector("svg")).not.toBeNull();
+    expect(button).toHaveAttribute("title", title);
+  }
+});

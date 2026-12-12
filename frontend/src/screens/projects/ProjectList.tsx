@@ -1,5 +1,5 @@
 import { FileClock, FolderOpen, Plus, RefreshCw, Search, Settings } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError } from "../../api/client";
 import type { ProjectOut } from "../../api/types";
 import { Button } from "../../components/Button";
@@ -11,6 +11,7 @@ import { LocateDialog, pickFolder } from "./LocateDialog";
 import { DeleteDialog, RemoveDialog, RenameDialog } from "./ManageDialogs";
 import { missingTool, texSummary, toolLabel } from "./format";
 import { BannerSlot } from "../BannerSlot";
+import { NARROW_PX } from "../narrow";
 import { ProjectRow } from "./ProjectRow";
 import styles from "./ProjectList.module.css";
 
@@ -39,6 +40,20 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
   const [managing, setManaging] = useState<{ kind: "rename" | "remove" | "delete"; project: ProjectOut } | null>(null);
   const search = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLTableElement>(null);
+  const root = useRef<HTMLElement>(null);
+  const [narrow, setNarrow] = useState(false);
+
+  // The editor's narrow rule, on this screen's own width: Open folder… and New project then show only their icons.
+  useLayoutEffect(() => {
+    const el = root.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width ?? 0;
+      if (w > 0) setNarrow(w <= NARROW_PX);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
 
   useEffect(() => {
     const { load, loadTex } = useProjects.getState();
@@ -140,7 +155,7 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
   const missing = s.tex ? missingTool(s.tex) : null;
 
   return (
-    <main className={styles.screen}>
+    <main ref={root} className={styles.screen}>
       <header className={styles.header}>
         <h1 className={styles.appName} tabIndex={-1}>
           MyLaTeX
@@ -167,13 +182,13 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
             Unsaved work <span className={styles.count}>{unsaved}</span>
           </Button>
         )}
-        <Button onClick={onOpenFolder} title="Open folder (Ctrl+O)">
+        <Button onClick={onOpenFolder} title="Open folder (Ctrl+O)" aria-label={narrow ? "Open folder…" : undefined}>
           <FolderOpen size={14} aria-hidden="true" />
-          Open folder…
+          {!narrow && "Open folder…"}
         </Button>
-        <Button variant="primary" onClick={onNewProject} title="New project (Ctrl+N)">
+        <Button variant="primary" onClick={onNewProject} title="New project (Ctrl+N)" aria-label={narrow ? "New project" : undefined}>
           <Plus size={14} aria-hidden="true" />
-          New project
+          {!narrow && "New project"}
         </Button>
         <ThemeToggle />
         {onSettings && (

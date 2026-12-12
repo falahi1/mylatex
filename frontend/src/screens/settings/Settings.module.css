@@ -67,7 +67,8 @@
 }
 .nav button:hover { background: var(--bg-hover); }
 
-.content { container-type: inline-size; flex: 1; min-width: 0; overflow: auto; padding: var(--space-3) var(--space-6) var(--space-6); }
+/* position: relative keeps hidden labels (position: absolute) in here: outside it they made the window scroll. */
+.content { container-type: inline-size; position: relative; flex: 1; min-width: 0; overflow: auto; padding: var(--space-3) var(--space-6) var(--space-6); }
 .empty { color: var(--text-secondary); margin: var(--space-6) 0; }
 .section { max-width: 820px; margin: 0 0 var(--space-6); }
 .sectionTitle { margin: var(--space-3) 0 var(--space-2); font-size: 13px; font-weight: 600; scroll-margin-top: var(--space-3); }

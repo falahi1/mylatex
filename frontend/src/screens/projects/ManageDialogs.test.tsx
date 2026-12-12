@@ -166,13 +166,20 @@ test("F2 on the selected row opens Rename", async () => {
   expect(await screen.findByRole("dialog", { name: "Rename project" })).toBeInTheDocument();
 });
 
-test("missing folder row has Remove from list… that opens the dialog", async () => {
+test("missing folder row: one Locate… button; Remove from list… is in its menu and opens the dialog", async () => {
   const user = userEvent.setup();
   const gone = project({ id: "m", name: "gone", missing: true });
   mockApi({ "GET /projects": [gone], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/m/drafts": [] });
   useProjects.setState({ projects: [], loaded: false });
   render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
-  await user.click(await screen.findByRole("button", { name: "Remove from list…" }));
+  const row = (await screen.findByText("Folder not found")).closest("tr")!;
+  expect(within(row).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
+    "Pin gone",
+    "Locate…",
+    "Actions for gone",
+  ]);
+  await user.click(within(row).getByRole("button", { name: "Actions for gone" }));
+  await user.click(screen.getByRole("menuitem", { name: /Remove from list…/ }));
   expect(await screen.findByRole("dialog", { name: "Remove from list" })).toBeInTheDocument();
 });
 

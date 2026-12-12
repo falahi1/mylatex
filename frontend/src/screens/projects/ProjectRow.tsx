@@ -126,15 +126,15 @@ export function ProjectRow(props: ProjectRowProps) {
       </td>
       {p.missing ? (
         <td colSpan={2} className={styles.missingCell}>
-          <CircleAlert size={14} className={styles.missingIcon} aria-hidden="true" />
-          <span>Folder not found{drafts > 0 ? ` · ${unsaved}` : ""}</span>
-          <Button size="sm" onClick={props.onLocate}>
-            <FolderSearch size={14} aria-hidden="true" />
-            Locate…
-          </Button>
-          <Button size="sm" onClick={props.onRemove}>
-            Remove from list…
-          </Button>
+          {/* Only the words shrink and are cut; Locate… always shows whole. Remove from list… is in the row's menu. */}
+          <div className={styles.missingLine}>
+            <CircleAlert size={14} className={styles.missingIcon} aria-hidden="true" />
+            <span className={styles.missingText}>Folder not found{drafts > 0 ? ` · ${unsaved}` : ""}</span>
+            <Button size="sm" onClick={props.onLocate}>
+              <FolderSearch size={14} aria-hidden="true" />
+              Locate…
+            </Button>
+          </div>
         </td>
       ) : (
         <>

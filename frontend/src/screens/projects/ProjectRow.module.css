@@ -17,6 +17,7 @@
 }
 
 .pinCell { width: 32px; }
+.row .pinCell { padding: 0 2px; } /* the 28 px pin button fits the 32 px column, not cut by 4 px */
 .nameCell { width: 22%; }
 .folderCell { width: 34%; max-width: 0; }
 .mainCell { width: 12%; color: var(--text-secondary); }
@@ -110,8 +111,9 @@
 }
 
 .missingCell { color: var(--text-primary); }
-.missingCell > * { vertical-align: middle; }
-.missingCell > span { margin: 0 var(--space-2); }
+.missingLine { display: flex; align-items: center; min-width: 0; }
+.missingLine > * { flex: none; }
+.missingLine > .missingText { flex: 0 1 auto; min-width: 0; margin: 0 var(--space-2); overflow: hidden; text-overflow: ellipsis; }
 .missingIcon { color: var(--warning); }
 
 .buildCell > * { vertical-align: middle; }

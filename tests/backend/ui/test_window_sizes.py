@@ -1,0 +1,176 @@
+"""Window sizes: at each size and scaling, nothing on any screen, menu or dialog lies outside the window or is cut off.
+
+Sizes are the window's inner size; Windows scaling is the device scale factor (the viewport is size / scaling).
+MyLaTeX's own interface size (ui.scale, CSS zoom) is tried at 150 % at both sizes. A PDF toolbar on two rows passes.
+"""
+import shutil
+import time
+from contextlib import closing
+
+import pytest
+from playwright.sync_api import expect
+
+from ui.layout import layout_faults
+
+pytestmark = pytest.mark.tex
+
+API = "/api/v1"
+BUILD_WAIT_S = 180
+COMBOS = [(w, h, s, 100) for (w, h) in ((1024, 768), (1366, 768)) for s in (1.0, 1.25, 1.5)] + [
+    (1024, 768, 1.0, 150), (1366, 768, 1.0, 150)]
+
+# An undefined citation in a project with two .bib files: the Problems row offers the "Open .bib file" menu.
+CITING = "\\documentclass{article}\n\\begin{document}\nSee \\cite{nowhere}.\n\\end{document}\n"
+PLAIN = "\\documentclass{article}\n\\begin{document}\nHello.\n\\end{document}\n"
+OTHERS = ["thesis", "lab-notes", "conference-poster", "grant-proposal", "lecture-slides", "old-draft", "gone"]
+
+
+def _setup(studio, tmp_path, ui_scale: int) -> None:
+    """8 projects (one whose folder has gone, one with an unsaved draft) and the built, citing project."""
+    with closing(studio.client()) as c:
+        def open_project(name: str, tex: str) -> str:
+            folder = tmp_path / "projects" / name
+            folder.mkdir(parents=True)
+            (folder / "main.tex").write_text(tex, encoding="utf-8", newline="\n")
+            r = c.post(f"{studio.base}{API}/projects/open", json={"path": str(folder)})
+            assert r.status_code == 200, r.text
+            return r.json()["id"]
+
+        for name in OTHERS:
+            pid = open_project(name, PLAIN)
+            if name == "lab-notes":
+                r = c.put(f"{studio.base}{API}/projects/{pid}/draft", json={
+                    "path": "main.tex", "content": PLAIN + "more\n", "base_hash": None, "encoding": "utf-8",
+                    "eol": "lf"})
+                assert r.status_code == 204, r.text
+        shutil.rmtree(tmp_path / "projects" / "gone")
+
+        pid = open_project("citations", CITING)
+        for bib in ("refs.bib", "more.bib"):
+            (tmp_path / "projects" / "citations" / bib).write_text("", encoding="utf-8")
+        r = c.post(f"{studio.base}{API}/projects/{pid}/builds")
+        assert r.status_code == 202, r.text
+        bid = r.json()["build_id"]
+        deadline = time.monotonic() + BUILD_WAIT_S
+        while (b := c.get(f"{studio.base}{API}/builds/{bid}").json())["finished_at"] is None:
+            assert time.monotonic() < deadline, f"the build did not finish within {BUILD_WAIT_S} s"
+            time.sleep(0.2)
+        assert b["status"] == "succeeded_with_warnings" and b["has_pdf"], b
+
+        if ui_scale != 100:
+            r = c.patch(f"{studio.base}{API}/settings", json={"ui.scale": ui_scale})
+            assert r.status_code == 200, r.text
+
+
+def _settle(page) -> None:
+    """Two frames: layout and the menus' own placement (a layout effect) are done."""
+    page.evaluate("() => new Promise((ok) => requestAnimationFrame(() => requestAnimationFrame(ok)))")
+
+
+def _check(page, where: str, seen: list[str]) -> None:
+    _settle(page)
+    seen.extend(f"{where}: {f}" for f in layout_faults(page))
+
+
+def _every_menu(page, where: str, seen: list[str]) -> list[str]:
+    """Open each visible menu trigger in turn, check, close it with Escape; return the triggers' names."""
+    names = []
+    triggers = page.locator("[aria-haspopup=menu]")
+    for i in range(triggers.count()):
+        t = triggers.nth(i)
+        if not t.is_visible():
+            continue
+        name = t.get_attribute("aria-label")
+        names.append(name)
+        t.click()
+        menu = page.get_by_role("menu")
+        expect(menu).to_be_visible()
+        _check(page, f"{where}, menu {name!r}", seen)
+        page.keyboard.press("Escape")
+        expect(menu).to_have_count(0)
+    return names
+
+
+def _dialog(page, where: str, seen: list[str]) -> None:
+    dialog = page.get_by_role("dialog")
+    expect(dialog).to_be_visible()
+    expect(dialog.get_by_text("Counting files…")).to_have_count(0)  # Delete reads the folder's size after opening
+    _check(page, where, seen)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+
+@pytest.mark.parametrize("w,h,s,ui", COMBOS, ids=[f"{w}x{h}@{s}-ui{ui}" for w, h, s, ui in COMBOS])
+def test_nothing_outside_the_window(studio, edge_factory, tmp_path, w, h, s, ui):
+    _setup(studio, tmp_path, ui)
+    page = edge_factory(studio.url, width=w, height=h, scale=s).page
+    seen: list[str] = []
+    try:
+        _walk(page, seen)
+    except Exception as e:  # a step that can't go on: still report the faults found before it
+        pytest.fail("\n".join([*seen, f"stopped: {e}"]))
+    assert seen == [], "\n".join(seen)
+
+
+def _walk(page, seen: list[str]) -> None:
+    """Every screen, menu and dialog in turn; each fault goes into seen."""
+    # 1. The project list, and every row's menu (the last row's opens nearest the bottom edge).
+    rows = page.locator("tr[data-id]")
+    expect(rows).to_have_count(8)
+    expect(page.get_by_role("button", name="Locate…")).to_be_visible()  # the missing folder's row
+    _check(page, "project list", seen)
+    names = _every_menu(page, "project list", seen)
+    assert len(names) == 8, names
+    assert names[-1] == rows.last.locator("[aria-haspopup=menu]").get_attribute("aria-label"), names
+
+    # 2. The dialogs: New project, then Rename and Delete from a row's menu.
+    page.get_by_role("button", name="New project").first.click()
+    _dialog(page, "New project dialog", seen)
+    row = rows.filter(has_text="thesis")
+    for item, title in (("Rename…", "Rename"), ("Delete project…", "Delete")):
+        row.get_by_role("button", name="Actions for thesis").click()
+        page.get_by_role("menuitem", name=item).click()
+        _dialog(page, f"{title} dialog", seen)
+
+    # 3. The editor of the built project: PDF shown, Problems open, a file open; every menu; the palette and
+    #    Quick open.
+    page.get_by_role("button", name="citations", exact=True).click()
+    files = page.get_by_role("button", name="Files", exact=True)
+    expect(files).to_be_visible()
+
+    def show_files() -> None:  # a narrow window starts with the files hidden, and its drawer closes on a pick
+        _settle(page)
+        if files.get_attribute("aria-pressed") == "false":
+            files.click()
+        expect(page.get_by_role("tree")).to_be_visible()
+
+    show_files()
+    page.get_by_role("tree").get_by_text("main.tex", exact=True).click()
+    expect(page.get_by_role("tab", name="main.tex")).to_be_visible()
+    show_files()
+    expect(page.locator("[aria-label='PDF pages'] canvas").first).to_be_visible()
+    expect(page.get_by_role("button", name="Open .bib file")).to_be_visible()
+    _check(page, "editor", seen)
+    names = _every_menu(page, "editor", seen)
+    for want in ("Project: citations", "Main file: main.tex", "Compile options", "Actions for main.tex",
+                 "Open .bib file"):
+        assert want in names, (want, names)
+    assert any(n.startswith("Engine: ") for n in names), names
+    for keys, what in (("Control+Shift+P", "Command palette"), ("Control+P", "Quick open")):
+        page.keyboard.press(keys)  # bound on the window: no need to click into the editor
+        _dialog(page, what, seen)
+
+    # 4. Settings (from the editor, with its scope switch, and from the list) and Unsaved work.
+    def settings(where: str) -> None:
+        page.get_by_role("button", name="Settings").click()
+        expect(page.get_by_role("heading", name="Settings", level=1)).to_be_visible()
+        expect(page.get_by_role("table", name="TeX tools")).to_be_visible()  # drawn once the TeX status is in
+        _check(page, where, seen)
+        page.get_by_role("button", name="Back").click()
+
+    settings("Settings from the editor")
+    page.get_by_role("button", name="All projects").click()
+    settings("Settings from the project list")
+    page.get_by_role("button", name="Unsaved work").click()
+    expect(page.get_by_role("heading", name="Unsaved work (1)", level=1)).to_be_visible()
+    _check(page, "Unsaved work", seen)

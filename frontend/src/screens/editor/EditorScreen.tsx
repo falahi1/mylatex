@@ -12,6 +12,7 @@ import { useProjects } from "../../stores/projects";
 import { useSession } from "../../stores/session";
 import { useSettings } from "../../stores/settings";
 import { BannerSlot } from "../BannerSlot";
+import { NARROW_PX } from "../narrow";
 import type { SettingsTarget } from "../settings/SettingsScreen";
 import { BuildLog } from "./BuildLog";
 import { ChangesTab } from "./ChangesTab";
@@ -69,7 +70,6 @@ const TREE_MIN = 120;
 const TREE_MAX = 480;
 const PDF_MIN = 240;
 const BOTTOM_MIN = 48;
-const NARROW_PX = 1080;
 /** About 6 rows of problems: where the bottom panel opens when a build fails. */
 const FAILED_BOTTOM_PX = 196;
 const BOTTOM_TABS = [
@@ -229,6 +229,23 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
   const treeVisible = narrow ? narrowTree : layout.tree_visible;
   const patch = (changes: Partial<Layout>) => setLayout((l) => ({ ...l, ...changes }));
   const toggleFiles = () => (narrow ? setNarrowTree((v) => !v) : patch({ tree_visible: !layout.tree_visible }));
+  // In a narrow window the files open over the editor, as a drawer: picking a file or Esc closes it.
+  const drawer = narrow && narrowTree;
+  const openFile = (path: string) => {
+    commands.onOpenFile(path);
+    if (narrow) setNarrowTree(false);
+  };
+  useEffect(() => {
+    if (!drawer || hidden) return;
+    function onKey(e: KeyboardEvent) {
+      // Not an Esc already used (a menu), typed in a name field (it cancels the name), or meant for a dialog.
+      if (e.key !== "Escape" || e.defaultPrevented || e.target instanceof HTMLInputElement) return;
+      if (document.querySelector('[aria-modal="true"]')) return;
+      setNarrowTree(false);
+    }
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [drawer, hidden]);
   const toggleBottom = () => patch({ bottom_visible: !layout.bottom_visible });
 
   function switchTheme() {
@@ -270,7 +287,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
   if (!project) return null;
 
   const clampPdf = (px: number) => {
-    const room = (body.current?.clientWidth ?? 0) - (treeVisible ? layout.tree_px : 0) - 320;
+    const room = (body.current?.clientWidth ?? 0) - (treeVisible && !drawer ? layout.tree_px : 0) - 320;
     return Math.max(PDF_MIN, room > PDF_MIN ? Math.min(px, room) : px);
   };
   const clampBottom = (px: number) => {
@@ -296,25 +313,27 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
       <div ref={body} className={styles.body}>
         {treeVisible && (
           <>
-            <aside aria-label="Files" className={styles.tree} style={{ width: layout.tree_px }}>
+            <aside aria-label="Files" className={drawer ? `${styles.tree} ${styles.drawer}` : styles.tree} style={{ width: layout.tree_px }}>
               <FileTree
                 project={project}
                 tree={tree}
                 loadFailed={treeError}
                 reload={reload}
                 unsavedPaths={unsavedPaths}
-                onOpenFile={commands.onOpenFile}
+                onOpenFile={openFile}
               />
             </aside>
-            <Splitter
-              orientation="vertical"
-              label="Resize files panel"
-              value={layout.tree_px}
-              min={TREE_MIN}
-              grows="right"
-              onChange={(px) => patch({ tree_px: Math.min(TREE_MAX, px) })}
-              onReset={() => patch({ tree_px: DEFAULT_LAYOUT.tree_px })}
-            />
+            {!drawer && (
+              <Splitter
+                orientation="vertical"
+                label="Resize files panel"
+                value={layout.tree_px}
+                min={TREE_MIN}
+                grows="right"
+                onChange={(px) => patch({ tree_px: Math.min(TREE_MAX, px) })}
+                onReset={() => patch({ tree_px: DEFAULT_LAYOUT.tree_px })}
+              />
+            )}
           </>
         )}
         <div ref={centre} className={styles.centre}>

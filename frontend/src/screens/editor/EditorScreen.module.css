@@ -11,13 +11,23 @@
 }
 .root[hidden] { display: none; }
 
-.body { display: flex; flex: 1; min-height: 0; }
+.body { position: relative; display: flex; flex: 1; min-height: 0; }
 
 .tree {
   flex: none;
   min-width: 0;
   background: var(--bg-panel);
   overflow: hidden;
+}
+/* A narrow window: the files lie over the editor (left edge, full height), never wider than the window. */
+.drawer {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  z-index: 10;
+  max-width: 100%;
+  border-right: 1px solid var(--border-strong);
 }
 
 .centre {

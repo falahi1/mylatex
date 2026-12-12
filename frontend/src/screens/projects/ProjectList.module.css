@@ -22,7 +22,8 @@
   display: flex;
   align-items: center;
   gap: var(--space-2);
-  width: 280px;
+  flex: 0 1 280px; /* gives way first when the header runs out of room */
+  min-width: 160px;
   height: var(--h-button-md);
   padding: 0 var(--space-2);
   background: var(--bg-editor);
@@ -87,6 +88,8 @@
   border-top: 1px solid var(--border-subtle);
   color: var(--text-secondary);
 }
+/* The bar's top border leaves 23 px: a 24 px button there made the whole window scroll by 1 px. */
+.statusBar button { max-height: 100%; }
 .tex { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 .srOnly {
