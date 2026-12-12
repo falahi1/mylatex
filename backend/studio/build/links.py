@@ -10,14 +10,22 @@ import os
 from pathlib import Path
 
 from studio.config import _is_ours
+from studio.files.ops import _drive_type
 
 log = logging.getLogger(__name__)
 
+_DRIVE_REMOTE = 4  # GetDriveTypeW: DRIVE_REMOTE
+
 
 def make_link(links: Path, name: str, target: Path) -> Path:
-    """A junction `links / name` to `target`, read back and checked. OSError when it can't be made (the folder
-    `links` is not a real folder of this user's, an entry of that name is not a junction, or the filesystem
-    refuses); RuntimeError, with the link removed, when it does not point at `target`."""
+    """A junction `links / name` to `target`, read back and checked. OSError when it can't be made (a target on
+    a network share or drive, the folder `links` not a real folder of this user's, an entry of that name that
+    is not a junction, a filesystem that refuses, or a target that can't be reached through the link);
+    RuntimeError when it does not point at `target`. Whatever fails after the link is made removes it."""
+    full = os.path.abspath(target)
+    # Windows makes a junction to a share it can reach, but nothing can be opened through it [T: WinError 123].
+    if full.startswith("\\\\") or _drive_type(Path(full)) == _DRIVE_REMOTE:
+        raise OSError(f"A link cannot reach a folder on a network share: {target}")
     links = Path(links)
     links.mkdir(exist_ok=True)
     if not _is_ours(links):
@@ -26,10 +34,15 @@ def make_link(links: Path, name: str, target: Path) -> Path:
     if os.path.isjunction(link):
         remove_link(link)  # a leftover of a build the app did not finish
     _winapi.CreateJunction(str(target), str(link))
-    points_at = os.readlink(link).removeprefix("\\\\?\\")
-    if os.path.normcase(points_at) != os.path.normcase(os.path.abspath(target)):
+    try:
+        points_at = os.readlink(link).removeprefix("\\\\?\\")
+        if os.path.normcase(points_at) != os.path.normcase(full):
+            raise RuntimeError(f"The link {link} points at {points_at}, not at {target}")
+        if not os.path.samefile(link, target):
+            raise OSError(f"The link {link} does not reach {target}")
+    except BaseException:
         remove_link(link)
-        raise RuntimeError(f"The link {link} points at {points_at}, not at {target}")
+        raise
     return link
 
 

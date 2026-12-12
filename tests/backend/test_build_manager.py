@@ -1029,6 +1029,20 @@ def test_a_non_ansi_folder_with_no_short_name_builds_through_a_link(mgr, conn, p
     assert list(paths.links.iterdir()) == []
 
 
+def test_a_non_ansi_folder_on_a_network_drive_stops_before_latexmk(mgr, conn, paths, tmp_path, fake, monkeypatch,
+                                                                    non_cjk_ansi):
+    """No link is made to a network share or drive (nothing opens through one): today's message."""
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path)
+    monkeypatch.setattr("studio.build.links._drive_type", lambda p: 4)  # DRIVE_REMOTE
+    proj = _project(conn, paths, tmp_path, "日本")
+    r = run(mgr, proj)
+    _idle(mgr)
+    ps = problems(mgr, r.id)
+    assert r.status == "failed" and fake.calls == []
+    assert [p.category for p in ps] == ["path_not_reachable"] and ps[0].detail == {"folder": "日本"}
+    assert not paths.links.exists() or list(paths.links.iterdir()) == []
+
+
 @pytest.mark.parametrize("stop", ["preflight error", "runner raises"])
 def test_the_link_is_removed_when_the_build_stops_early(mgr, conn, paths, tmp_path, fake, monkeypatch, non_cjk_ansi,
                                                          stop):

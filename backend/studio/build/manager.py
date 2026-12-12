@@ -607,7 +607,7 @@ class BuildManager:
                 if self.paths.links is not None:
                     try:
                         link = make_link(self.paths.links, project_id, project_root)
-                    except OSError:  # a network share, a filesystem that refuses, a links folder not ours
+                    except OSError:  # refused for a network share; a filesystem that refuses; links not ours
                         log.warning("no link could be made to %s", project_root, exc_info=True)
                 linked = None if link is None else build_command(link, build.root, build.engine, trust, out_dir,
                                                                     settings["tex.bin_dir"].value)

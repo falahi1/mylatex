@@ -6,6 +6,7 @@ import time
 from pathlib import Path
 
 import pytest
+from conftest import raise_
 
 from studio.build import winacl
 from studio.build.links import make_link, remove_link, sweep_links
@@ -79,6 +80,36 @@ def test_make_link_mismatch_removes_the_link(tmp_path, monkeypatch):
     target = _folder_with(tmp_path / "proj")
     monkeypatch.setattr(os, "readlink", lambda p: "\\\\?\\" + str(tmp_path / "other"))
     with pytest.raises(RuntimeError):
+        make_link(tmp_path / "links", "p1", target)
+    assert list((tmp_path / "links").iterdir()) == []
+    assert (target / "keep.txt").read_text() == "keep"
+
+
+def test_make_link_refuses_a_unc_target(tmp_path):
+    """Windows makes a junction to a reachable share, but nothing opens through it: refused before any link."""
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", Path("\\\\localhost\\C$\\nowhere"))
+    assert not (tmp_path / "links").exists()
+
+
+def test_make_link_refuses_a_network_drive(tmp_path, monkeypatch):
+    target = _folder_with(tmp_path / "proj")
+    monkeypatch.setattr("studio.build.links._drive_type", lambda p: 4)  # DRIVE_REMOTE, as for a mapped drive
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", target)
+    assert not (tmp_path / "links").exists()
+
+
+@pytest.mark.parametrize("failure", ["samefile raises", "samefile false", "readlink raises"])
+def test_make_link_removes_the_link_when_a_check_fails(tmp_path, monkeypatch, failure):
+    target = _folder_with(tmp_path / "proj")
+    if failure == "samefile raises":
+        monkeypatch.setattr(os.path, "samefile", raise_(OSError(22, "The filename is not valid")))
+    elif failure == "samefile false":
+        monkeypatch.setattr(os.path, "samefile", lambda a, b: False)
+    else:
+        monkeypatch.setattr(os, "readlink", raise_(OSError(5, "Access is denied")))
+    with pytest.raises(OSError):
         make_link(tmp_path / "links", "p1", target)
     assert list((tmp_path / "links").iterdir()) == []
     assert (target / "keep.txt").read_text() == "keep"
