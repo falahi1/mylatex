@@ -32,12 +32,14 @@ OLD_LINE, NEW_LINE = "Hello from the smoke test.", "Hello again from the smoke t
 HTTP_TIMEOUT_S = 30
 MCP_TIMEOUT_S = 300  # a first xelatex/lualatex build can build the font cache
 QUIT_WAIT_S = 20
+SUBPROCESS_TIMEOUT_S = 15  # for tasklist and taskkill
 ERR_TAIL_LINES = 20  # of the first bridge's stderr, shown when the backend doesn't start
 FAIL_DETAIL_CHARS = 600
 ERR_DETAIL_CHARS = 4000
 ANNOTATION_CHARS = 900
 
-BIB = "@book{knuth,\n  author = {Donald E. Knuth},\n  title = {The {TeX}book},\n  publisher = {Addison-Wesley},\n  year = {1984}\n}\n"
+BIB = ("@book{knuth,\n  author = {Donald E. Knuth},\n  title = {The {TeX}book},\n  publisher = {Addison-Wesley},\n"
+       "  year = {1984}\n}\n")
 
 
 # ---------------------------------------------------------------- projects and snapshots
@@ -90,7 +92,8 @@ def read_instance() -> dict | None:
 
 
 def pdfs_since(start: float, only: str | None = None) -> set[Path]:
-    return {p for root in build_roots(only) if root.is_dir() for p in root.rglob("main.pdf") if p.stat().st_mtime >= start}
+    return {p for root in build_roots(only) if root.is_dir()
+            for p in root.rglob("main.pdf") if p.stat().st_mtime >= start}
 
 
 # ---------------------------------------------------------------- MCP
@@ -254,15 +257,17 @@ async def check_project(mylatex: str, folder: Path, start: float, seen_pdfs: set
 # ---------------------------------------------------------------- stopping the backend
 
 def _alive(pid: int) -> bool:
-    out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True, text=True)
+    """Whether the process exists; a tasklist that doesn't answer in time counts as alive."""
+    try:
+        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH", "/FO", "CSV"], capture_output=True,
+                             text=True, timeout=SUBPROCESS_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return True
     return f'"{pid}"' in out.stdout
 
 
-def stop_backend(client: httpx.Client | None, base: str | None) -> str | None:
-    info = read_instance()
-    if info is None:
-        return None
-    pid = int(info["pid"])
+def stop_backend(client: httpx.Client | None, base: str | None, pid: int) -> str | None:
+    """Quit the backend with this pid, wait, then kill its tree. None when it has exited, else what went wrong."""
     if client is not None and base is not None:
         try:
             client.post(f"{base}/api/v1/app/quit")
@@ -272,7 +277,11 @@ def stop_backend(client: httpx.Client | None, base: str | None) -> str | None:
     while _alive(pid) and time.monotonic() < deadline:
         time.sleep(0.2)
     if _alive(pid):
-        subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True)
+        try:
+            subprocess.run(["taskkill", "/PID", str(pid), "/T", "/F"], capture_output=True,
+                           timeout=SUBPROCESS_TIMEOUT_S)
+        except subprocess.TimeoutExpired:
+            return f"the backend (pid {pid}) didn't quit within {QUIT_WAIT_S} s and taskkill timed out"
         time.sleep(1)
         return f"the backend (pid {pid}) didn't quit within {QUIT_WAIT_S} s and was killed"
     return None
@@ -285,14 +294,20 @@ async def run_checks(args, report: Report) -> None:
     mylatex = shutil.which("mylatex")
     client = base = None
     stopped = False
-    errlog_path = Path(tempfile.mkdtemp(prefix="smoke-")) / "bridge-stderr.txt"
+    backend_pid: int | None = None
+    errlog_dir = Path(tempfile.mkdtemp(prefix="smoke-"))
+    errlog_path = errlog_dir / "bridge-stderr.txt"
 
     def stop() -> None:
         nonlocal stopped
         if not stopped:
             stopped = True
-            note = stop_backend(client, base)
-            report.fail("stop backend", note) if note else report.ok("stop backend")
+            if backend_pid is None:
+                report.fail("stop backend", "no backend pid was known (instance.json was never read), "
+                            "so no backend was stopped")
+                return
+            note = stop_backend(client, base, backend_pid)
+            report.fail("stop backend", note) if note else report.ok(f"stop backend (pid {backend_pid} exited)")
 
     try:
         await report.run("version", check_version, mylatex, args.expect_version)
@@ -304,36 +319,40 @@ async def run_checks(args, report: Report) -> None:
         # starts inside it when the job refuses breakaway. So this first session stays open to the end.
         try:
             async with mcp_session(mylatex, args.work, errlog_path) as first:
-              try:
-                  started = await report.run("start backend", check_start_backend, first, errlog_path,
-                                                   limit=ERR_DETAIL_CHARS) and read_instance() is not None
-                  if started:
-                      try:
-                          client, base = sign_in()
-                          report.ok("sign in")
-                      except Exception as e:
-                          report.fail("sign in", f"{type(e).__name__}: {e}")
-                  else:
-                      report.fail("sign in", "the backend didn't start")
-                  seen_pdfs: set[Path] = set()
-                  for folder in projects:
-                      if client is None:
-                          report.fail(f"register {folder.name}", "not signed in")
-                          report.fail(f"project {folder.name}", "not registered")
-                      elif await report.run(f"register {folder.name}", check_register, client, base, folder):
-                          await report.run(f"project {folder.name}", check_project, mylatex, folder, start, seen_pdfs,
-                                           args.expect_no_perl, args.expect_build_root)
-                      else:
-                          report.fail(f"project {folder.name}", "not registered")
-              finally:
-                stop()  # while the first session is still open
+                try:
+                    started = await report.run("start backend", check_start_backend, first, errlog_path,
+                                               limit=ERR_DETAIL_CHARS)
+                    info = read_instance() if started else None
+                    if info is not None:
+                        backend_pid = int(info["pid"])
+                        try:
+                            client, base = sign_in()
+                            report.ok("sign in")
+                        except Exception as e:
+                            report.fail("sign in", f"{type(e).__name__}: {e}")
+                    else:
+                        report.fail("sign in", "the backend didn't start")
+                    seen_pdfs: set[Path] = set()
+                    for folder in projects:
+                        if client is None:
+                            report.fail(f"register {folder.name}", "not signed in")
+                            report.fail(f"project {folder.name}", "not registered")
+                        elif await report.run(f"register {folder.name}", check_register, client, base, folder):
+                            await report.run(f"project {folder.name}", check_project, mylatex, folder, start,
+                                             seen_pdfs, args.expect_no_perl, args.expect_build_root)
+                        else:
+                            report.fail(f"project {folder.name}", "not registered")
+                finally:
+                    stop()  # while the first session is still open
         except Exception as e:  # the first session itself could not start
-            report.fail("start backend", f"{type(e).__name__}: {e}; bridge stderr: {tail_of(errlog_path) or '(empty)'}",
+            report.fail("start backend",
+                        f"{type(e).__name__}: {e}; bridge stderr: {tail_of(errlog_path) or '(empty)'}",
                         ERR_DETAIL_CHARS)
     finally:
         stop()
         if client is not None:
             client.close()
+        shutil.rmtree(errlog_dir, ignore_errors=True)
 
 
 def parse_args(argv: list[str]) -> argparse.Namespace:

@@ -5,9 +5,9 @@ import importlib.metadata
 import importlib.util
 import json
 import os
+import re
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
@@ -144,12 +144,22 @@ def backend_cleanup():
     _kill_backend()
 
 
+def assert_backend_gone(stdout: str) -> None:
+    """The script names the backend's pid on its stop line; that pid must have exited. Failing to find the line (and
+    so the pid) fails the test, so this cannot pass without a pid to check."""
+    match = re.search(r"^ok  stop backend \(pid (\d+) exited\)$", stdout, re.MULTILINE)
+    assert match, "no 'ok  stop backend (pid N exited)' line:\n" + stdout
+    pid = int(match.group(1))
+    assert not _alive(pid), f"the backend (pid {pid}) is still running"
+
+
 @pytest.mark.tex
 def test_smoke_passes_against_the_dev_install(tmp_path, backend_cleanup):
     result = run_smoke(tmp_path, "--expect-version", VERSION)
     assert result.returncode == 0, result.stdout + result.stderr
     lines = [line for line in result.stdout.splitlines() if line.strip()]
     assert lines and all(line.startswith("ok") for line in lines), result.stdout
+    assert_backend_gone(result.stdout)
 
 
 @pytest.mark.tex
@@ -157,15 +167,8 @@ def test_smoke_stops_the_backend_after_a_failure(tmp_path, backend_cleanup):
     result = run_smoke(tmp_path, "--expect-version", "0.0.0")
     assert result.returncode == 1, result.stdout + result.stderr
     assert any(line.startswith("FAIL") and "version" in line for line in result.stdout.splitlines()), result.stdout
-    assert "ok  start backend" in result.stdout and "ok  stop backend" in result.stdout, result.stdout
-    # A backend that quit removes its instance.json; one that is still named there must not be running.
-    path = Path(os.environ["LOCALAPPDATA"]) / "LocalLaTeXStudio" / "instance.json"
-    if path.exists():
-        pid = json.loads(path.read_text("utf-8"))["pid"]
-        deadline = time.monotonic() + 5
-        while _alive(pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert not _alive(pid), "the backend is still running"
+    assert "ok  start backend" in result.stdout, result.stdout
+    assert_backend_gone(result.stdout)
 
 
 @pytest.mark.tex
@@ -174,6 +177,34 @@ def test_smoke_no_perl_reports_perl(tmp_path, backend_cleanup):
     assert any((Path(d) / "latexmk.exe").is_file() for d in dirs), "the MiKTeX folder was dropped"
     result = run_smoke(tmp_path, "--expect-version", VERSION, "--expect-no-perl", env=smoke_env(dirs))
     assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_alive_counts_a_tasklist_timeout_as_alive(monkeypatch):
+    smoke = load_smoke()
+
+    def hang(*args, **kwargs):
+        raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+
+    monkeypatch.setattr(smoke.subprocess, "run", hang)
+    assert smoke._alive(4242) is True
+
+
+def test_stop_backend_kills_when_the_backend_does_not_quit(monkeypatch):
+    smoke = load_smoke()
+    calls = []
+    monkeypatch.setattr(smoke, "_alive", lambda pid: True)
+    monkeypatch.setattr(smoke, "QUIT_WAIT_S", 0)
+    monkeypatch.setattr(smoke.time, "sleep", lambda s: None)
+    monkeypatch.setattr(smoke.subprocess, "run", lambda *a, **k: calls.append((a, k)))
+    note = smoke.stop_backend(None, None, 4242)
+    assert "pid 4242" in note and "killed" in note
+    assert calls and calls[0][0][0][:3] == ["taskkill", "/PID", "4242"] and calls[0][1]["timeout"] > 0
+
+
+def test_stop_backend_reports_nothing_when_the_pid_has_exited(monkeypatch):
+    smoke = load_smoke()
+    monkeypatch.setattr(smoke, "_alive", lambda pid: False)
+    assert smoke.stop_backend(None, None, 4242) is None
 
 
 def test_tail_of_keeps_the_last_lines_and_survives_a_missing_file(tmp_path):
