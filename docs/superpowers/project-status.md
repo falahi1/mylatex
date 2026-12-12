@@ -1,6 +1,6 @@
 # MyLaTeX: Project Status
 
-Last updated 2026-11-29. Read this first when resuming work.
+Last updated 2026-12-12. Read this first when resuming work.
 
 ## Where things stand
 
@@ -25,8 +25,13 @@ Last updated 2026-11-29. Read this first when resuming work.
 | Plan 5a ledger | `docs/superpowers/plans/2026-11-28-plan-5a-ledger.md`: rulings, deferred and parked findings |
 | Plan 5b, agent bridge | Built on branch `plan-5b-agent-bridge` (2026-11-29): 8 tasks, whole-branch checks, a clean-install check of `mylatex mcp`, a final review and one fix wave, all reviewed; the manual run with the user (Claude Code on a copy of a project) passed. Frontend 407 tests; backend fast set 1498 passed, 1 skipped |
 | Plan 5b ledger | `docs/superpowers/plans/2026-11-29-plan-5b-ledger.md`: rulings, the user's licence decision (PSF, MIT-0), deferred and parked findings |
-| Plan 5c | Not started: Claude Code plugin, Gemini CLI extension, Codex note, publishing (fresh public repo, MIT) |
-| Plan 6 | Not started: integration and crash tests (was Plan 5) |
+| Plan 5c, publishing | Done on `main` (`e450054`): Claude Code plugin, Gemini CLI extension, Codex note, MIT licence, README, public snapshot flow and `release.yml`. The public repo is `falahi1/mylatex`; the MCP Registry entry is published |
+| Releases | 0.1.0 (Plan 5c), 0.1.1 (`use_project` tool for agents started above several projects), 0.1.2 (menus stay inside the window), 0.1.3 (builds started from Git Bash no longer use MSYS Perl). All on PyPI as `mylatex` |
+| Plan 6, release checks | Design: `docs/superpowers/specs/2026-12-11-plan-6-release-checks-design.md`. Split into 6a, 6b and 6c |
+| Plan 6a, cloud checks | Built on branch `worktree-plan-6a-checks` (2026-12-12), pending merge to `main` in both repositories and the push to `mylatex-public`: `checks.yml` (build, six smoke jobs, full suite on GitHub's Windows machines), `scripts/smoke.py`, a cached provisioned MiKTeX, and `release.yml` publishing only the wheel that passed. It found and fixed six real app bugs. Fast set 1657 passed. Two manual runs wait for the merge (see the ledger) |
+| Plan 6a ledger | `docs/superpowers/plans/2026-12-11-plan-6a-ledger.md`: runner facts, rulings, the app bugs found, CI lessons, the user's caching decision, parked and deferred findings |
+| Plan 6b | Not started: browser tests and kill/crash tests |
+| Plan 6c | Not started: the local check (real MiKTeX on this laptop) |
 
 The backend compiles projects and reports problems over HTTP and WebSocket, and covers the daily workflow (below). The Plan 4a interface gives the daily loop in the browser, and Plan 4b adds recovery and management (below).
 
@@ -88,6 +93,7 @@ The backend compiles projects and reports problems over HTTP and WebSocket, and 
 - The app's name is MyLaTeX (decided 2026-11-30); `mylatex` is the command and the package. Internal names (the `studio` Python package, `LocalLaTeXStudio` app-data folder) are unchanged.
 - Might open-source later: permissive core, with AGPL or GPL parts behind removable boundaries, and a licence record at `docs/LICENCES.md`.
 - Build output never goes into a LaTeX project. Since Plan 5a (decided 2026-11-28) builds go to a hidden, size-limited folder in app data (`%LOCALAPPDATA%\LocalLaTeXStudio\builds`, or an owner-only ASCII fallback under ProgramData), and **Save PDF** puts copies where the user chooses (ask each time, or always one folder). Before that, output went to `<program folder>\Compiled PDFs\<Project>\`; that folder is left alone and named by a banner.
+- Cloud checks cache a provisioned MiKTeX (decided 2026-12-12), because MiKTeX's own downloader stalls on some runner VMs. Push `main` before a release so the cache is warm.
 - Python and FastAPI backend with a React frontend, in one process at localhost.
 - Forgetting a project erases its local history and settings in the app, and never touches its files.
 
@@ -125,6 +131,8 @@ Tested on 2026-11-01. MiKTeX 25.3 per-user install, latexmk 4.86a, Biber 2.20. F
 - Squash Plan 2's commits before publishing: commit `620e2a4` has the user's name in test logs.
 - Deferred Plan 1 findings: see the ledger. Relevant to Plan 2: `registry.py:229` relink keeps a manual root reached through a junction; refuse it before building from it.
 - Roadmap renumbered again (2026-11-28): Plans 5a, 5b, 5c are the installable app, the agent bridge and publishing; integration and crash tests are Plan 6.
+- Plan 6 split (2026-12-12) into 6a cloud checks, 6b browser and kill tests, 6c local check.
+- Plan 6a: the manual runs of `checks.yml` (`pypi_version` 0.1.2, expecting only `smoke-bash` to fail) and `release.yml` need the branch on the default branch first. Parked: a bounded retry in `rename_project` for antivirus holds (two rename tests are quarantined with `unreliable`); building non-ANSI-named projects on drives without 8.3 names. Deferred minors are in the Plan 6a ledger.
 - Plan 5b open items: after a refused Undo or a failed Keep in the Changes tab, a later resolution of that change can move keyboard focus into the tab; `mylatex mcp` takes about 3 s to start (the SDK imports a web server); under agent apps built on the Python MCP SDK, a Studio the bridge started stops when the agent quits (Claude Code, Gemini CLI unaffected); about 30 frontend test files unstub globals before cleanup (caused one flake). The rest are in the Plan 5b ledger.
 - Plan 5a open items: an installed (pipx) copy can't find the source folder's old `Compiled PDFs` (build records hold no output paths), so pipx-first upgraders get no "earlier PDFs" banner (nothing is deleted there); the Save-as "ask" mode was checked only in the manual run; audit P2s: input borders below 3:1 contrast, the Rename preview shows old vs new only by strikethrough. The rest of the deferred minor findings are in the Plan 5a ledger.
 - Installing: `scripts\build_package.py` builds the wheel into `dist\`; `pipx install <wheel>` gives the `mylatex` command. pipx was installed for the user's Python on 2026-11-28 with their approval, and Studio 0.1.0 is installed with it on this laptop.

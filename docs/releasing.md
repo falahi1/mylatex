@@ -24,7 +24,7 @@ Pushing to GitHub, PyPI and the MCP Registry are done by you, not by any script 
    - `gemini-extension.json`
    - `server.json`, in both `version` fields
 2. Run the tests, then commit the bump. The cloud checks must be green on the commit you release: see the Checks runs on the repository's Actions tab on GitHub.
-3. Push the commit, then tag it, for example `git tag v0.1.0` and `git push origin v0.1.0`.
+3. Push `main` first and let its checks finish, so the cached MiKTeX is warm: GitHub lets a release tag use caches made on `main`. A cold cache still works but downloads packages, and MiKTeX's downloader can stall. Then tag the commit, for example `git tag v0.1.0` and `git push origin v0.1.0`.
 4. On GitHub, publish a release for that tag. Publishing the release starts the Release workflow. It runs the checks again on a freshly built wheel, which takes about 30 minutes, and uploads that same wheel to PyPI only if they all pass.
    Publish a normal release, not a pre-release: a pre-release also starts the upload.
 5. Wait for the workflow to finish, then check that the new version is on https://pypi.org/project/mylatex/.
