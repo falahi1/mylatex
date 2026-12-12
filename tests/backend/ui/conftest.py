@@ -5,6 +5,7 @@ command line contains that profile's folder, never any other Edge on the machine
 """
 import hashlib
 import json
+import os
 import subprocess
 import time
 from pathlib import Path
@@ -24,6 +25,30 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if _HERE in Path(item.path).parents:
             item.add_marker(pytest.mark.browser)
+
+
+# ---------------------------------------------------------------- typing-loss report
+
+TYPING_LOSS_LIMIT_S = 6.0  # user decision 2026-12-11 (plan 6 spec 7.2); the goal stays "about 5 s"
+_typing_lost: dict[str, float] = {}  # scenario -> seconds, in the order the tests ran
+
+
+def record_typing_loss(scenario: str, seconds: float) -> None:
+    """Keep a kill test's measured figure for the summary line at the end of the run."""
+    _typing_lost[scenario] = seconds
+
+
+def pytest_terminal_summary(terminalreporter):
+    """Every run prints the typing lost in each kill scenario that ran, and adds it to the GitHub step summary."""
+    if not _typing_lost:
+        return
+    figures = ", ".join(f"{scenario} {seconds:.1f} s" for scenario, seconds in _typing_lost.items())
+    line = f"Typing lost when killed: {figures} (limit {TYPING_LOSS_LIMIT_S:.1f} s)"
+    terminalreporter.write_line(line)
+    step_summary = os.environ.get("GITHUB_STEP_SUMMARY")
+    if step_summary:
+        with open(step_summary, "a", encoding="utf-8") as f:
+            f.write(line + "\n")
 
 
 # ---------------------------------------------------------------- backend
