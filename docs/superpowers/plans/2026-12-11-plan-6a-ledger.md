@@ -15,13 +15,14 @@ Plan 6a adds `checks.yml` (build, smoke jobs and the full suite on GitHub's Wind
 
 ## Runner facts
 
-Found from the runs (run 13 and later, Windows runners):
+Found from the runs (Windows runners):
 
 - MiKTeX 25.12 from the basic installer (per-user install, `--private`); latexmk 4.90 (this laptop has 4.86a); Biber 2.21; MiKTeX-pdfTeX 4.23.
-- Strawberry Perl 5.42 is on PATH. Git Bash's MSYS Perl (`C:\Program Files\Git\usr\bin\perl.exe`) is also on PATH inside bash steps, which is what the Git Bash job relies on.
-- ANSI code page 1252, the same as this laptop. 8.3 short names are on for C: and off for D:. Edge is present. The runner user is an administrator, so every `initexmf` call prints "security risk: running with elevated privileges" on stderr.
+- Strawberry Perl 5.42 is on PATH. Git Bash's MSYS Perl (`C:\Program Files\Git\usr\bin\perl.exe`) is also on PATH (the diagnostics showed both). The Git Bash job exists to put MSYS Perl in front of latexmk in bash steps; that it reproduces the 0.1.2 bug is proved only by the pending 0.1.2 run below.
+- ANSI code page 1252, the same as this laptop. 8.3 short names are on for C: and off for D:. Edge was not checked (the browser tests of Plan 6b will need it). The runner user is an administrator, so every `initexmf` call prints "security risk: running with elevated privileges" on stderr.
 - The installer ignores a moved `%LOCALAPPDATA%`, so MiKTeX always lands under the runner's real profile.
-- Job times (run 13): full-suite 25.8 min (the first fully green backend and frontend), smoke 5.9 to 7.7 min, build 0.3 min. Later backend times: 13 to 17 min on C:. Job limits: build 10, smoke 20, full-suite 45 minutes.
+- MiKTeX install time: the installer step took 75 s (run 13, default path, cached installer) and 57 s (run 11, smoke-spaced-miktex); the whole action took about 1 min 21 s in run 2, before any warm-up existed.
+- Job times (run 13): full-suite 25.8 min (the first fully green backend and frontend), smoke 5.9 to 7.7 min, build 0.3 min. Backend tests alone took 13 to 17 min on C: in runs 5 to 12 (17m05, 16m04, 16m32, 13m13). Job limits: build 10, smoke 20, full-suite 45 minutes.
 
 ## Task 1 outcome
 
