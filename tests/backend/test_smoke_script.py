@@ -2,6 +2,8 @@
 project maker and the snapshot; the end-to-end tests run the script as a subprocess against the dev venv's editable
 `mylatex`, with LOCALAPPDATA and PROGRAMDATA pointed at temp folders (conftest)."""
 import importlib.metadata
+import asyncio
+import contextlib
 import importlib.util
 import json
 import os
@@ -205,6 +207,46 @@ def test_stop_backend_reports_nothing_when_the_pid_has_exited(monkeypatch):
     smoke = load_smoke()
     monkeypatch.setattr(smoke, "_alive", lambda pid: False)
     assert smoke.stop_backend(None, None, 4242) is None
+
+
+def _run_checks_with_a_failing_start_check(smoke, tmp_path, monkeypatch, instance):
+    """run_checks with no real bridge: the start check fails, and read_instance gives `instance`. Returns the
+    pids stop_backend was given and the Report's output lines."""
+    stopped, lines = [], []
+
+    @contextlib.asynccontextmanager
+    async def fake_session(*args, **kwargs):
+        yield object()
+
+    async def failing_check(*args):
+        return "project_info in an unregistered folder gave no error"
+
+    monkeypatch.setattr(smoke.shutil, "which", lambda name: "mylatex")
+    monkeypatch.setattr(smoke, "check_version", lambda *a: None)
+    monkeypatch.setattr(smoke, "make_projects", lambda *a, **k: [])
+    monkeypatch.setattr(smoke, "mcp_session", fake_session)
+    monkeypatch.setattr(smoke, "check_start_backend", failing_check)
+    monkeypatch.setattr(smoke, "read_instance", lambda: instance)
+    monkeypatch.setattr(smoke, "stop_backend", lambda client, base, pid: stopped.append(pid))
+    monkeypatch.setattr("builtins.print", lambda *a, **k: lines.append(" ".join(map(str, a))))
+    args = smoke.parse_args(["--work", str(tmp_path / "w"), "--expect-version", "1.0.0"])
+    asyncio.run(smoke.run_checks(args, smoke.Report()))
+    return stopped, lines
+
+
+def test_a_backend_whose_start_check_failed_is_still_stopped(tmp_path, monkeypatch):
+    smoke = load_smoke()
+    stopped, lines = _run_checks_with_a_failing_start_check(smoke, tmp_path, monkeypatch, {"pid": 4242, "port": 1})
+    assert stopped == [4242]
+    assert any(line.startswith("FAIL start backend") for line in lines), lines
+    assert "ok  stop backend (pid 4242 exited)" in lines, lines
+
+
+def test_no_backend_and_no_instance_says_so_once(tmp_path, monkeypatch):
+    smoke = load_smoke()
+    stopped, lines = _run_checks_with_a_failing_start_check(smoke, tmp_path, monkeypatch, None)
+    assert stopped == []
+    assert [line for line in lines if line.startswith("FAIL stop backend: no backend pid")], lines
 
 
 def test_tail_of_keeps_the_last_lines_and_survives_a_missing_file(tmp_path):

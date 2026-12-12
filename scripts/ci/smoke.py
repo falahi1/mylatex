@@ -295,6 +295,7 @@ async def run_checks(args, report: Report) -> None:
     client = base = None
     stopped = False
     backend_pid: int | None = None
+    session_failed = False  # the first session never started: "start backend" has already said so
     errlog_dir = Path(tempfile.mkdtemp(prefix="smoke-"))
     errlog_path = errlog_dir / "bridge-stderr.txt"
 
@@ -302,12 +303,16 @@ async def run_checks(args, report: Report) -> None:
         nonlocal stopped
         if not stopped:
             stopped = True
-            if backend_pid is None:
-                report.fail("stop backend", "no backend pid was known (instance.json was never read), "
-                            "so no backend was stopped")
+            pid = backend_pid
+            if pid is None and (info := read_instance()) is not None:  # a start check that failed may still have
+                pid = int(info["pid"])                                 # left a running backend
+            if pid is None:
+                if not session_failed:
+                    report.fail("stop backend", "no backend pid was known (no instance.json), "
+                                "so no backend was stopped")
                 return
-            note = stop_backend(client, base, backend_pid)
-            report.fail("stop backend", note) if note else report.ok(f"stop backend (pid {backend_pid} exited)")
+            note = stop_backend(client, base, pid)
+            report.fail("stop backend", note) if note else report.ok(f"stop backend (pid {pid} exited)")
 
     try:
         await report.run("version", check_version, mylatex, args.expect_version)
@@ -322,9 +327,10 @@ async def run_checks(args, report: Report) -> None:
                 try:
                     started = await report.run("start backend", check_start_backend, first, errlog_path,
                                                limit=ERR_DETAIL_CHARS)
-                    info = read_instance() if started else None
+                    info = read_instance()  # whether or not the check passed: a backend may be running
                     if info is not None:
                         backend_pid = int(info["pid"])
+                    if started and info is not None:
                         try:
                             client, base = sign_in()
                             report.ok("sign in")
@@ -345,6 +351,7 @@ async def run_checks(args, report: Report) -> None:
                 finally:
                     stop()  # while the first session is still open
         except Exception as e:  # the first session itself could not start
+            session_failed = True
             report.fail("start backend",
                         f"{type(e).__name__}: {e}; bridge stderr: {tail_of(errlog_path) or '(empty)'}",
                         ERR_DETAIL_CHARS)
