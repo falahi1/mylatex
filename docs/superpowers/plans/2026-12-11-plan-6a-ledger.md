@@ -74,7 +74,7 @@ Green runs: the last branch run (every job, 15 min 42 s, MiKTeX from the cache) 
 - `c68afd9` app: the `path_not_reachable` message advises moving to drive C: only when the folder is not already there; `_bib_rule_active` documents the hidden-problem rule; tests for `_aux_has_bibdata` (`..`, absolute path, 200-file cap) and for BibTeX-active `tool_exit`; the Japanese-name unit tests skip on CJK ANSI code pages.
 - `e531d85` CI: the warm-up looks for `latexmk.log` in the per-user and the common log folders; no sleep after the last failed attempt; `mpm --set-repository` is checked; `checks.yml` no longer runs on tag pushes.
 
-Still open, not part of that fix: the bridge's stderr tail is kept only on a start failure; the auto-install reader could prefer a known value over the last line only; no test for the absent-`.bcf` branch beyond the one in the manager tests.
+The other three earlier findings were already fixed during Plan 6a: the bridge's stderr tail in the start-backend failure (`27a2193`), the auto-install reader taking the value whatever order `initexmf` prints (`4a12492`), and the absent-`.bcf` test (`868672e`, `test_a_bibliography_that_left_no_bcf_is_not_active`).
 
 ## Accepted
 
