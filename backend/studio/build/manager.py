@@ -18,6 +18,7 @@ from studio.analysis.roots import read_prefix, scan_bib_resources, scan_bib_styl
 from studio.build.command import (
     ENGINES, CompileCommand, build_command, shadowing_program, unreachable_by_perl, unsupported_root_name,
 )
+from studio.build.links import make_link, remove_link
 from studio.build.outputs import check_path_limits, output_dir_for, prepare_output, remove_bibliography_leftovers
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
@@ -317,6 +318,7 @@ class _Prepared:
     project_root: Path
     preflight: list[Problem]
     before: dict  # extension -> stamp of the output file before the run
+    link: Path | None = None  # the junction this build goes through (build/links.py); removed when it ends
 
 
 class BuildManager:
@@ -598,28 +600,48 @@ class BuildManager:
             trust = self._trust_override.get(build_id, project.trust)
         cmd = build_command(project_root, build.root, build.engine, trust, out_dir,
                             settings["tex.bin_dir"].value)
-        if (part := unreachable_by_perl(cmd.cwd)) is not None:
-            blocked = [Problem("error", "path_not_reachable", None, None,
-                               f'The folder "{part}" has characters Windows cannot pass to LaTeX on this drive. '
-                               + _unreachable_advice(cmd.cwd),
-                               detail={"folder": part})]
-            return _Prepared(cmd, settings, build.engine, build.root, project_root, blocked, {})
+        link = None
         try:
-            prepare_output(out_dir, build.engine, cmd.job_name, output_root / project.output_slug)
-        except FileLocked as e:  # an aux file to clear for the engine change is held open: nothing deleted
-            name = e.detail["file"]
-            locked = [Problem("error", "locked_output", None, None,
-                              f"{name} is open in another program; close it and build again", detail={"file": name})]
-            return _Prepared(cmd, settings, build.engine, build.root, project_root, locked, {})
-        # Nothing is deleted here. The engine owns main.pdf in the output folder and a failed or
-        # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
-        # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
-        # run is not this build's.
-        before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg", ".bcf")}
-        preflight = self._bib_preflight(project_root, build.root, cmd)
-        if trust == "restricted":
-            preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
-        return _Prepared(cmd, settings, build.engine, build.root, project_root, preflight, before)
+            if (part := unreachable_by_perl(cmd.cwd)) is not None:
+                # Perl gets the project through a junction with an ASCII path, for this build only.
+                if self.paths.links is not None:
+                    try:
+                        link = make_link(self.paths.links, project_id, project_root)
+                    except OSError:  # a network share, a filesystem that refuses, a links folder not ours
+                        log.warning("no link could be made to %s", project_root, exc_info=True)
+                linked = None if link is None else build_command(link, build.root, build.engine, trust, out_dir,
+                                                                    settings["tex.bin_dir"].value)
+                if linked is None or unreachable_by_perl(linked.cwd) is not None:  # a non-ANSI folder inside
+                    if link is not None:
+                        remove_link(link)
+                        link = None
+                    blocked = [Problem("error", "path_not_reachable", None, None,
+                                       f'The folder "{part}" has characters Windows cannot pass to LaTeX on this '
+                                       'drive. ' + _unreachable_advice(cmd.cwd),
+                                       detail={"folder": part})]
+                    return _Prepared(cmd, settings, build.engine, build.root, project_root, blocked, {})
+                cmd = linked
+            try:
+                prepare_output(out_dir, build.engine, cmd.job_name, output_root / project.output_slug)
+            except FileLocked as e:  # an aux file to clear for the engine change is held open: nothing deleted
+                name = e.detail["file"]
+                locked = [Problem("error", "locked_output", None, None,
+                                  f"{name} is open in another program; close it and build again",
+                                  detail={"file": name})]
+                return _Prepared(cmd, settings, build.engine, build.root, project_root, locked, {}, link)
+            # Nothing is deleted here. The engine owns main.pdf in the output folder and a failed or
+            # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
+            # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
+            # run is not this build's.
+            before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg", ".bcf")}
+            preflight = self._bib_preflight(project_root, build.root, cmd)
+            if trust == "restricted":
+                preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
+            return _Prepared(cmd, settings, build.engine, build.root, project_root, preflight, before, link)
+        except BaseException:  # _run_one never gets the link to remove
+            if link is not None:
+                remove_link(link)
+            raise
 
     @staticmethod
     def _tex_sources(project_root: Path, root_rel: str, cwd: Path) -> list[tuple[str, str]]:
@@ -702,6 +724,13 @@ class BuildManager:
     def _run_one(self, build_id: str, project_id: str, cancel: threading.Event) -> None:
         self._t0[build_id] = time.monotonic()
         prep = self._prepare(build_id, project_id)
+        try:
+            self._run_prepared(build_id, project_id, cancel, prep)
+        finally:
+            if prep.link is not None:
+                remove_link(prep.link)  # on every exit path: success, failure, cancel, crash
+
+    def _run_prepared(self, build_id: str, project_id: str, cancel: threading.Event, prep: _Prepared) -> None:
         cmd, settings = prep.cmd, prep.settings
         prep.preflight[:0] = _auto_install_problem(auto_install_setting(settings["tex.bin_dir"].value))
         if any(p.severity == "error" for p in prep.preflight):  # stopped before the compile

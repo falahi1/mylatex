@@ -35,6 +35,7 @@ from studio.api.security import (
     session_valid,
 )
 from studio.build import cache
+from studio.build.links import sweep_links
 from studio.build.manager import BuildManager
 from studio.build.store import mark_interrupted
 from studio.config import AppPaths, ensure_dirs, legacy_output_folders, load_agent_key, load_session_key
@@ -135,6 +136,7 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
     try:
         migrate(conn)
         mark_interrupted(conn)  # no build survives a restart
+        sweep_links(paths.links)  # nor the link one went through
         try:
             migrate_build_root(conn, paths)
         except (OSError, StudioError):

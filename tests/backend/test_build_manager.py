@@ -983,8 +983,9 @@ def test_aux_input_chain_stops_at_the_file_cap(tmp_path):
 def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, paths, tmp_path, fake, monkeypatch,
                                                                    non_cjk_ansi):
     """Perl reaches a non-ANSI folder only through its 8.3 name; on a volume with 8.3 names off there is none
-    [T: CI, drive D:], and latexmk died with "Cannot chdir back" and wrote no log."""
+    [T: CI, drive D:], and latexmk died with "Cannot chdir back" and wrote no log. Here no link can be made either."""
     monkeypatch.setattr("studio.build.command.short_path", lambda path: path)  # no short name: the long path back
+    monkeypatch.setattr("studio.build.manager.make_link", raise_(OSError("refused")))
     proj = _project(conn, paths, tmp_path, "日本")
     r = run(mgr, proj)
     ps = problems(mgr, r.id)
@@ -1001,6 +1002,47 @@ def test_the_advice_to_move_to_drive_c_is_only_for_a_folder_that_is_not_there():
     assert _unreachable_advice(Path("D:/work/日本")) == move
     assert _unreachable_advice(Path("c:/work/日本")) == "Rename the folder using Latin letters."
     assert _unreachable_advice(Path("C:/work/日本")) == "Rename the folder using Latin letters."
+
+
+def _idle(mgr, timeout=10):
+    """The worker is done with its build, link removal included (build.finished is published before it)."""
+    end = time.monotonic() + timeout
+    while mgr.busy() and time.monotonic() < end:
+        time.sleep(0.01)
+
+
+def test_a_non_ansi_folder_with_no_short_name_builds_through_a_link(mgr, conn, paths, tmp_path, fake, monkeypatch,
+                                                                     non_cjk_ansi):
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path)
+    proj = _project(conn, paths, tmp_path, "日本")
+    seen = []
+
+    def runner(cmd, *a):
+        seen.append((cmd.cwd, os.path.isjunction(cmd.cwd), os.path.realpath(cmd.cwd)))
+        return fake(cmd, *a)
+
+    mgr.runner = runner
+    r = run(mgr, proj)
+    _idle(mgr)
+    assert r.status == "succeeded"
+    assert seen == [(paths.links / proj.id, True, os.path.realpath(proj.path))]
+    assert list(paths.links.iterdir()) == []
+
+
+@pytest.mark.parametrize("stop", ["preflight error", "runner raises"])
+def test_the_link_is_removed_when_the_build_stops_early(mgr, conn, paths, tmp_path, fake, monkeypatch, non_cjk_ansi,
+                                                         stop):
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path)
+    proj = _project(conn, paths, tmp_path, "日本")
+    if stop == "preflight error":
+        write(proj, "main.tex", "\\documentclass{article}\\begin{document}\\bibliography{nowhere}\\end{document}\n")
+    else:
+        fake.raises = RuntimeError("worker crash")
+    r = run(mgr, proj)
+    _idle(mgr)
+    assert r.status == "failed"
+    assert len(fake.calls) == (0 if stop == "preflight error" else 1)
+    assert list(paths.links.iterdir()) == []
 
 
 def test_a_non_ansi_folder_with_a_short_name_builds(mgr, conn, paths, tmp_path, fake, monkeypatch, non_cjk_ansi):

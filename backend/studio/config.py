@@ -30,6 +30,7 @@ class AppPaths:
     session_key_file: Path
     agent_key_file: Path
     build_root_reason: str | None = None  # why output_root is not data\builds (build_root), else None
+    links: Path | None = None  # where a build's link to a non-ANSI-named project goes (link_root); None: refused
 
 
 def default_data_dir() -> Path:
@@ -78,14 +79,24 @@ def build_root(data: Path) -> tuple[Path | None, str | None]:
     An existing fallback folder that is a link or junction (or lies under one), or that another user owns,
     is refused: (None, "not yours"), and Settings asks for a Build folder.
     """
-    usual = Path(data) / "builds"
+    return _app_folder(data, "builds")
+
+
+def link_root(data: Path) -> tuple[Path | None, str | None]:
+    """Where a build's link to a project folder Perl cannot reach goes (build/links.py): data\\links, or
+    %PROGRAMDATA%\\LocalLaTeXStudio\\links\\<12 hex of sha256(user SID)>, by the same rule as build_root."""
+    return _app_folder(data, "links")
+
+
+def _app_folder(data: Path, name: str) -> tuple[Path | None, str | None]:
+    usual = Path(data) / name
     if str(usual).isascii() and len(str(usual)) <= _MAX_BUILD_ROOT:
         return usual, None
     reason = "not ascii" if not str(usual).isascii() else "too long"
     try:
         sid = winacl.current_user_sid()
         base = Path(os.environ.get("PROGRAMDATA") or r"C:\ProgramData")
-        folder = base / "LocalLaTeXStudio" / "builds" / hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
+        folder = base / "LocalLaTeXStudio" / name / hashlib.sha256(sid.encode("utf-8")).hexdigest()[:12]
         if not str(folder).isascii():  # its length is checked at build time (check_path_limits)
             return None, "not available"
         if os.path.lexists(folder):
@@ -140,6 +151,7 @@ def default_paths(root: Path, data: Path | None = None) -> AppPaths:
         data=data,
         output_root=output_root,
         build_root_reason=reason,
+        links=link_root(data)[0],
         drafts=data / "drafts",
         history=data / "history",
         logs=data / "logs",
