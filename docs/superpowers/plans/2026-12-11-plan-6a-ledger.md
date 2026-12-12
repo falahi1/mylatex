@@ -68,10 +68,16 @@ Green runs: the last branch run (every job, 15 min 42 s, MiKTeX from the cache) 
 - `rename_project` may fail briefly when antivirus or the indexer holds a just-created folder (`registry.py` output rename, then the folder rename). A short bounded retry on `PermissionError` could fix it for real users. Suspected, not reproduced; the two rename tests stay quarantined until then.
 - Building projects with a non-ANSI folder name on drives without 8.3 names (for example a second drive or a USB stick) could work through an ASCII junction or `subst`. Today the app stops early and says why.
 
-## Deferred minor findings
+## Deferred minor findings: fixed afterwards
 
-Not fixed; all are in the final review of this plan. In short:
+- `5796fc9` smoke script: the stop check follows the backend's pid and says ok only when it has exited (or says plainly that no pid was known); `tasklist` and `taskkill` have a timeout; the bridge-stderr folder is removed; indentation and long lines tidied. The tests read the pid from the stop line.
+- `c68afd9` app: the `path_not_reachable` message advises moving to drive C: only when the folder is not already there; `_bib_rule_active` documents the hidden-problem rule; tests for `_aux_has_bibdata` (`..`, absolute path, 200-file cap) and for BibTeX-active `tool_exit`; the Japanese-name unit tests skip on CJK ANSI code pages.
+- `e531d85` CI: the warm-up looks for `latexmk.log` in the per-user and the common log folders; no sleep after the last failed attempt; `mpm --set-repository` is checked; `checks.yml` no longer runs on tag pushes.
 
-- Smoke script: the bridge's stderr tail is only kept on a start failure; `stop_backend` says ok when `instance.json` is absent; the `tasklist` call has no timeout; mixed indentation; the temp folder for bridge stderr is never removed.
-- App: bibliography problems stay hidden behind a fatal LaTeX error until it is fixed; the `path_not_reachable` message advises moving to drive C: even when C: has 8.3 off; the auto-install reader could prefer a known value over the last line only; missing tests for the absent-`.bcf` branch, for `_aux_has_bibdata` refusing `../` or absolute `\@input` and its 200-file cap, and for a bib-only summary with BibTeX `\bibdata` active; the new Japanese-name unit tests assume a non-CJK ANSI code page.
-- CI: the action's `latexmk.log` path assumes a per-user install; its retry loop sleeps after the last failed attempt; the result of `mpm --set-repository` is unchecked; the `push` trigger also fires on tag pushes (one extra checks run per release).
+Still open, not part of that fix: the bridge's stderr tail is kept only on a start failure; the auto-install reader could prefer a known value over the last line only; no test for the absent-`.bcf` branch beyond the one in the manager tests.
+
+## Accepted
+
+- Bibliography problems stay hidden behind a fatal LaTeX error until it is fixed (by ruling; the LaTeX error is reported).
+- The ratio test takes about 25 s.
+- Parallel jobs may print cache-save warnings.
