@@ -5,7 +5,7 @@ import subprocess
 import pytest
 
 from studio.build import winacl
-from studio.config import build_root, default_paths, ensure_dirs
+from studio.config import _is_ours, build_root, default_paths, ensure_dirs
 from studio.projects.settings import resolve_settings
 
 SID = "S-1-5-21-1000-2000-3000-1001"
@@ -185,6 +185,7 @@ def test_a_folder_this_process_makes_is_owned_by_it_for_real(tmp_path):
     d = tmp_path / "made"
     d.mkdir()
     assert winacl.owner_sid(d) in (winacl.current_user_sid(), winacl.default_owner_sid())
+    assert _is_ours(d)
 
 
 def test_make_owner_only_for_real(tmp_path):
