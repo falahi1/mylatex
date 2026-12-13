@@ -31,7 +31,7 @@ The limit is 6.0 s. Every run prints one line, for example `Typing lost when kil
 |---|---|---|---|
 | This laptop | 4.8 to 5.0 s | 4.9 to 5.0 s | 0.0 s |
 | GitHub runner, cloud runs 1 and 2 | 4.9 s | 4.9 s | 0.0 s |
-| GitHub runner, cloud run 3 | not read (the job log needs a sign-in) | not read | not read |
+| GitHub runner, cloud runs 3 to 5 | not read (the job log needs a sign-in) | not read | not read |
 | This laptop, after the three-key change (3 runs) | 4.8 s, 4.8 s, 4.8 s | 4.8 s, 4.8 s, 4.8 s | 0.0 s |
 
 - These are worst-case figures by design, not typical ones (ruling in Task 6): about 5 s is the draft sender's `MAX_WAIT_MS`. A first version killed at seeded random points, which always fell just after a send and so measured only the low end (0.7 to 1.0 s); it was replaced.
@@ -55,11 +55,12 @@ Found by the browser tests locally:
 | A missing-folder row hid "Remove from list…"; the project list's header ran past the right edge at a 683 px layout; the editor banner wrapped one letter per line at 683x512 with the files panel open. Fixed by the user's three decisions (below). | `4105134` |
 | A project row's visually hidden label (position absolute) escaped the list's scroll area, so the window could scroll with a long list; Escape closing the files drawer dropped focus to the page. | `3156e18` |
 
-Found only on the runner (two app bugs and two test waits, each fixed and covered by a test):
+Found only on the runner (two app bugs, two test waits and one test race, each fixed and covered by a test):
 
 1. The interface's `.mjs` and `.js` files were served with the type from the Windows registry, so on the runner the PDF.js module worker failed ("The PDF could not be shown") and every test that needs the PDF failed. Any Windows machine with such a registry entry would never have shown a PDF. Fixed with a fixed asset type table (`.js` and `.mjs` as `text/javascript`, `.css`, `.svg`, `.woff`, `.woff2`, and `text/html` for the index) in `_LateStaticFiles.file_response`. Commit `e341c81`.
 2. A folder made by an elevated (administrator) MyLaTeX is owned by Administrators, the token's default owner, not by the user, so the new `links` folder was refused as "not the user's" and 16 backend tests failed. `_is_ours` now also accepts the token's default owner (`winacl.default_owner_sid`). A folder owned by another non-administrator user is still refused. The ProgramData fallback was unaffected, because it sets the owner explicitly. Commits `206f6f5` and `5cf9693` (the real, unpatched test now asserts `_is_ours`).
 3. Test-only waits that were too short on the runner: the Delete dialog's file count ("Counting files…", now 30 s, `d0aa73f`) and the first screen of the window-size check (30 s, `cead475`). The app shows "Unsaved work…" before the project list while it checks for unsaved work, so the first screen can be slow. The failure now also shows the page's address and first 800 characters of text.
+4. A test race in `tests/backend/test_routes_builds.py` (older than Plan 6b): `wait_build` returned as soon as the build's row was terminal, but the build manager lets the build go only after `_run_one` returns, so a clean right after it could get 409 instead of 204. `wait_build` now also waits until the manager holds the build neither as current nor queued. Shown red then green with a 0.3 s delay added after `_run_one` (three clean tests failed before the fix). Commits `1ab9c26` and `9358cf3`. Other test files were not checked for the same race.
 
 ## User decisions (2026-12-12)
 
@@ -78,7 +79,7 @@ Found only on the runner (two app bugs and two test waits, each fixed and covere
 ## Runner facts
 
 - Windows runner (`windows-latest`) with Edge installed; the runner's Edge version was not read (the job log needs a sign-in), so it is not recorded here.
-- Job times in the green run: build 1 min, browser 11 min, full-suite 23 min, smoke jobs 4 to 6 min. In run 1 the browser job took 6 min 22 s before it was stopped by the PDF failure.
+- Job times in green run 3: build 1 min, browser 11 min, full-suite 23 min, smoke jobs 4 to 6 min. In run 1 the browser job took 6 min 22 s before it was stopped by the PDF failure.
 - The runner user is an administrator, which exposed bug 2 above.
 
 ## Cloud runs
@@ -86,6 +87,8 @@ Found only on the runner (two app bugs and two test waits, each fixed and covere
 - Run 1, `49027330357` (public `4f59c92`): build and all six smoke jobs green; browser job failed 11 of 25 (the PDF module worker, bug 1; one window-size combination also timed out on the Delete dialog's file count); full-suite failed 16 tests (the elevated owner, bug 2).
 - Run 2, `49135933012` (public `6ad7b70`): build, full-suite and all six smoke jobs green; browser job failed 1 of 25 (window size 1024x768 at 1.5, `ui.scale` 100: 0 project rows within 5 s right after page load, the first-screen wait, bug 3).
 - Run 3, `49140261672` (public `6399b4b`), branch `plan-6b-browser`: all green. https://github.com/falahi1/mylatex/actions/runs/49140261672
+- Run 4, `49145684313`, after the final fix pass: browser job green (the three-key change); full-suite failed 1 test, `test_clean_during_a_running_build_is_refused_and_touches_nothing` (409 instead of 204, the test race, item 4 above).
+- Run 5, `49150078236` (public `4193f46`, the same tree as the merged branch less this ledger update): all green; build 1 min, browser 9 min, full-suite 20 min. https://github.com/falahi1/mylatex/actions/runs/49150078236
 
 ## Plan notes
 
@@ -94,7 +97,7 @@ Found only on the runner (two app bugs and two test waits, each fixed and covere
 - Plain `pytest -q` does not exclude `browser` (the default `addopts` is unchanged), so it needs Edge. The fast set excludes it explicitly.
 - The backend-kill test overwrites the real Windows clipboard on the machine it runs on.
 - The frontend run once showed one failing test (unidentified) in a first run of three; the other two runs passed 429 of 429. Frontend unit tests sometimes hit their 5 s timeout under load on this laptop (SettingsScreen, ConflictView; pre-existing).
-- Replay scripts: private commits reached the public repository through four replay scripts (12 commits, then 4, then 1, then this ledger's one).
+- Replay scripts: private commits reached the public repository through six replay scripts (12 commits, then 4, 1, 3, 2, and this ledger update).
 
 ## Deferred minor findings (triaged at the final whole-branch review: all left as follow-up, except the Task 6 worst-point margin, which was fixed)
 
