@@ -58,14 +58,21 @@ def fake_build(app, monkeypatch):
     return fake
 
 
+def _held(client, build_id):
+    # The row turns terminal inside _run_one, but the worker clears _current only after it returns.
+    m = client.app.state.builds
+    with m._lock:
+        return (m._current is not None and m._current[0] == build_id) or any(e[0] == build_id for e in m._queue)
+
+
 def wait_build(client, build_id, timeout=10):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         b = client.get(f"/api/v1/builds/{build_id}").json()
-        if b["status"] in TERMINAL:
+        if b["status"] in TERMINAL and not _held(client, build_id):
             return b
         time.sleep(0.02)
-    raise AssertionError(f"build never finished: {b}")
+    raise AssertionError(f"build never finished or was never let go by the manager: {b}")
 
 
 def finished_build(client, pid):
@@ -614,7 +621,7 @@ def test_clean_clears_only_marked_subfolders(client, pid, paths, fake_build):
     assert names(slug_dir / "sub") == [MARKER] and (slug_dir / "other" / "mine.txt").exists()
 
 
-def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid, paths, fake_build, app):
+def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid, paths, fake_build):
     finished_build(client, pid)
     fake_build.block = True
     running = client.post(f"/api/v1/projects/{pid}/builds", json={}).json()["build_id"]
@@ -626,9 +633,6 @@ def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid
     finally:
         fake_build.block = False
         wait_build(client, running)
-        end = time.monotonic() + 10  # the row turns terminal before the worker lets the build go
-        while app.state.builds.busy() and time.monotonic() < end:
-            time.sleep(0.01)
     assert client.post(f"/api/v1/projects/{pid}/clean").status_code == 204
 
 
