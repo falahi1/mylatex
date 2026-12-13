@@ -23,8 +23,8 @@ _max_wait = re.search(r"export const MAX_WAIT_MS = (\d+);", _SENDER.read_text(en
 assert _max_wait, f"MAX_WAIT_MS not found in {_SENDER}"
 MAX_WAIT_S = int(_max_wait[1]) / 1000
 # The worst point to be killed: just before the next forced send. That send goes MAX_WAIT_S after the first key
-# typed after the last one, so two keys early is still before it.
-KILL_AFTER_SEND_S = MAX_WAIT_S - 2 / RATE_HZ
+# typed after the last one, so three keys early is still before it, and leaves about 0.3 s for a stalled runner.
+KILL_AFTER_SEND_S = MAX_WAIT_S - 3 / RATE_HZ
 WORST_POINT_TIMEOUT_S = MIN_TYPING_S + 2 * MAX_WAIT_S + 5  # by then a send has been seen and the point reached
 
 DOWN_MS = 15_000  # the window calls the backend down after the socket closes and two pings fail (about 2 s)
