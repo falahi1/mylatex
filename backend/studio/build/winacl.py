@@ -1,6 +1,6 @@
 """Owner-only folders for the shared build-folder fallback (spec 5.2): the win32 security API through ctypes.
 
-Tests replace these three functions; test_config.py runs the real ones once on a temporary folder.
+Tests replace these functions; test_config.py runs the real ones once on a temporary folder.
 """
 import ctypes
 from ctypes import wintypes
@@ -11,6 +11,7 @@ _k32 = ctypes.WinDLL("kernel32", use_last_error=True)
 
 _TOKEN_QUERY = 0x0008
 _TOKEN_USER = 1  # TOKEN_INFORMATION_CLASS TokenUser
+_TOKEN_OWNER = 4  # TOKEN_INFORMATION_CLASS TokenOwner
 _SE_FILE_OBJECT = 1
 _OWNER = 0x00000001  # OWNER_SECURITY_INFORMATION
 _DACL = 0x00000004  # DACL_SECURITY_INFORMATION
@@ -54,18 +55,28 @@ def _sid_text(psid) -> str:
         _k32.LocalFree(text)
 
 
-def current_user_sid() -> str:
-    """The SID of the user this process runs as, e.g. "S-1-5-21-...-1001"."""
+def _token_sid(info_class: int) -> str:
     token = wintypes.HANDLE()
     _check(_adv.OpenProcessToken(_k32.GetCurrentProcess(), _TOKEN_QUERY, ctypes.byref(token)))
     try:
         size = wintypes.DWORD()
-        _adv.GetTokenInformation(token, _TOKEN_USER, None, 0, ctypes.byref(size))  # asks for the size
+        _adv.GetTokenInformation(token, info_class, None, 0, ctypes.byref(size))  # asks for the size
         buf = ctypes.create_string_buffer(size.value)
-        _check(_adv.GetTokenInformation(token, _TOKEN_USER, buf, size, ctypes.byref(size)))
-        return _sid_text(ctypes.c_void_p.from_buffer(buf).value)  # TOKEN_USER starts with the SID pointer
+        _check(_adv.GetTokenInformation(token, info_class, buf, size, ctypes.byref(size)))
+        return _sid_text(ctypes.c_void_p.from_buffer(buf).value)  # TOKEN_USER and TOKEN_OWNER start with it
     finally:
         _k32.CloseHandle(token)
+
+
+def current_user_sid() -> str:
+    """The SID of the user this process runs as, e.g. "S-1-5-21-...-1001"."""
+    return _token_sid(_TOKEN_USER)
+
+
+def default_owner_sid() -> str:
+    """The SID that owns what this process creates: the user, or BUILTIN\\Administrators (S-1-5-32-544) when
+    it runs elevated."""
+    return _token_sid(_TOKEN_OWNER)
 
 
 def owner_sid(path: Path) -> str:

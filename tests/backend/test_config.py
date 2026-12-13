@@ -10,6 +10,7 @@ from studio.projects.settings import resolve_settings
 
 SID = "S-1-5-21-1000-2000-3000-1001"
 HASH = hashlib.sha256(SID.encode("utf-8")).hexdigest()[:12]
+DEFAULT_OWNER = "S-1-5-32-544"  # BUILTIN\Administrators: the default owner of an elevated process's new folders
 
 
 @pytest.fixture
@@ -19,6 +20,7 @@ def fake_acl(tmp_path, monkeypatch):
     made: list = []
     owners: dict = {}
     monkeypatch.setattr(winacl, "current_user_sid", lambda: SID)
+    monkeypatch.setattr(winacl, "default_owner_sid", lambda: DEFAULT_OWNER)
     monkeypatch.setattr(winacl, "make_owner_only", made.append)
     monkeypatch.setattr(winacl, "owner_sid", lambda p: owners.get(os.path.normcase(str(p)), SID))
     return made, owners
@@ -55,7 +57,18 @@ def test_build_root_fallback_kept_when_it_is_already_ours(tmp_path, fake_acl):
     assert made == [existing]  # made owner-only again: an inherited DACL left on it is closed
 
 
+def test_build_root_fallback_owned_by_the_default_owner_is_ours(tmp_path, fake_acl):
+    # An elevated MyLaTeX (as on GitHub's runner) makes folders owned by its token's default owner, not its user.
+    made, owners = fake_acl
+    existing = tmp_path / "programdata" / "LocalLaTeXStudio" / "builds" / HASH
+    existing.mkdir(parents=True)
+    owners[os.path.normcase(str(existing))] = DEFAULT_OWNER
+    assert build_root(tmp_path / "Zoë") == (existing, "not ascii")
+    assert made == [existing]
+
+
 def test_build_root_refuses_foreign_owner(tmp_path, fake_acl):
+    # A third SID: neither the user nor the token's default owner.
     made, owners = fake_acl
     existing = tmp_path / "programdata" / "LocalLaTeXStudio" / "builds" / HASH
     existing.mkdir(parents=True)
@@ -165,6 +178,13 @@ def test_forget_leaves_build_files_when_the_fallback_is_no_longer_yours(tmp_path
     finally:
         c.close()
     assert (out / MARKER).is_file()
+
+
+def test_a_folder_this_process_makes_is_owned_by_it_for_real(tmp_path):
+    """The real win32 calls: a plain mkdir is owned by the user or, when elevated, the token's default owner."""
+    d = tmp_path / "made"
+    d.mkdir()
+    assert winacl.owner_sid(d) in (winacl.current_user_sid(), winacl.default_owner_sid())
 
 
 def test_make_owner_only_for_real(tmp_path):

@@ -49,10 +49,12 @@ _FALLBACK_REASONS = ("not ascii", "too long")
 
 
 def _is_ours(folder: Path) -> bool:
-    """A real folder (no link or junction on the way: resolve() follows any) owned by the current user."""
+    """A real folder (no link or junction on the way: resolve() follows any) owned by the current user, or by
+    the owner this process gives what it creates (BUILTIN\\Administrators when it runs elevated)."""
     try:
         return (not folder.is_symlink() and not folder.is_junction() and folder.is_dir()
-                and _same_path(folder.resolve(), folder) and winacl.owner_sid(folder) == winacl.current_user_sid())
+                and _same_path(folder.resolve(), folder)
+                and winacl.owner_sid(folder) in (winacl.current_user_sid(), winacl.default_owner_sid()))
     except OSError:
         return False
 
