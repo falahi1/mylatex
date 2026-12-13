@@ -98,7 +98,8 @@ def _every_menu(page, where: str, seen: list[str]) -> list[str]:
 def _dialog(page, where: str, seen: list[str]) -> None:
     dialog = page.get_by_role("dialog")
     expect(dialog).to_be_visible()
-    expect(dialog.get_by_text("Counting files…")).to_have_count(0)  # Delete reads the folder's size after opening
+    # Delete reads the folder's size after opening: a folder walk, which a runner's antivirus can slow past 5 s.
+    expect(dialog.get_by_text("Counting files…")).to_have_count(0, timeout=30_000)
     _check(page, where, seen)
     page.keyboard.press("Escape")
     expect(dialog).to_have_count(0)
