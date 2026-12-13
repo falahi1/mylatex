@@ -1,3 +1,5 @@
+import mimetypes
+
 import pytest
 from fastapi.testclient import TestClient
 
@@ -176,3 +178,30 @@ def test_index_open_param_needs_the_token(make_client, built):
     c = make_client(built, with_session=False)
     r = c.get("/?token=wrong&open=C%3A%5Cx", follow_redirects=False)
     assert r.status_code != 303 and "set-cookie" not in r.headers
+
+
+# What a Windows registry can do to Python's mimetypes (HKCR\.<ext> "Content Type"): on GitHub's runner the PDF
+# worker (.mjs) came back with a type a browser refuses for a module script, so no PDF was ever shown.
+_ASSETS = {"app.js": "text/javascript", "pdf.worker.mjs": "text/javascript", "index.css": "text/css",
+           "font.woff": "font/woff", "font.woff2": "font/woff2", "icon.svg": "image/svg+xml"}
+
+
+@pytest.fixture
+def wrong_registry_types(monkeypatch):
+    mimetypes.init()
+    for ext in (".js", ".mjs", ".css", ".woff", ".woff2", ".svg", ".html", ".htm"):
+        monkeypatch.setitem(mimetypes.types_map, ext, "text/plain")
+
+
+@pytest.mark.parametrize("name", list(_ASSETS))
+def test_assets_have_their_type_whatever_the_registry_says(make_client, built, wrong_registry_types, name):
+    assert mimetypes.guess_type(name)[0] == "text/plain"  # the stand-in registry is in effect
+    (built / "assets" / name).write_bytes(b"x")
+    r = make_client(built).get(f"/assets/{name}")
+    assert r.status_code == 200
+    assert r.headers["content-type"].split(";")[0] == _ASSETS[name]
+
+
+def test_index_is_html_whatever_the_registry_says(make_client, built, wrong_registry_types):
+    r = make_client(built).get("/")
+    assert r.headers["content-type"].split(";")[0] == "text/html"

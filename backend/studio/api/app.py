@@ -15,9 +15,10 @@ from urllib.parse import quote
 from fastapi import FastAPI, Request, WebSocket
 from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
+from starlette.datastructures import Headers
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import FileResponse, PlainTextResponse, RedirectResponse
-from starlette.staticfiles import StaticFiles
+from starlette.staticfiles import NotModifiedResponse, StaticFiles
 from starlette.websockets import WebSocketDisconnect
 
 from studio.agent.live import LiveWindows
@@ -56,12 +57,26 @@ _WINDOW_ID = re.compile(r"[A-Za-z0-9_-]{1,64}")
 _HTTP_CODES = {400: "invalid_request", 404: "not_found", 405: "method_not_allowed"}
 
 
+# The interface's own file types, fixed: Python's mimetypes also reads the Windows registry, which can map .mjs or
+# .js to a type a browser refuses for a module script (the PDF worker then never loads).
+_ASSET_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".svg": "image/svg+xml",
+                ".woff": "font/woff", ".woff2": "font/woff2"}
+
+
 class _LateStaticFiles(StaticFiles):
     """Starlette checks that the folder exists on every request; here it may appear after start-up (404 until then)."""
 
     async def check_config(self) -> None:
         # Skipping the check is what makes a missing folder answer 404 instead of failing the request.
         pass
+
+    def file_response(self, full_path, stat_result, scope, status_code=200):
+        # Starlette's own, with the media type taken from _ASSET_TYPES before the registry-fed guess.
+        media_type = _ASSET_TYPES.get(Path(full_path).suffix.lower())
+        response = FileResponse(full_path, status_code=status_code, stat_result=stat_result, media_type=media_type)
+        if self.is_not_modified(response.headers, Headers(scope=scope)):
+            return NotModifiedResponse(response.headers)
+        return response
 
 
 WATCHDOG_INTERVAL_S = 1.0
@@ -309,7 +324,7 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
         index_file = frontend_dir / "index.html"
         if index_file.is_file():
             # Re-checked on every load, so a window opened after an update gets the new interface.
-            return FileResponse(index_file, headers={"Cache-Control": "no-cache"})
+            return FileResponse(index_file, media_type="text/html", headers={"Cache-Control": "no-cache"})
         return PlainTextResponse("The interface isn't built. Run setup.cmd.")
 
     @app.get("/favicon.svg")
