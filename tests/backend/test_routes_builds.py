@@ -614,7 +614,7 @@ def test_clean_clears_only_marked_subfolders(client, pid, paths, fake_build):
     assert names(slug_dir / "sub") == [MARKER] and (slug_dir / "other" / "mine.txt").exists()
 
 
-def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid, paths, fake_build):
+def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid, paths, fake_build, app):
     finished_build(client, pid)
     fake_build.block = True
     running = client.post(f"/api/v1/projects/{pid}/builds", json={}).json()["build_id"]
@@ -626,6 +626,9 @@ def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid
     finally:
         fake_build.block = False
         wait_build(client, running)
+        end = time.monotonic() + 10  # the row turns terminal before the worker lets the build go
+        while app.state.builds.busy() and time.monotonic() < end:
+            time.sleep(0.01)
     assert client.post(f"/api/v1/projects/{pid}/clean").status_code == 204
 
 
