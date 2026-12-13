@@ -16,6 +16,7 @@ pytestmark = pytest.mark.tex
 
 API = "/api/v1"
 BUILD_WAIT_S = 180
+FIRST_SCREEN_MS = 30_000  # the first page load on a busy runner, as the kill and restore tests allow
 COMBOS = [(w, h, s, 100) for (w, h) in ((1024, 768), (1366, 768)) for s in (1.0, 1.25, 1.5)] + [
     (1024, 768, 1.0, 150), (1366, 768, 1.0, 150)]
 
@@ -113,7 +114,11 @@ def test_nothing_outside_the_window(studio, edge_factory, tmp_path, w, h, s, ui)
     try:
         _walk(page, seen)
     except Exception as e:  # a step that can't go on: still report the faults found before it
-        pytest.fail("\n".join([*seen, f"stopped: {e}"]))
+        try:  # and what the page showed; a dead page must not hide the error above
+            shown = f"{page.url}: {page.inner_text('body', timeout=2_000)[:800]!r}"
+        except Exception as read_error:
+            shown = f"(the page could not be read: {read_error})"
+        pytest.fail("\n".join([*seen, f"stopped: {e}", f"page showed {shown}"]))
     assert seen == [], "\n".join(seen)
 
 
@@ -121,7 +126,7 @@ def _walk(page, seen: list[str]) -> None:
     """Every screen, menu and dialog in turn; each fault goes into seen."""
     # 1. The project list, and every row's menu (the last row's opens nearest the bottom edge).
     rows = page.locator("tr[data-id]")
-    expect(rows).to_have_count(PROJECTS)
+    expect(rows).to_have_count(PROJECTS, timeout=FIRST_SCREEN_MS)
     # The list scrolls, and the draft's row (with its hidden "unsaved, draft kept" label) is below the fold.
     assert "lab-notes" in rows.last.inner_text()
     assert rows.last.evaluate("(r) => r.getBoundingClientRect().top >= r.closest('table').parentElement"
