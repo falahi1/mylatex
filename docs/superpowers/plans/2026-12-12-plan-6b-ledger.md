@@ -31,8 +31,11 @@ The limit is 6.0 s. Every run prints one line, for example `Typing lost when kil
 |---|---|---|---|
 | This laptop | 4.8 to 5.0 s | 4.9 to 5.0 s | 0.0 s |
 | GitHub runner, cloud runs 1 and 2 | 4.9 s | 4.9 s | 0.0 s |
+| GitHub runner, cloud run 3 | not read (the job log needs a sign-in) | not read | not read |
+| This laptop, after the three-key change (3 runs) | 4.8 s, 4.8 s, 4.8 s | 4.8 s, 4.8 s, 4.8 s | 0.0 s |
 
 - These are worst-case figures by design, not typical ones (ruling in Task 6): about 5 s is the draft sender's `MAX_WAIT_MS`. A first version killed at seeded random points, which always fell just after a send and so measured only the low end (0.7 to 1.0 s); it was replaced.
+- Final fix pass: the kill now lands three keys (0.3 s) before the forced send instead of two, so the figure reads about 0.1 s lower than before. The margin of 0.1 to 0.2 s could flake on a loaded runner, and the `browser` job gates releases: `release.yml` calls `checks.yml` as a reusable workflow and the publish job needs all of it.
 - The backend scenario asserts a loss of exactly 0.0 s, with a bounded poll of the backend's draft (review fix; before it only asserted at most 6.0 s).
 - The browser scenario aborts the window's `/api` requests at the kill point, because Edge takes about 1 s to die.
 
@@ -52,7 +55,7 @@ Found by the browser tests locally:
 | A missing-folder row hid "Remove from list…"; the project list's header ran past the right edge at a 683 px layout; the editor banner wrapped one letter per line at 683x512 with the files panel open. Fixed by the user's three decisions (below). | `4105134` |
 | A project row's visually hidden label (position absolute) escaped the list's scroll area, so the window could scroll with a long list; Escape closing the files drawer dropped focus to the page. | `3156e18` |
 
-Found only on the runner (three CI-only bugs, each fixed and covered by a test):
+Found only on the runner (two app bugs and two test waits, each fixed and covered by a test):
 
 1. The interface's `.mjs` and `.js` files were served with the type from the Windows registry, so on the runner the PDF.js module worker failed ("The PDF could not be shown") and every test that needs the PDF failed. Any Windows machine with such a registry entry would never have shown a PDF. Fixed with a fixed asset type table (`.js` and `.mjs` as `text/javascript`, `.css`, `.svg`, `.woff`, `.woff2`, and `text/html` for the index) in `_LateStaticFiles.file_response`. Commit `e341c81`.
 2. A folder made by an elevated (administrator) MyLaTeX is owned by Administrators, the token's default owner, not by the user, so the new `links` folder was refused as "not the user's" and 16 backend tests failed. `_is_ours` now also accepts the token's default owner (`winacl.default_owner_sid`). A folder owned by another non-administrator user is still refused. The ProgramData fallback was unaffected, because it sets the owner explicitly. Commits `206f6f5` and `5cf9693` (the real, unpatched test now asserts `_is_ours`).
@@ -91,18 +94,18 @@ Found only on the runner (three CI-only bugs, each fixed and covered by a test):
 - Plain `pytest -q` does not exclude `browser` (the default `addopts` is unchanged), so it needs Edge. The fast set excludes it explicitly.
 - The backend-kill test overwrites the real Windows clipboard on the machine it runs on.
 - The frontend run once showed one failing test (unidentified) in a first run of three; the other two runs passed 429 of 429. Frontend unit tests sometimes hit their 5 s timeout under load on this laptop (SettingsScreen, ConflictView; pre-existing).
-- Replay scripts: private commits reached the public repository through four replay scripts (13 commits, then 4, then 1, then this ledger's one).
+- Replay scripts: private commits reached the public repository through four replay scripts (12 commits, then 4, then 1, then this ledger's one).
 
-## Deferred minor findings (to triage at the final whole-branch review)
+## Deferred minor findings (triaged at the final whole-branch review: all left as follow-up, except the Task 6 worst-point margin, which was fixed)
 
 Task 1
 - The "held briefly" tests release the lock at 0.3 s, and the first retry that can succeed is at 0.35 s; the 0.75 s retry still covers a late timer. Only the output rename path is exercised by the no-retry test (the helper is shared).
 
 Task 2
 - Two backends of one user with non-ASCII `--data-dir` share the ProgramData `links` folder; one's start-up sweep can break the other's running build (no data loss; the builds fallback shares the same way).
-- The "still unreachable" message names the part from the original working folder, not from the linked one (`manager.py` near line 619).
+- The "still unreachable" message names the part from the original working folder, not from the linked one (in `manager.py`, where the "still unreachable" message is made).
 - No tests for `paths.links` being None in `_prepare`, an end-to-end mismatch giving `infrastructure_error`, or the cancel path.
-- An extended-length local path (`\\?\C:\...`) is refused as a network path (`links.py` near line 52); the result is today's message.
+- An extended-length local path (`\\?\C:\...`) is refused as a network path (the network check in `make_link`, `links.py`); the result is today's message.
 
 Task 3
 - The `studio` fixture starts the server in `Studio.__init__`; a failure after `start_server` returns leaks the server.
@@ -128,7 +131,7 @@ Task 5
 - J3 cannot see a native MiKTeX window and relies on the synchronous install and the dialog count; the dependencies of the third candidate package (dashrule) are unconfirmed.
 
 Task 6
-- Gate flake risk: the worst-point margin is about 0.1 s plus the interval minus the observation lag (`test_kill.py` near lines 126 and 170); it fails loudly near line 175 under load. Option: derive the first send time from the PUT body's content length.
+- Fixed in the final fix pass: the worst-point margin (`KILL_AFTER_SEND_S`) was two keys early, about 0.1 to 0.2 s, and could flake now that the `browser` job gates releases; it is now three keys early (about 0.3 s). Option not taken: derive the first send time from the PUT body's content length.
 - "None survived" counts from the first character (understates by at most 0.1 s).
 - The CRLF normalisation of the clipboard could hide an app regression to `\r\n` (it needs a comment).
 - A scenario that fails before `_measure` prints no figure (could print "not measured").
@@ -144,6 +147,10 @@ Task 8 and the cloud fixes
 - The replay script breaks on a path argument containing a closing parenthesis (`echo %PUB%` inside `if` blocks), and a failed replay leaves a half-built branch (the failure message gives the reset hint only after the base is known).
 - No text check in `test_wrappers.py` for `MYLATEX_TEST_NO83_DIR` or the Edge step.
 - The default-owner case is tested through `build_root` but not through `usable_build_folder` or `make_link` (covered once the real test calls `_is_ours`, which it now does).
+
+## Open follow-ups
+
+- A `links` folder created by an elevated run is owned by Administrators and is refused by later non-elevated runs. Non-ANSI projects on drives without 8.3 names then fall back to today's `path_not_reachable`. No data is lost.
 
 ## Accepted
 
