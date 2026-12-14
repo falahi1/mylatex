@@ -589,7 +589,9 @@ test("settings: trust choices with the shell escape warning", async () => {
   expect(api.keys()).not.toContain("PATCH /projects/p1");
 
   await user.click(apply);
-  expect(api.calls.filter((c) => c.key === "PATCH /projects/p1")).toEqual([{ key: "PATCH /projects/p1", body: { trust: "trusted_shell" } }]);
+  await waitFor(() =>
+    expect(api.calls.filter((c) => c.key === "PATCH /projects/p1")).toEqual([{ key: "PATCH /projects/p1", body: { trust: "trusted_shell" } }]),
+  );
   await waitFor(() => expect(apply).toBeDisabled());
   expect(within(trust).getByRole("radio", { name: /^Trusted with shell escape/ })).toBeChecked();
 });

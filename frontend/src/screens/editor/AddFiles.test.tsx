@@ -59,7 +59,7 @@ test("add files: one clash question for the batch", async () => {
   });
   drop(await screen.findByRole("tree", { name: "Project files" }), [png("a.png"), png("b.png"), png("c.png")]);
   const dialog = await screen.findByRole("dialog", { name: /a\.png/ });
-  expect(within(dialog).getByRole("button", { name: "Skip" })).toHaveFocus(); // nothing destructive by default
+  await waitFor(() => expect(within(dialog).getByRole("button", { name: "Skip" })).toHaveFocus()); // nothing destructive by default
   await user.click(within(dialog).getByRole("checkbox", { name: "Apply to all remaining clashes" }));
   await user.click(within(dialog).getByRole("button", { name: "Replace" }));
   await waitFor(() => expect(notices()).toEqual(["1 added, 2 replaced"]));
