@@ -161,6 +161,7 @@ API_ROUTES = [
     ("POST", "/api/v1/projects/{id}/relink"),
     ("POST", "/api/v1/projects/{id}/rename"),
     ("POST", "/api/v1/projects/{id}/duplicate"),
+    ("POST", "/api/v1/projects/{id}/watch"),
     ("GET", "/api/v1/projects/{id}/stats"),
     ("DELETE", "/api/v1/projects/{id}"),
     ("GET", "/api/v1/projects/{id}/analysis/roots"),
