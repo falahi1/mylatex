@@ -205,6 +205,8 @@ export function TopBar({
           </Button>
           <Menu
             label="Compile options"
+            disabled={down}
+            triggerTitle={down ? PAUSED : undefined}
             align="start"
             items={cleanItems}
             triggerClassName={styles.chevron}

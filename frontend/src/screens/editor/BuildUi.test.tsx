@@ -96,6 +96,14 @@ test("build ui: Compile is disabled with an explanation while the app is down", 
   expect(compile).toHaveAttribute("title", "Saving and compiling are paused while the app reconnects.");
 });
 
+test("top bar: Compile options is disabled with the paused tooltip while disconnected", async () => {
+  await open();
+  act(() => useConnection.setState({ state: "down" }));
+  const options = screen.getByRole("button", { name: "Compile options" });
+  expect(options).toBeDisabled();
+  expect(options).toHaveAttribute("title", "Saving and compiling are paused while the app reconnects.");
+});
+
 test("build ui: the bottom panel opens to about 6 rows on failure unless resized by the user", async () => {
   await open();
   expect(panel()).toHaveStyle({ height: "104px" });

@@ -59,3 +59,30 @@ test("menu: opens above its trigger when it would pass the bottom edge", async (
   expect(menu.top).toBeGreaterThanOrEqual(0);
   rect.mockRestore();
 });
+
+test("menu: a disabled trigger can't open the menu", async () => {
+  const user = userEvent.setup();
+  render(<Menu label="Actions" disabled triggerTitle="Paused" items={[{ label: "One", onSelect: () => {} }]} />);
+  const trigger = screen.getByRole("button", { name: "Actions" });
+  expect(trigger).toBeDisabled();
+  expect(trigger).toHaveAttribute("title", "Paused");
+  await user.click(trigger);
+  expect(screen.queryByRole("menu")).not.toBeInTheDocument();
+});
+
+test("menu: the open menu is limited to the window's height and scrolls", async () => {
+  const user = userEvent.setup();
+  // jsdom has no scrollIntoView.
+  const scroll = vi.fn();
+  HTMLElement.prototype.scrollIntoView = scroll;
+  render(<Menu label="Actions" items={[{ label: "One", onSelect: () => {} }, { label: "Two", onSelect: () => {} }]} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const menu = screen.getByRole("menu");
+  expect(menu.style.maxHeight).toBe(`${window.innerHeight - 8}px`);
+  expect(getComputedStyle(menu).overflowY).toBe("auto");
+  await user.keyboard("{ArrowDown}");
+  const two = screen.getByRole("menuitem", { name: "Two" });
+  expect(scroll).toHaveBeenCalledWith({ block: "nearest" });
+  expect(scroll.mock.contexts).toContain(two);
+  Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
+});

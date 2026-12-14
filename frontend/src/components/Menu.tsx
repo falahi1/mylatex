@@ -19,6 +19,9 @@ interface MenuProps {
   align?: "start" | "end";
   /** 0 by default; -1 keeps the trigger out of the tab order inside a roving-focus widget. */
   triggerTabIndex?: number;
+  /** The trigger can't be opened; triggerTitle says why. */
+  disabled?: boolean;
+  triggerTitle?: string;
 }
 
 /** The CSS zoom in force on el (1 where the browser doesn't report it, as in tests). */
@@ -26,9 +29,9 @@ function zoomOf(el: HTMLElement): number {
   return el.currentCSSZoom || 1;
 }
 
-export function Menu({ items, label, triggerContent, triggerClassName, align = "end", triggerTabIndex }: MenuProps) {
+export function Menu({ items, label, triggerContent, triggerClassName, align = "end", triggerTabIndex, disabled, triggerTitle }: MenuProps) {
   const [open, setOpen] = useState(false);
-  const [pos, setPos] = useState<{ top: number; right?: number; left?: number }>({ top: 0, right: 0 });
+  const [pos, setPos] = useState<{ top: number; right?: number; left?: number; maxHeight?: number }>({ top: 0, right: 0 });
   const trigger = useRef<HTMLButtonElement>(null);
   const popup = useRef<HTMLDivElement>(null);
 
@@ -38,7 +41,8 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
       // ui.scale is CSS zoom on the root: rectangles are in window pixels, the menu's top/left/right in zoomed ones.
       const r = t.getBoundingClientRect();
       const z = zoomOf(t);
-      setPos({ top: (r.bottom + 2) / z, ...(align === "start" ? { left: r.left / z } : { right: (window.innerWidth - r.right) / z }) });
+      // A tall menu scrolls inside the window; calc(100vh) would be scaled by the zoom, so the limit is set here.
+      setPos({ maxHeight: (window.innerHeight - 8) / z, top: (r.bottom + 2) / z, ...(align === "start" ? { left: r.left / z } : { right: (window.innerWidth - r.right) / z }) });
     }
     setOpen(true);
   }
@@ -58,7 +62,7 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
       top = above >= edge ? above : Math.max(edge, window.innerHeight - edge - m.height);
     }
     const z = zoomOf(el);
-    if (left !== m.left || top !== m.top) setPos({ top: top / z, left: left / z });
+    if (left !== m.left || top !== m.top) setPos((p) => ({ maxHeight: p.maxHeight, top: top / z, left: left / z }));
   }, [open]);
 
   useEffect(() => {
@@ -82,7 +86,9 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
     const at = buttons.indexOf(document.activeElement as HTMLElement);
     const go = (i: number) => {
       e.preventDefault();
-      buttons[(i + buttons.length) % buttons.length]?.focus();
+      const next = buttons[(i + buttons.length) % buttons.length];
+      next?.focus();
+      next?.scrollIntoView?.({ block: "nearest" });
     };
     if (e.key === "ArrowDown") go(at + 1);
     else if (e.key === "ArrowUp") go(at < 0 ? -1 : at - 1);
@@ -104,6 +110,8 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
         className={[triggerContent ? styles.wide : styles.trigger, triggerClassName].filter(Boolean).join(" ")}
         tabIndex={triggerTabIndex}
         aria-label={label}
+        disabled={disabled}
+        title={triggerTitle}
         aria-haspopup="menu"
         aria-expanded={open}
         onClick={() => (open ? close(false) : show())}
@@ -123,7 +131,7 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
             className={styles.menu}
             role="menu"
             aria-label={label}
-            style={pos}
+            style={{ ...pos, overflowY: "auto" }}
             onKeyDown={onKeyDown}
           >
             {items.map((item, i) =>
