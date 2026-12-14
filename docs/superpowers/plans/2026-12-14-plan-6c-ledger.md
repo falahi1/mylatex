@@ -5,7 +5,7 @@ Branch `plan-6c-release-check` (public branch of the same name), base `eade41a`.
 
 Plan 6c adds one command, `.venv\Scripts\python scripts\release_check.py`, run from PowerShell on the maintainer's laptop before tagging a release. It runs what the cloud cannot: the whole suite against this laptop's MiKTeX, and the opt-in tests that touch real things.
 
-Status: built, not yet run in full. The script's backend and OneDrive parts were never run during the work, because they use the real Recycle Bin and the real OneDrive. The final whole-branch review and the first real run are still to come.
+Status: built and reviewed, not yet run in full. The script's backend and OneDrive parts were never run during the work, because they use the real Recycle Bin and the real OneDrive. The first real run is still to come. Fast set after the final fix wave: 1759 passed, 2 skipped.
 
 ## What was built
 
@@ -46,6 +46,26 @@ At Task 4:
 | `f8a89c4` | Task 2: parts and report |
 | `f603b4a` | Task 2 fix: a crashed part is never skipped, no stale results file |
 | `7d174c4` | Task 3: `release_check.py` runs the check; `releasing.md` requires it |
+| `42ca8ef` | Task 4: this ledger and the project status |
+| `5023030` | Final-review fixes (below) |
+
+## Final whole-branch review
+
+Verdict: ready to merge with fixes. The reviewer checked the real integration points with cheap runs, none of which touched the Recycle Bin, OneDrive or MiKTeX:
+
+- The real frontend command, through `npm.CMD` and `run_part`, limited to one test file: Vitest 5.1 wrote the JUnit file at the given path, and the part came out PASS.
+- `--collect-only` for each pytest part: the command line's `-m` replaces the one in `addopts`; the backend part collects 1882 tests including both Recycle Bin tests and no package-install test; the browser part 25 (26 with `--run-miktex-install`, the extra one is J3); the OneDrive part 1.
+- The typing-loss line is printed under `-q`, at the start of a line.
+- `_kill_tree` ends the whole `cmd.exe` and node tree of an npm part.
+- The private and public `main` trees were identical.
+
+Fixed in `5023030` (one fix wave, re-reviewed):
+
+- Important: Ctrl+C during the interface build or the frontend tests hung. Node exited, but `cmd.exe` (running `npm.CMD`) waited at its "Terminate batch job (Y/N)?" prompt on the console's input, so the script never saw the end of the output and never killed the tree. The children now get no console input (`stdin=DEVNULL`); the reviewer reproduced the hang and saw the fix end the part 0.2 s after Ctrl+C.
+- Important: the pytest logs had doubled line ends (`\r\r\n`). The log file is now written with `newline=""`.
+- Child output that is not UTF-8 (Python children write the ANSI code page in a normal PowerShell) is decoded with the computer's own code page instead of showing replacement characters.
+- The spec's anti-goal no longer mentions the real-project list.
+- The tree comparison's result is printed at once after the header, so a mismatch can be stopped and mirrored before the 35-minute run.
 
 ## Checks made
 
@@ -62,7 +82,7 @@ Not yet run. To fill in after the user's run with the controller, before merging
 
 ## Deferred minor findings
 
-Not triaged yet. The final whole-branch review will decide, for each, whether to fix it or leave it as follow-up.
+Triaged at the final whole-branch review: all left as follow-up, except the log line ends (Task 2, fixed in `5023030`). Added there: a Ctrl+C outside `run_part` (at the moment a child starts, while reading JUnit, between parts) gives a traceback with no report; on the console (not in the log) a line from a Python child can still show a doubled line end.
 
 Task 1
 - `git -C` on a plain folder inside another repository returns that repository's tree. The fix is to check `--show-toplevel`.
@@ -71,7 +91,7 @@ Task 1
 - The test repository's commit does not set `-c commit.gpgsign=false`.
 
 Task 2
-- The log file is opened without `newline=""`, so a line ending can become `\r\r\n`.
+- (Fixed in `5023030`.) The log file was opened without `newline=""`, so line ends became `\r\r\n`.
 - An exception other than `KeyboardInterrupt` inside the output loop leaves the child running (no kill).
 - A second Ctrl+C during the wait after the kill escapes as a bare traceback.
 - The `proc.wait()` interrupt path is untested.
@@ -87,5 +107,4 @@ Task 3
 ## Open follow-ups
 
 - The first real run, then fill in the section above.
-- The public replay script, after the final review.
 - Merging and every push are the user's.
