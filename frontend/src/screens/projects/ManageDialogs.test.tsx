@@ -13,7 +13,7 @@ const noop = () => {};
 const thesis = project({ id: "p1", name: "thesis", path: "C:\\Users\\a\\LaTeX\\thesis", output_slug: "thesis-1" });
 
 beforeEach(() => {
-  useProjects.setState({ projects: [thesis], loaded: true, tex: null, texChecking: false, drafts: {}, lastBuild: {}, current: null });
+  useProjects.setState({ projects: [thesis], loaded: true, tex: null, texChecking: false, texError: null, drafts: {}, lastBuild: {}, current: null });
   useConnection.getState().reportSuccess();
   useSettings.setState({
     values: { "general.output_root": { value: "C:\\Users\\a\\AppData\\Local\\LocalLaTeXStudio\\builds", source: "default" as const } },

@@ -20,7 +20,9 @@ function Tools() {
   useEffect(() => {
     if (!useProjects.getState().tex) void useProjects.getState().loadTex().catch(() => {});
   }, []);
-  if (!tex) return <p className={styles.help}>Checking TeX…</p>;
+  const checking = useProjects((s) => s.texChecking);
+  const texError = useProjects((s) => s.texError);
+  if (!tex) return <p className={styles.help}>{texError && !checking ? `Couldn't check TeX: ${texError}` : "Checking TeX…"}</p>;
   return (
     <table className={styles.tools} aria-label="TeX tools">
       <thead>

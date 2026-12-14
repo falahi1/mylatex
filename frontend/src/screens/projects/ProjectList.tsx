@@ -270,8 +270,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
 
       <footer className={styles.statusBar}>
         <span className={styles.tex} role="status">
-          {s.texChecking || !s.tex ? (
+          {s.texChecking || (!s.tex && !s.texError) ? (
             "Checking TeX…"
+          ) : !s.tex ? (
+            <span title={s.texError ?? undefined}>Couldn't check TeX</span>
           ) : s.tex.ready ? (
             <>TeX ready: {texSummary(s.tex)}</>
           ) : (

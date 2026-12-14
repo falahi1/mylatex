@@ -10,7 +10,7 @@ import { project } from "../test/fixtures";
 const tex = { tools: {}, package_db_ok: true, ready: true, auto_install: "never" };
 
 beforeEach(() => {
-  useProjects.setState({ projects: [], loaded: false, tex: null, texChecking: false, drafts: {}, lastBuild: {}, current: null });
+  useProjects.setState({ projects: [], loaded: false, tex: null, texChecking: false, texError: null, drafts: {}, lastBuild: {}, current: null });
   useConnection.getState().reportSuccess();
 });
 afterEach(() => {
@@ -62,6 +62,17 @@ test("projects store: switching to a project in this window runs the drafts chec
   expect(useProjects.getState().current).toBe("p2");
   expect(useEditor.getState().tabs).toMatchObject([{ path: "a.tex", text: "A mine\n", unsaved: true, state: "normal" }]);
   useEditor.getState().leave();
+});
+
+test("projects store: a failed TeX check records its message and a later success clears it", async () => {
+  mockApi({ "GET /tex/status": () => new Response(JSON.stringify({ code: "boom", message: "Network error" }), { status: 500 }) });
+  await expect(useProjects.getState().loadTex()).rejects.toThrow("Network error");
+  expect(useProjects.getState().texError).toBe("Network error");
+  expect(useProjects.getState().texChecking).toBe(false);
+
+  mockApi({ "GET /tex/status?refresh=true": tex });
+  await useProjects.getState().recheckTex();
+  expect(useProjects.getState().texError).toBeNull();
 });
 
 test("projects store: pin patches the project", async () => {

@@ -24,7 +24,7 @@ function names() {
 }
 
 beforeEach(() => {
-  useProjects.setState({ projects: [], loaded: false, tex: null, texChecking: false, drafts: {}, lastBuild: {}, current: null });
+  useProjects.setState({ projects: [], loaded: false, tex: null, texChecking: false, texError: null, drafts: {}, lastBuild: {}, current: null });
   useConnection.getState().reportSuccess();
 });
 afterEach(() => {
@@ -234,6 +234,15 @@ test("project list: TeX status bar shows ready, checking, or the missing tool wi
   // The "Can't compile" banner, under the header, has its own Re-check.
   expect(screen.getByText(/Can't compile: Perl not found/)).toBeInTheDocument();
   expect(screen.getByText("1 project")).toBeInTheDocument();
+});
+
+test("project list: a failed TeX check says Couldn't check TeX, and Re-check stays enabled", async () => {
+  mockApi(routes({ "GET /tex/status": () => new Response(JSON.stringify({ code: "boom", message: "Network error" }), { status: 500 }) }));
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  const status = await screen.findByText("Couldn't check TeX");
+  expect(status).toHaveAttribute("title", "Network error");
+  expect(screen.queryByText("Checking TeX…")).not.toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Re-check" })).toBeEnabled();
 });
 
 test("project list: shows build state, restricted badge and unsaved text", async () => {

@@ -81,7 +81,7 @@ function fakeCanvas(installed: string[]) {
 }
 
 beforeEach(() => {
-  useProjects.setState({ projects: [project()], current: "p1", loaded: true, tex: readyTex, texChecking: false, drafts: {}, lastBuild: {} });
+  useProjects.setState({ projects: [project()], current: "p1", loaded: true, tex: readyTex, texChecking: false, texError: null, drafts: {}, lastBuild: {} });
   useSettings.setState({ values: {}, project: null });
   useConnection.getState().reportSuccess();
 });
@@ -534,6 +534,13 @@ test("settings: the package list says Checking TeX… until the status has come"
   const list = await screen.findByRole("group", { name: "Package list" });
   expect(list).toHaveTextContent("Checking TeX…");
   expect(list).not.toHaveTextContent("No MiKTeX found");
+});
+
+test("settings: TeX section says Couldn't check TeX when the check failed", async () => {
+  useProjects.setState({ tex: null });
+  mockApi(routes({ "GET /tex/status": () => new Response(JSON.stringify({ code: "boom", message: "Network error" }), { status: 500 }) }));
+  render(<SettingsScreen scope="all" section="tex" onBack={noop} />);
+  expect(await screen.findByText("Couldn't check TeX: Network error")).toBeInTheDocument();
 });
 
 test("settings: save automatically and compile automatically are not available yet", async () => {

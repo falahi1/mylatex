@@ -13,6 +13,8 @@ interface ProjectsStore {
   loaded: boolean;
   tex: TexStatus | null;
   texChecking: boolean;
+  /** Why the last TeX check failed; null when it worked or none has run. */
+  texError: string | null;
   /** Unsaved drafts per project id. */
   drafts: Record<string, number>;
   /** Newest build per project id; null when the project was never built. */
@@ -39,6 +41,8 @@ interface ProjectsStore {
   revealOutput: (id: string) => Promise<void>;
 }
 
+const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
+
 function replace(list: ProjectOut[], p: ProjectOut): ProjectOut[] {
   return list.map((x) => (x.id === p.id ? p : x));
 }
@@ -53,6 +57,7 @@ export const useProjects = create<ProjectsStore>((set) => ({
   loaded: false,
   tex: null,
   texChecking: false,
+  texError: null,
   drafts: {},
   lastBuild: {},
   current: null,
@@ -78,7 +83,10 @@ export const useProjects = create<ProjectsStore>((set) => ({
   loadTex: async () => {
     set({ texChecking: true });
     try {
-      set({ tex: await api.get<TexStatus>("/tex/status") });
+      set({ tex: await api.get<TexStatus>("/tex/status"), texError: null });
+    } catch (e) {
+      set({ texError: messageOf(e) });
+      throw e;
     } finally {
       set({ texChecking: false });
     }
@@ -88,7 +96,10 @@ export const useProjects = create<ProjectsStore>((set) => ({
   recheckTex: async () => {
     set({ texChecking: true });
     try {
-      set({ tex: await api.get<TexStatus>("/tex/status?refresh=true") });
+      set({ tex: await api.get<TexStatus>("/tex/status?refresh=true"), texError: null });
+    } catch (e) {
+      set({ texError: messageOf(e) });
+      throw e;
     } finally {
       set({ texChecking: false });
     }

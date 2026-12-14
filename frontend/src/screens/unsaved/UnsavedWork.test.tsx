@@ -32,7 +32,7 @@ const check = (path: string, action: DraftCheck["action"], content = "text"): Dr
 });
 
 beforeEach(() => {
-  useProjects.setState({ projects: [], loaded: true, tex: null, texChecking: false, drafts: {}, lastBuild: {}, current: null });
+  useProjects.setState({ projects: [], loaded: true, tex: null, texChecking: false, texError: null, drafts: {}, lastBuild: {}, current: null });
   useConnection.getState().reportSuccess();
 });
 afterEach(() => {
