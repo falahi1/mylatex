@@ -3,6 +3,7 @@ git except on a throwaway repository made in tmp_path."""
 import importlib.util
 import re
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -81,3 +82,184 @@ def test_compare_trees_different_names_both():
 def test_compare_trees_public_unreadable():
     o = rc.compare_trees("a" * 40, Path("pub"), None)
     assert o.status == "FAIL" and "pub" in o.note and "--public" in o.note
+
+
+# ---------------------------------------------------------------- parts and results
+
+def test_build_parts_commands(tmp_path):
+    parts = rc.build_parts("py", "npm", tmp_path, False)
+    assert [p.name for p in parts] == ["interface build", "frontend tests", "backend tests", "browser tests",
+                                       "OneDrive test"]
+    build, front, back, browser, onedrive = parts
+    assert build.command == ["npm", "--prefix", "frontend", "run", "build"] and build.junit is None
+    assert front.command[:5] == ["npm", "--prefix", "frontend", "test", "--"]
+    assert f"--outputFile.junit={tmp_path / 'frontend.xml'}" in front.command
+    assert back.command[:3] == ["py", "-m", "pytest"]
+    assert "-m" in back.command and "not browser and not onedrive" in back.command
+    assert "--run-recycle-bin" in back.command and "--run-miktex-install" not in back.command
+    assert back.junit == tmp_path / "backend.xml"
+    assert browser.command[browser.command.index("-m", 3) + 1] == "browser"
+    assert "--run-onedrive" in onedrive.command and "--run-miktex-install" not in onedrive.command
+    with_install = rc.build_parts("py", "npm", tmp_path, True)
+    for before, after in zip(parts, with_install):
+        has = "--run-miktex-install" in after.command
+        assert has == (after.name in ("backend tests", "browser tests"))
+        assert [c for c in after.command if c != "--run-miktex-install"] == before.command
+
+
+def _write(path, text):
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def test_read_junit_pytest_and_vitest_shapes(tmp_path):
+    py = _write(tmp_path / "py.xml",
+                '<testsuites><testsuite tests="3" failures="1" errors="0" skipped="1">'
+                '<testcase classname="tests.backend.test_a" name="test_b"><failure message="x"/></testcase>'
+                '<testcase classname="tests.backend.test_a" name="test_c"/>'
+                '<testcase classname="tests.backend.test_a" name="test_d"><skipped message="why"/></testcase>'
+                '</testsuite></testsuites>')
+    assert rc.read_junit(py) == rc.JunitResult(3, 1, 0, 1, ["tests.backend.test_a::test_b"])
+    vt = _write(tmp_path / "vt.xml",
+                '<testsuites><testsuite tests="2" failures="0" errors="0" skipped="0"/>'
+                '<testsuite tests="5" failures="1" errors="1" skipped="2">'
+                '<testcase classname="f.test.ts" name="t1"><error/></testcase></testsuite></testsuites>')
+    assert rc.read_junit(vt) == rc.JunitResult(7, 1, 1, 2, ["f.test.ts::t1"])
+
+
+def test_read_junit_missing_or_broken(tmp_path):
+    assert rc.read_junit(tmp_path / "missing.xml") is None
+    assert rc.read_junit(_write(tmp_path / "bad.xml", "<testsuites")) is None
+
+
+def _part(junit=Path("x.xml")):
+    return rc.Part("backend tests", ["x"], junit)
+
+
+def test_judge_no_results_file():
+    o = rc.judge(_part(), 1, 3.0, None)
+    assert o.status == "FAIL" and o.note == "no results file"
+
+
+def test_judge_no_junit_part_uses_exit_code():
+    assert rc.judge(_part(None), 0, 1.0, None).status == "PASS"
+    o = rc.judge(_part(None), 2, 1.0, None)
+    assert o.status == "FAIL" and o.note == "exit code 2"
+
+
+def test_judge_all_skipped_and_exit_5():
+    o = rc.judge(_part(), 0, 1.0, rc.JunitResult(1, 0, 0, 1, [], "OneDrive isn't running"))
+    assert o.status == "SKIP" and o.counts == "1 skipped" and o.note == "OneDrive isn't running"
+    assert rc.judge(_part(), 5, 1.0, rc.JunitResult(0, 0, 0, 0, [])).status == "SKIP"
+
+
+def test_judge_pass_and_fail():
+    o = rc.judge(_part(), 0, 1.0, rc.JunitResult(3, 0, 0, 0, []))
+    assert o.status == "PASS" and o.counts == "3 passed"
+    o = rc.judge(_part(), 1, 1.0, rc.JunitResult(5, 1, 1, 1, ["a::b", "c::d"]))
+    assert o.status == "FAIL" and o.failed == ["a::b", "c::d"] and o.counts == "2 passed, 2 failed, 1 skipped"
+    o = rc.judge(_part(), 1, 1.0, rc.JunitResult(3, 0, 0, 0, []))
+    assert o.status == "FAIL" and o.note == "exit code 1"
+
+
+CHILD_PRINTS = ("import sys; sys.stdout.buffer.write('ok \u2713 \u65e5\u672c\\n'.encode('utf-8') + b'bad \\x81\\n'); "
+                "sys.stdout.buffer.flush()")
+
+
+def test_run_part_tees_and_decodes(tmp_path, capsys):
+    log = tmp_path / "part.log"
+    outcome, output = rc.run_part(rc.Part("interface build", [sys.executable, "-c", CHILD_PRINTS], None), log)
+    assert outcome.status == "PASS"
+    assert "ok \u2713 \u65e5\u672c" in output
+    assert "ok \u2713 \u65e5\u672c" in log.read_text(encoding="utf-8")
+    assert "ok \u2713 \u65e5\u672c" in capsys.readouterr().out
+
+
+def test_run_part_reads_junit_and_judges(tmp_path):
+    xml = tmp_path / "r.xml"
+    code = f"open({str(xml)!r}, 'w').write('<testsuite tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"/>')"
+    outcome, _ = rc.run_part(rc.Part("backend tests", [sys.executable, "-c", code], xml), tmp_path / "l.log")
+    assert outcome.status == "PASS" and outcome.counts == "2 passed"
+    outcome, _ = rc.run_part(rc.Part("backend tests", [sys.executable, "-c", "pass"], tmp_path / "none.xml"),
+                             tmp_path / "l2.log")
+    assert outcome.status == "FAIL" and outcome.note == "no results file"
+
+
+class _InterruptedStdout:
+    def __iter__(self):
+        return self
+
+    def __next__(self):
+        raise KeyboardInterrupt
+
+
+class _FakeProc:
+    pid = 4321
+    stdout = _InterruptedStdout()
+
+    def wait(self, timeout=None):
+        return 1
+
+
+def test_run_part_interrupted(tmp_path):
+    killed = []
+    with pytest.raises(rc.Interrupted) as info:
+        rc.run_part(rc.Part("backend tests", ["x"], tmp_path / "b.xml"), tmp_path / "b.log",
+                    popen=lambda *a, **k: _FakeProc(), kill_tree=killed.append)
+    assert killed == [4321]
+    assert info.value.outcome.status == "FAIL" and info.value.outcome.note == "interrupted"
+    assert info.value.outcome.name == "backend tests"
+
+
+def test_kill_tree_runs_taskkill(monkeypatch):
+    calls = []
+    monkeypatch.setattr(rc.subprocess, "run", lambda cmd, **k: calls.append((cmd, k)))
+    rc._kill_tree(99)
+    assert calls[0][0] == ["taskkill", "/PID", "99", "/T", "/F"] and calls[0][1]["timeout"] == 15
+
+    def boom(*a, **k):
+        raise OSError("no taskkill")
+    monkeypatch.setattr(rc.subprocess, "run", boom)
+    rc._kill_tree(99)
+
+
+def test_typing_loss_line():
+    out = "x\nTyping lost when killed: a\nmore\nTyping lost when killed: b 1.0 s\n"
+    assert rc.typing_loss(out) == "Typing lost when killed: b 1.0 s"
+    assert rc.typing_loss("nothing\n") is None
+
+
+def _outcomes():
+    return [
+        rc.Outcome("same tree as public", "PASS", 0.0),
+        rc.Outcome("interface build", "PASS", 41.0),
+        rc.Outcome("frontend tests", "PASS", 152.0, "429 passed"),
+        rc.Outcome("backend tests", "FAIL", 1090.0, "1702 passed, 1 failed", ["tests.backend.test_x::test_y"]),
+        rc.Outcome("browser tests", "PASS", 600.0, "25 passed"),
+        rc.Outcome("OneDrive test", "SKIP", 5.0, "1 skipped", note="OneDrive isn't running"),
+    ]
+
+
+def test_report_layout(tmp_path):
+    typing = "Typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s (limit 6.0 s)"
+    text = rc.format_report(["MyLaTeX release check 0.1.4", "Commit b71a450"], _outcomes(), typing, False, 1868.0,
+                            tmp_path)
+    lines = text.splitlines()
+    assert lines[0] == "MyLaTeX release check 0.1.4" and lines[1] == "Commit b71a450"
+    assert any(l.startswith("FAIL  backend tests") and "1702 passed, 1 failed" in l and "1090 s" in l for l in lines)
+    assert any(l.startswith("        tests.backend.test_x::test_y") for l in lines)
+    assert any(l.startswith("SKIP  OneDrive test") and l.rstrip().endswith("OneDrive isn't running") for l in lines)
+    assert typing in lines
+    assert "Package-install tests: not run (add --run-miktex-install to include them)" in lines
+    assert "Total 31 min 8 s. Result: FAIL" in lines
+    assert f"Full output: {tmp_path}" in lines
+    included = rc.format_report([], _outcomes(), typing, True, 59.0, tmp_path)
+    assert "Package-install tests: included" in included and "Total 59 s." in included
+
+
+def test_report_result_pass_and_typing_variants(tmp_path):
+    ok = [o for o in _outcomes() if o.status != "FAIL"]
+    assert "Result: PASS" in rc.format_report([], ok, None, False, 5.0, tmp_path)
+    assert "Typing lost when killed: not measured" in rc.format_report([], ok, None, False, 5.0, tmp_path)
+    no_browser = [o for o in ok if o.name != "browser tests"]
+    assert "Typing lost" not in rc.format_report([], no_browser, None, False, 5.0, tmp_path)
