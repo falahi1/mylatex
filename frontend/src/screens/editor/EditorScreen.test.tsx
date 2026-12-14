@@ -89,6 +89,24 @@ test("editor layout: dividers move with arrow keys", async () => {
   expect(pdf).toHaveStyle({ width: `${layoutOf()!.pdf_px}px` });
 });
 
+test("editor layout: the History tab opens the panel at 196 px unless the user sized it", async () => {
+  const user = userEvent.setup();
+  renderEditor();
+  const bottom = await screen.findByRole("region", { name: "Problems and build output" });
+  expect(bottom).toHaveStyle({ height: "104px" });
+  await user.click(within(bottom).getByRole("tab", { name: "History" }));
+  expect(bottom).toHaveStyle({ height: "196px" });
+  expect(layoutOf()).toMatchObject({ bottom_px: 196, bottom_user_set: false });
+
+  // A size the user chose stays.
+  fireEvent.doubleClick(screen.getByRole("separator", { name: "Resize problems panel" }));
+  await user.click(within(bottom).getByRole("tab", { name: "Problems" }));
+  screen.getByRole("separator", { name: "Resize problems panel" }).focus();
+  await user.keyboard("{ArrowUp}");
+  await user.click(within(bottom).getByRole("tab", { name: "History" }));
+  expect(bottom).toHaveStyle({ height: "120px" });
+});
+
 test("editor layout: restores sizes from the session", async () => {
   renderEditor({
     routes: {

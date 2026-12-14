@@ -258,6 +258,11 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [drawer, hidden]);
+  // History needs room for its versions: at the default height it shows none whole, so it opens as tall as a failed build does.
+  const chooseTab = (id: BottomTab) => {
+    setBottomTab(id);
+    if (id === "history") setLayout((l) => (l.bottom_user_set ? l : { ...l, bottom_px: FAILED_BOTTOM_PX, bottom_visible: true }));
+  };
   const toggleBottom = () => patch({ bottom_visible: !layout.bottom_visible });
 
   function switchTheme() {
@@ -406,7 +411,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
                       aria-controls="bottom-panel"
                       tabIndex={bottomTab === t.id ? 0 : -1}
                       className={styles.tab}
-                      onClick={() => setBottomTab(t.id)}
+                      onClick={() => chooseTab(t.id)}
                     >
                       {t.label}
                     </button>
