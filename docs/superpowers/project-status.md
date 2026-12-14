@@ -1,6 +1,6 @@
 # MyLaTeX: Project Status
 
-Last updated 2026-12-13. Read this first when resuming work.
+Last updated 2026-12-14. Read this first when resuming work.
 
 ## Where things stand
 
@@ -32,7 +32,8 @@ Last updated 2026-12-13. Read this first when resuming work.
 | Plan 6a ledger | `docs/superpowers/plans/2026-12-11-plan-6a-ledger.md`: runner facts, rulings, the app bugs found, CI lessons, the user's caching decision, parked and deferred findings |
 | Plan 6b, browser and kill tests | Merged to `main` in both repositories on 2026-12-13 (fast-forward, the plan's commits kept): real-Edge journeys J1 to J5 (J3 opt-in), window sizes, kill and restore tests, a `browser` job in `checks.yml`, a retrying project rename, and builds of non-ANSI-named projects through a one-build junction. Typing lost when killed: 4.8 to 5.0 s (browser or both), 0.0 s (backend), limit 6.0 s. It found and fixed interface layout faults, two app bugs seen only on the runner (the asset MIME type, the elevated folder owner), two test waits that were too short there, and an older race in a build test's wait. Cloud run all green: https://github.com/falahi1/mylatex/actions/runs/49150078236. Fast set 1706 passed; frontend 429 |
 | Plan 6b ledger | `docs/superpowers/plans/2026-12-12-plan-6b-ledger.md`: what was built, trial counts, typing-loss figures, J3, app bugs, user decisions, cloud runs and the deferred minors still to triage |
-| Plan 6c | Not started: the local check (real MiKTeX on this laptop) |
+| Plan 6c, local pre-release check | Built on branch `plan-6c-release-check`, awaiting the final review and the user's full run |
+| Plan 6c ledger | `docs/superpowers/plans/2026-12-14-plan-6c-ledger.md`: what was built, rulings, checks made, the first real run (not yet run) and the deferred minors still to triage |
 
 The backend compiles projects and reports problems over HTTP and WebSocket, and covers the daily workflow (below). The Plan 4a interface gives the daily loop in the browser, and Plan 4b adds recovery and management (below).
 
@@ -105,6 +106,7 @@ The backend compiles projects and reports problems over HTTP and WebSocket, and 
 - Test: `<venv>\Scripts\python -m pytest -q` from the repository root, in PowerShell, never Git Bash.
 - Fast set, without real MiKTeX or a browser: `<venv>\Scripts\python -m pytest -q -m "not tex and not browser"`. Tests that install a package, use the real Recycle Bin or create a folder in the real OneDrive run only with `--run-miktex-install`, `--run-recycle-bin` or `--run-onedrive`, whatever `-m` says.
 - Browser tests (Plan 6b; need the installed Microsoft Edge and a built frontend): build the frontend first, then from PowerShell `<venv>\Scripts\python -m pytest -q -m browser`. Each test starts its own Edge with a temporary profile and prints the typing lost for each kill scenario. J3 (installs a real package into MiKTeX) is left out unless you add `--run-miktex-install`.
+- Release check (Plan 6c), before tagging a release: `.venv\Scripts\python scripts\release_check.py` from PowerShell; see `docs/releasing.md`.
 - Serve: set `PYTHONPATH=backend`, then `python -m studio --root <dir>`. `--data-dir <folder>` keeps a trial run away from the real `%LOCALAPPDATA%\LocalLaTeXStudio`.
 - Frontend, from the repository root in PowerShell: tests `npm --prefix frontend test -- --run` (429 tests, about 150 s); build `npm --prefix frontend run build` (type check, then `frontend/dist`, which the backend serves). Rebuild after a frontend change before serving.
 

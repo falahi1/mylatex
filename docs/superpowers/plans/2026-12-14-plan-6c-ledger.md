@@ -1,0 +1,91 @@
+# Plan 6c ledger: the local pre-release check
+
+Plan: `docs/superpowers/plans/2026-12-14-plan-6c-release-check.md`. Spec: `docs/superpowers/specs/2026-12-11-plan-6-release-checks-design.md`, section 7.3 as revised on 2026-12-14.
+Branch `plan-6c-release-check` (public branch of the same name), base `eade41a`. Fast-set baseline 1717 passed, 2 skipped, 153 deselected, before Plan 6c's tests; after Task 3, 1755 passed, 2 skipped with `-m "not tex and not browser"` (38 new tests in `tests/backend/test_release_check.py`; 1717 + 38 = 1755). The plan's own baseline figure (1706) was Plan 6b's and is out of date.
+
+Plan 6c adds one command, `.venv\Scripts\python scripts\release_check.py`, run from PowerShell on the maintainer's laptop before tagging a release. It runs what the cloud cannot: the whole suite against this laptop's MiKTeX, and the opt-in tests that touch real things.
+
+Status: built, not yet run in full. The script's backend and OneDrive parts were never run during the work, because they use the real Recycle Bin and the real OneDrive. The final whole-branch review and the first real run are still to come.
+
+## What was built
+
+- Task 1: preconditions and the tree comparison. `refusals` stops the check with exit code 2 when it runs under Git Bash, when the repository has uncommitted changes, or when MiKTeX's auto-install setting is not Never; it also checks that the installed package version matches the project's. `git_tree` reads the tree of a repository's HEAD (30 s limit, `None` on any failure). `compare_trees` fails the tree part with a message that says which problem it is: `mylatex-public` missing, not a git repository, unreadable, or at a different tree.
+- Task 2: the five parts (interface build, frontend tests, backend tests, browser tests, OneDrive test), `run_part`, `read_junit`, `judge` and `format_report`. Each part runs as a child process, its output is copied to the console and to a log file, and the JUnit file of a test part decides pass, fail or skipped. Ctrl+C kills the child's whole process tree and the part shows as FAIL "interrupted". Child output is decoded as UTF-8 with `errors="replace"`. The typing-loss line from the kill tests is picked out of the browser part's output.
+- Task 3: `main` and the release steps. Options `--public <folder>` and `--run-miktex-install` (the flag is the approval for that run's package-install tests, as before). The tree comparison runs first, then the parts in order. A failed part does not stop later ones, except that a failed interface build skips the browser tests. Exit code 0 when nothing failed, 1 when a part failed, 2 when a precondition refused, 130 after Ctrl+C. The report prints the commit and its tree hash, one line per part, the names of failed tests, the typing-loss line, the total time and the folder with the full logs (in the temp folder; nothing is written into the repository). `docs/releasing.md` now makes the check a required step after mirroring and before tagging (nine steps; the later "only after" reference was renumbered).
+- Task 4: this ledger and the project status.
+
+## Decisions made before the work (user, 2026-12-14, brainstorming)
+
+- Option C: no real-project check. The cloud checks already install and test the release wheel on clean machines, and the user did not want their own projects in the check now.
+- Because of that, no pipx installs of the new and the last release are made locally.
+- The check runs in the private repository, which has the virtual environment and the frontend packages, and compares its commit's tree with `mylatex-public`'s HEAD. This works because the mirror keeps the two trees identical.
+
+## Rulings during the work
+
+Before Task 1 (a scan of the plan for places where tasks disagreed):
+
+- A: `_gather(public) -> dict` returns the keys `env`, `porcelain`, `installed_version`, `project_version`, `auto_install`, `npm`, `commit` (short hash), `private_tree` and `public_tree`. `main(argv, *, gather=_gather, run=run_part)`, so tests fake both and make no real git calls. Cost if wrong: a rename in Task 3 only.
+- B: the fake `run` returns `(Outcome, output_text)`, like `run_part`; `main` passes `log_file = logdir / "<part slug>.log"`. Cost if wrong: test rework.
+- C: `run_part(part, log_file, popen=subprocess.Popen, kill_tree=_kill_tree)`. It reads the JUnit file, judges it and measures the seconds itself. Cost if wrong: none beyond Task 2.
+
+At the Task 2 review (two Important findings, both fixed in `f603b4a`):
+
+- The skip rule. The plan said a part is skipped when pytest exits 5 or the only test skipped. The spec says a skipped part is one where nothing ran, not a crashed one. So the rule is now: skipped only when the exit code is 0 or 5, and (it is 5 or every test skipped); any other exit code is FAIL. Cost if wrong: a part that truly skipped everything but exited non-zero shows FAIL, which is visible and safe.
+- The stale results file. `run_part` deletes the part's JUnit file before launching, so an old file from an earlier run can never be read as this run's result, whatever `main` does. Cost if wrong: none.
+
+At Task 4:
+
+- The public replay script is written after the final review and its fix wave, so it covers every commit of the branch (including the docs commit `f8b8dc1`). A script written now would miss the fix wave.
+
+## Commits
+
+| Commit | Content |
+|---|---|
+| `f8b8dc1` | Plan 6c design revision (option C) and plan |
+| `1f89a36` | Task 1: preconditions and the tree comparison |
+| `f8a89c4` | Task 2: parts and report |
+| `f603b4a` | Task 2 fix: a crashed part is never skipped, no stale results file |
+| `7d174c4` | Task 3: `release_check.py` runs the check; `releasing.md` requires it |
+
+## Checks made
+
+- Each task was written test first and shown red, then green: 12 tests after Task 1, 28 after Task 2 and its fix (the stale-file test was red before the fix), 38 after Task 3, all passing with warnings treated as errors.
+- Each task passed its review; Task 2's first review needed one fix round (above), and Tasks 1 and 3 were clean.
+- A refusal smoke test in Task 3: with an untracked scratch file present, the script printed "The check did not start:", listed the file and exited 2 without running any part. The scratch file was deleted.
+- Fast set after Task 3: 1755 passed, 2 skipped, 153 deselected, in about 8 minutes.
+- Not run, on purpose: the script's backend and OneDrive parts, and anything with `--run-recycle-bin`, `--run-onedrive` or `--run-miktex-install`. The unit tests use fake child commands.
+- Not yet checked: the whole script end to end, on this laptop, against the real tree comparison. That is the first real run.
+
+## First real run
+
+Not yet run. To fill in after the user's run with the controller, before merging: the date, the commit and tree hash, the result and time of each part, the typing-loss line, any failure and what it showed, and whether the report was clear enough to act on.
+
+## Deferred minor findings
+
+Not triaged yet. The final whole-branch review will decide, for each, whether to fix it or leave it as follow-up.
+
+Task 1
+- `git -C` on a plain folder inside another repository returns that repository's tree. The fix is to check `--show-toplevel`.
+- The stale-version message reads "is None" when the package is not installed.
+- Untested: `private_tree` being `None`, more than 10 uncommitted lines, and the text of the mismatch fix.
+- The test repository's commit does not set `-c commit.gpgsign=false`.
+
+Task 2
+- The log file is opened without `newline=""`, so a line ending can become `\r\r\n`.
+- An exception other than `KeyboardInterrupt` inside the output loop leaves the child running (no kill).
+- A second Ctrl+C during the wait after the kill escapes as a bare traceback.
+- The `proc.wait()` interrupt path is untested.
+- `int(float(attr))` raises `ValueError` on a malformed JUnit attribute, and it is not caught.
+- The counts column is not truncated.
+
+Task 3
+- `_git_out` uses `check=True`, so a git failure gives a traceback and exit code 1 instead of a plain refusal.
+- Importing `studio` writes `__pycache__` under `backend/` (git-ignored; `sys.dont_write_bytecode` would avoid it).
+- Ctrl+C during `_gather` gives a traceback.
+- Two runs started in the same second would use the same log folder name.
+
+## Open follow-ups
+
+- The first real run, then fill in the section above.
+- The public replay script, after the final review.
+- Merging and every push are the user's.
