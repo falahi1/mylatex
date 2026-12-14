@@ -5,7 +5,7 @@ Branch `plan-6c-release-check` (public branch of the same name), base `eade41a`.
 
 Plan 6c adds one command, `.venv\Scripts\python scripts\release_check.py`, run from PowerShell on the maintainer's laptop before tagging a release. It runs what the cloud cannot: the whole suite against this laptop's MiKTeX, and the opt-in tests that touch real things.
 
-Status: built and reviewed, not yet run in full. The script's backend and OneDrive parts were never run during the work, because they use the real Recycle Bin and the real OneDrive. The first real run is still to come. Fast set after the final fix wave: 1759 passed, 2 skipped.
+Status: built, reviewed, and run in full once by the maintainer (PASS, below). The script's backend and OneDrive parts were never run during the work, because they use the real Recycle Bin and the real OneDrive. Fast set after the final fix wave: 1759 passed, 2 skipped.
 
 ## What was built
 
@@ -78,7 +78,22 @@ Fixed in `5023030` (one fix wave, re-reviewed):
 
 ## First real run
 
-Not yet run. To fill in after the user's run with the controller, before merging: the date, the commit and tree hash, the result and time of each part, the typing-loss line, any failure and what it showed, and whether the report was clear enough to act on.
+Run by the maintainer on 2026-12-14, from PowerShell in the plan's worktree, with `mylatex-public` on the replayed branch `plan-6c-release-check`. Commit `3ea2d2c`, tree `ca855907e3c2` on both sides. Without `--run-miktex-install`. Result: PASS in 37 min 34 s.
+
+| Part | Result | Time |
+|---|---|---|
+| same tree as public | PASS | 0 s |
+| interface build | PASS | 6 s |
+| frontend tests | PASS, 429 passed | 171 s |
+| backend tests | PASS, 1878 passed, 8 skipped | 1565 s |
+| browser tests | PASS, 25 passed | 496 s |
+| OneDrive test | SKIP: the OneDrive app was not running | 16 s |
+
+- Typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s (limit 6.0 s), the same as Plan 6b's figures.
+- The backend part ran the real Recycle Bin test, which left its two temporary folders in the maintainer's Recycle Bin, as expected.
+- The tree row printed at once after the header, and the report was clear enough to act on without opening the logs.
+- The frontend part printed the known harmless stderr lines (the PDF.js "legacy build" warning, "Could not save the window layout" in tests without a backend, one caught CodeMirror range error in a marks test); all 429 tests passed.
+- Not covered by this run: the real OneDrive test (skipped) and the package-install tests (not asked for).
 
 ## Deferred minor findings
 
@@ -106,5 +121,5 @@ Task 3
 
 ## Open follow-ups
 
-- The first real run, then fill in the section above.
+- The real OneDrive test was skipped in the first run (OneDrive not running); the 0.1.4 release check should run with OneDrive running.
 - Merging and every push are the user's.
