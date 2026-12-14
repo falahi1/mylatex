@@ -145,6 +145,25 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     programmaticTop = container.scrollTop;
   }
 
+  /** The page at the top edge of the view, and the share of it (gap included) above that edge. */
+  function anchor() {
+    let at = 1;
+    els.forEach((el, i) => {
+      if (el.offsetTop - GAP_PX <= container.scrollTop + 0.5) at = i + 1;
+    });
+    const el = els[at - 1];
+    const fraction = el ? (container.scrollTop - (el.offsetTop - GAP_PX)) / (el.offsetHeight + GAP_PX) : 0;
+    return { page: at, fraction: Math.min(1, Math.max(0, fraction)) };
+  }
+
+  /** Scrolls so the point `anchor()` returned is at the top again, after the pages changed size. */
+  function restore(a: { page: number; fraction: number }) {
+    const el = els[a.page - 1];
+    if (!el) return;
+    container.scrollTop = Math.max(0, el.offsetTop - GAP_PX + a.fraction * (el.offsetHeight + GAP_PX));
+    programmaticTop = container.scrollTop;
+  }
+
   container.addEventListener("scroll", () => {
     renderVisible();
     if (!els.length || Math.abs(container.scrollTop - programmaticTop) < 2) return;
@@ -163,9 +182,10 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   // A fit zoom follows the pane's size.
   const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(() => {
     if (typeof zoom === "number" || !els.length) return;
+    const a = anchor();
     clearRendered();
     layout();
-    scrollToPage(page);
+    restore(a);
     renderVisible();
     notify();
   });
@@ -231,9 +251,10 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     setZoom(z) {
       zoom = typeof z === "number" ? Math.min(400, Math.max(25, Math.round(z))) : z;
       if (els.length) {
+        const a = anchor();
         clearRendered();
         layout();
-        scrollToPage(page);
+        restore(a);
         renderVisible();
       }
       notify();

@@ -4,13 +4,15 @@ import { beforeEach, expect, test, vi } from "vitest";
 const counts: Record<string, number> = {};
 const cleanup = vi.fn();
 const cancel = vi.fn();
+/** A test can swap this to control what render() returns for the next pages. */
+let renderImpl: () => { promise: Promise<void>; cancel: () => void } = () => ({ promise: Promise.resolve(), cancel });
 const getDocument = vi.fn((opts: { url: string }) => {
   const numPages = counts[opts.url] ?? 1;
   const doc = {
     numPages,
     getPage: async () => ({
       getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
-      render: () => ({ promise: Promise.resolve(), cancel }),
+      render: () => renderImpl(),
       cleanup,
     }),
     destroy: vi.fn(async () => {}),
@@ -28,6 +30,7 @@ beforeEach(() => {
   counts["a.pdf"] = 10;
   counts["b.pdf"] = 10;
   counts["short.pdf"] = 3;
+  renderImpl = () => ({ promise: Promise.resolve(), cancel });
 });
 
 test("pdf viewer keeps page and zoom across reloads", async () => {
@@ -100,4 +103,90 @@ test("pdf viewer starts at the given zoom and one placeholder per page", async (
   expect(box.querySelectorAll("[data-page]")).toHaveLength(10);
   v.setZoom("fit-width");
   expect(v.zoom).toBe("fit-width");
+});
+
+/**
+ * jsdom has no layout: stub it from the placeholders' own style (which layout() sets from the zoom), so pages
+ * grow when zoomed. Page n sits below n - 1 pages and 12 px gaps; the view is 800 px tall.
+ */
+function stubGeometry() {
+  const height = (el: HTMLElement) => parseFloat(el.style.height) || 0;
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? 12 + (Number(this.dataset.page) - 1) * (height(this) + 12) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? height(this) : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 800);
+}
+
+/** Scrolls so that `fraction` of page `n` is above the top edge of the view. */
+function scrollIntoPage(box: HTMLElement, n: number, fraction: number) {
+  const el = box.querySelector<HTMLElement>(`[data-page="${n}"]`)!;
+  box.scrollTop = el.offsetTop - 12 + fraction * (el.offsetHeight + 12);
+  box.dispatchEvent(new Event("scroll"));
+}
+
+function expectPoint(box: HTMLElement, n: number, fraction: number) {
+  const el = box.querySelector<HTMLElement>(`[data-page="${n}"]`)!;
+  expect(Math.abs(box.scrollTop - (el.offsetTop - 12 + fraction * (el.offsetHeight + 12)))).toBeLessThan(2);
+}
+
+test("pdf viewer keeps the point at the top of the view when zooming", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  scrollIntoPage(box, 5, 0.4);
+  expect(v.page).toBe(5);
+  v.setZoom(200);
+  expectPoint(box, 5, 0.4);
+  expect(v.page).toBe(5);
+  vi.restoreAllMocks();
+});
+
+test("pdf viewer keeps the place when a fit zoom follows a resize", async () => {
+  stubGeometry();
+  let resized: () => void = () => {};
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(cb: () => void) {
+      resized = cb;
+    }
+    observe() {}
+    disconnect() {}
+  });
+  const box = document.createElement("div");
+  let width = 600;
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => width);
+  const v = createViewer(box, "fit-width");
+  await v.load("a.pdf");
+  scrollIntoPage(box, 5, 0.4);
+  width = 1200; // the pane gets wider, so the pages get taller
+  resized();
+  expectPoint(box, 5, 0.4);
+  expect(v.page).toBe(5);
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+test("pdf viewer: zooming during a render draws each page once", async () => {
+  stubGeometry();
+  const first = { cancel: vi.fn(), resolve: () => {} };
+  let calls = 0;
+  renderImpl = () => {
+    if (calls++ > 0) return { promise: Promise.resolve(), cancel };
+    return { promise: new Promise<void>((r) => (first.resolve = r)), cancel: first.cancel };
+  };
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(calls).toBeGreaterThan(0)); // page 1 is rendering, not yet finished
+  v.setZoom(200);
+  expect(first.cancel).toHaveBeenCalledTimes(1);
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull());
+  first.resolve(); // the cancelled render settles late
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box.querySelectorAll('[data-page="1"] canvas')).toHaveLength(1);
+  expect(first.cancel).toHaveBeenCalledTimes(1);
+  vi.restoreAllMocks();
 });
