@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import { api } from "../api/client";
+import { api, ApiError } from "../api/client";
 import { events } from "../api/events";
 import type { BuildSummary, DraftSummary, ProjectOut, TexStatus } from "../api/types";
 import { enterProject } from "../restore";
@@ -171,7 +171,11 @@ useConnection.subscribe((s, prev) => {
   if (s.state !== "connected" || prev.state === "connected") return;
   const { current, projects } = useProjects.getState();
   const p = projects.find((x) => x.id === current);
-  if (p && !p.missing) void api.post("/projects/open", { path: p.path }).catch(() => {});
+  if (!p || p.missing) return;
+  // By id, not /projects/open: a project another window removed meanwhile must stay removed.
+  api.post(`/projects/${p.id}/watch`).catch((e) => {
+    if (e instanceof ApiError && e.code === "not_found") void leaveGone(p.id, "removed");
+  });
 });
 
 const GONE = {

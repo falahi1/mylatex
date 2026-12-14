@@ -234,3 +234,20 @@ def test_delete_trash_failure_keeps_project_registered(client, project, paths, m
     assert r.status_code == 500 and r.json()["code"] == "trash_failed"
     assert client.get(f"/api/v1/projects/{p['id']}").status_code == 200
     assert p["id"] in client.app.state.watch.watched()
+
+
+def test_watch_restarts_the_watcher_without_touching_the_project(client, project):
+    p = client.post("/api/v1/projects/open", json={"path": str(project)}).json()
+    client.app.state.watch.stop_all()
+    before = client.get(f"/api/v1/projects/{p['id']}").json()
+    assert client.post(f"/api/v1/projects/{p['id']}/watch").status_code == 204
+    assert p["id"] in client.app.state.watch.watched()
+    assert client.get(f"/api/v1/projects/{p['id']}").json() == before
+
+
+def test_watch_unknown_project_is_404_and_registers_nothing(client, project):
+    p = client.post("/api/v1/projects/open", json={"path": str(project)}).json()
+    assert client.delete(f"/api/v1/projects/{p['id']}?mode=forget").status_code == 204
+    r = client.post(f"/api/v1/projects/{p['id']}/watch")
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert client.get("/api/v1/projects").json() == []

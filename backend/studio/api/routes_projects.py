@@ -142,6 +142,14 @@ def relink(id: str, body: RelinkBody, request: Request, conn=Depends(get_conn)) 
     return project_out(conn, p)
 
 
+@router.post("/projects/{id}/watch", status_code=204)
+def watch(request: Request, project: Annotated[Project, Depends(live_project)]) -> Response:
+    """Starts watching a project that is already listed. A restarted backend watches nothing, and a window that
+    reconnects must not use /projects/open for this: that would list a project another window just removed."""
+    request.app.state.watch.ensure(project.id, Path(project.path))
+    return Response(status_code=204)
+
+
 @router.post("/projects/{id}/rename")
 def rename(body: RenameBody, request: Request, project: Annotated[Project, Depends(live_project)],
            conn=Depends(get_conn)) -> ProjectOut:

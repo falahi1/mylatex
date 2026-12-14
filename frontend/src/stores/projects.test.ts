@@ -2,6 +2,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { act } from "@testing-library/react";
 import { mockApi } from "../test/mockApi";
 import { useConnection } from "./connection";
+import { useAppNotices } from "./appNotices";
 import { useEditor } from "./editor";
 import { useProjects } from "./projects";
 import { project } from "../test/fixtures";
@@ -86,19 +87,18 @@ test("projects store: reloads the list and TeX status when the connection comes 
   await vi.waitFor(() => expect(api.keys()).toEqual(expect.arrayContaining(["GET /projects", "GET /tex/status"])));
 });
 
-test("projects store: a window with a project open opens it again when the connection comes back (the new backend watches it)", async () => {
-  const api = mockApi({ "POST /projects/open": project(), "GET /projects": [project()], "GET /drafts": [], "GET /tex/status": tex });
+test("projects store: a reconnect re-watches the open project by id and never posts /projects/open", async () => {
+  const api = mockApi({ "POST /projects/p1/watch": undefined, "GET /projects": [project()], "GET /drafts": [], "GET /tex/status": tex });
   useProjects.setState({ projects: [project(), project({ id: "p2", path: "C:\\Users\\a\\LaTeX\\notes" })], current: "p1", loaded: true });
   await act(async () => {
     useConnection.setState({ state: "reconnecting" });
   });
-  expect(api.keys()).not.toContain("POST /projects/open");
+  expect(api.keys()).not.toContain("POST /projects/p1/watch");
   await act(async () => {
     useConnection.setState({ state: "connected" });
   });
-  await vi.waitFor(() => expect(api.calls.filter((c) => c.key === "POST /projects/open")).toEqual([
-    { key: "POST /projects/open", body: { path: "C:\\Users\\a\\LaTeX\\thesis" } },
-  ]));
+  await vi.waitFor(() => expect(api.keys()).toContain("POST /projects/p1/watch"));
+  expect(api.keys()).not.toContain("POST /projects/open");
 
   // On the project list, nothing is opened.
   api.calls.length = 0;
@@ -111,4 +111,22 @@ test("projects store: a window with a project open opens it again when the conne
   });
   await vi.waitFor(() => expect(api.keys()).toContain("GET /projects"));
   expect(api.keys()).not.toContain("POST /projects/open");
+});
+
+test("projects store: a reconnect that finds the open project gone leaves it with the removed banner", async () => {
+  mockApi({
+    "POST /projects/p1/watch": new Response(JSON.stringify({ code: "not_found", message: "No such project" }), { status: 404 }),
+    "GET /projects": [],
+    "GET /drafts": [],
+    "GET /tex/status": tex,
+  });
+  useProjects.setState({ projects: [project()], current: "p1", loaded: true });
+  await act(async () => {
+    useConnection.setState({ state: "reconnecting" });
+  });
+  await act(async () => {
+    useConnection.setState({ state: "connected" });
+  });
+  await vi.waitFor(() => expect(useProjects.getState().current).toBeNull());
+  expect(useAppNotices.getState().gone).toBe("This project was removed from the list in another window.");
 });
