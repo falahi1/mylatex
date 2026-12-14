@@ -80,6 +80,22 @@ test("dialog: when the focused control becomes disabled, focus moves to the dial
   expect(dialog.contains(document.activeElement)).toBe(true);
 });
 
+test("dialog: focus on an element outside the dialog is left alone when the dialog re-renders", () => {
+  const view = (text: string) => (
+    <Dialog title="Notes" open onClose={() => {}}>
+      <p>{text}</p>
+    </Dialog>
+  );
+  const { rerender } = render(view("one"));
+  const outside = document.createElement("button");
+  outside.textContent = "Outside";
+  document.body.appendChild(outside);
+  outside.focus();
+  rerender(view("two"));
+  expect(outside).toHaveFocus();
+  outside.remove();
+});
+
 test("dialog: the close button closes it", async () => {
   const user = userEvent.setup();
   render(<Harness />);

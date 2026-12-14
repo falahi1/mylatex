@@ -35,12 +35,13 @@ export function Dialog({ title, open, onClose, initialFocus, footer, wide, closa
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // A control that was focused and then disabled (an Install button mid-install) stops receiving keys in a browser;
-  // the dialog box takes the focus so Tab and Esc still reach onKeyDown.
+  // the dialog box takes the focus so Tab and Esc still reach onKeyDown. So it does when the focus was lost to the
+  // page body (a focused control was removed). Focus elsewhere is left alone.
   useEffect(() => {
     const active = document.activeElement;
-    if (open && box.current && (!box.current.contains(active) || (active instanceof HTMLElement && active.matches(":disabled")))) {
-      box.current.focus();
-    }
+    const lost = active === null || active === document.body;
+    const disabledInside = box.current?.contains(active) && active instanceof HTMLElement && active.matches(":disabled");
+    if (open && box.current && (lost || disabledInside)) box.current.focus();
   });
 
   if (!open) return null;
