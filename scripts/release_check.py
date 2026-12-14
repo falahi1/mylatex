@@ -5,9 +5,15 @@
 It checks its preconditions, compares this commit's tree with `mylatex-public`'s HEAD, runs the test parts as child
 processes and prints one report. Standard library only; it never imports `studio` at module level.
 """
+import argparse
+import importlib.metadata
+import os
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import tomllib
 import xml.etree.ElementTree as ET
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -233,3 +239,84 @@ def format_report(header: list[str], outcomes: list[Outcome], typing: str | None
     lines.append(f"Total {_duration(total_s)}. Result: {result}")
     lines.append(f"Full output: {logdir}")
     return "\n".join(lines)
+
+
+# ---------------------------------------------------------------- main
+
+def parse_args(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser(description="Local pre-release check for MyLaTeX.")
+    parser.add_argument("--public", type=Path, default=DEFAULT_PUBLIC,
+                        help="the mylatex-public checkout to compare with (default: %(default)s)")
+    parser.add_argument("--run-miktex-install", action="store_true",
+                        help="include the tests that install a real package into MiKTeX")
+    return parser.parse_args(argv)
+
+
+def _git_out(*args: str) -> str:
+    return subprocess.run(["git", "-C", str(REPO), *args], capture_output=True, text=True, check=True,
+                          timeout=GIT_TIMEOUT_S).stdout
+
+
+def _gather(public: Path) -> dict:
+    """The real inputs: the environment, git, the installed and project versions, MiKTeX's setting, npm."""
+    sys.path.insert(0, str(REPO / "backend"))
+    from studio.tex.env import auto_install_setting
+    try:
+        installed = importlib.metadata.version("mylatex")
+    except importlib.metadata.PackageNotFoundError:
+        installed = None
+    with open(REPO / "pyproject.toml", "rb") as f:
+        project_version = tomllib.load(f)["project"]["version"]
+    return {"env": os.environ, "porcelain": _git_out("status", "--porcelain"), "installed_version": installed,
+            "project_version": project_version, "auto_install": auto_install_setting(),
+            "npm": shutil.which("npm"), "commit": _git_out("rev-parse", "--short", "HEAD").strip(),
+            "private_tree": git_tree(REPO), "public_tree": git_tree(public)}
+
+
+def main(argv: list[str], *, gather=_gather, run=run_part) -> int:
+    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    args = parse_args(argv)
+    info = gather(args.public)
+    reasons = refusals(info["env"], info["porcelain"], info["installed_version"], info["project_version"],
+                       info["auto_install"])
+    if not info["npm"]:
+        reasons.append("npm was not found. Install Node.js, then run: npm ci --prefix frontend")
+    if reasons:
+        print("The check did not start:\n")
+        print("\n\n".join(f"- {reason}" for reason in reasons))
+        return 2
+    started = time.monotonic()
+    logdir = Path(tempfile.gettempdir()) / f"mylatex-release-check-{time.strftime('%Y%m%d-%H%M%S')}"
+    logdir.mkdir(parents=True)
+    header = [f"MyLaTeX release check {info['project_version']}",
+              f"Commit {info['commit']}  tree {info['private_tree'][:12] if info['private_tree'] else 'unreadable'}"
+              f"  public tree {info['public_tree'][:12] if info['public_tree'] else 'unreadable'}"]
+    print("\n".join(header))
+    print(f"Full output: {logdir}\n", flush=True)
+    outcomes = [compare_trees(info["private_tree"], args.public, info["public_tree"])]
+    typing = None
+    exit_code = None
+    for part in build_parts(sys.executable, info["npm"], logdir, args.run_miktex_install):
+        if part.name == "browser tests" and any(o.name == "interface build" and o.status == "FAIL"
+                                                for o in outcomes):
+            outcomes.append(Outcome(part.name, "SKIP", 0.0, note="the interface build failed"))
+            continue
+        print(f"\n=== {part.name} ===", flush=True)
+        try:
+            outcome, output = run(part, logdir / f"{part.name.lower().replace(' ', '-')}.log")
+        except Interrupted as stop:
+            outcomes.append(stop.outcome)
+            exit_code = 130
+            break
+        outcomes.append(outcome)
+        if part.name == "browser tests":
+            typing = typing_loss(output)
+    print("\n" + format_report(header, outcomes, typing, args.run_miktex_install, time.monotonic() - started,
+                               logdir))
+    if exit_code is not None:
+        return exit_code
+    return 1 if any(o.status == "FAIL" for o in outcomes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

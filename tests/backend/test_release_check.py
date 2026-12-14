@@ -277,3 +277,119 @@ def test_run_part_ignores_a_stale_results_file(tmp_path):
     outcome, _ = rc.run_part(rc.Part("backend tests", [sys.executable, "-c", "raise SystemExit(1)"], xml),
                              tmp_path / "s.log")
     assert outcome.status == "FAIL" and outcome.note == "no results file"
+
+
+# ---------------------------------------------------------------- main
+
+PART_NAMES = ["interface build", "frontend tests", "backend tests", "browser tests", "OneDrive test"]
+
+
+def _gather_ok(public):
+    return {"env": {}, "porcelain": "", "installed_version": "0.1.4", "project_version": "0.1.4",
+            "auto_install": "never", "npm": "npm", "commit": "abc1234", "private_tree": "a" * 40,
+            "public_tree": "a" * 40}
+
+
+class _Runner:
+    """A fake `run`: records the parts it is given and returns chosen outcomes."""
+
+    def __init__(self, results=None, interrupt_on=None, output=""):
+        self.results = results or {}
+        self.interrupt_on = interrupt_on
+        self.output = output
+        self.parts, self.logs = [], []
+
+    def __call__(self, part, log_file):
+        self.parts.append(part)
+        self.logs.append(log_file)
+        if part.name == self.interrupt_on:
+            raise rc.Interrupted(rc.Outcome(part.name, "FAIL", 2.0, note="interrupted"))
+        status = self.results.get(part.name, "PASS")
+        return rc.Outcome(part.name, status, 1.0, "1 passed"), self.output
+
+    @property
+    def names(self):
+        return [p.name for p in self.parts]
+
+
+@pytest.fixture
+def tmp_logs(tmp_path, monkeypatch):
+    """Keep main's log folder out of the real temp folder."""
+    monkeypatch.setattr(rc.tempfile, "gettempdir", lambda: str(tmp_path))
+    return tmp_path
+
+
+def test_main_refuses_with_exit_2(tmp_logs, capsys):
+    run = _Runner()
+    code = rc.main([], gather=lambda p: {**_gather_ok(p), "env": {"MSYSTEM": "MINGW64"}}, run=run)
+    assert code == 2 and "PowerShell" in capsys.readouterr().out
+    assert run.parts == [] and list(tmp_logs.iterdir()) == []
+
+
+def test_main_refuses_without_npm(tmp_logs, capsys):
+    run = _Runner()
+    assert rc.main([], gather=lambda p: {**_gather_ok(p), "npm": None}, run=run) == 2
+    out = capsys.readouterr().out
+    assert "Node.js" in out and "npm ci --prefix frontend" in out and run.parts == []
+
+
+def test_main_runs_all_parts_in_order(tmp_logs, capsys):
+    run = _Runner()
+    assert rc.main([], gather=_gather_ok, run=run) == 0
+    assert run.names == PART_NAMES
+    assert [log.name for log in run.logs] == ["interface-build.log", "frontend-tests.log", "backend-tests.log",
+                                              "browser-tests.log", "onedrive-test.log"]
+    out = capsys.readouterr().out
+    assert out.count("MyLaTeX release check 0.1.4") == 2  # before the parts and in the report
+    assert "Commit abc1234  tree " + "a" * 12 + "  public tree " + "a" * 12 in out
+    assert "PASS  same tree as public" in out and "Result: PASS" in out
+    assert run.logs[0].parent.parent == tmp_logs and run.logs[0].parent.is_dir()
+
+
+def test_main_unreadable_public_tree_still_runs_parts(tmp_logs, capsys):
+    run = _Runner()
+    code = rc.main([], gather=lambda p: {**_gather_ok(p), "public_tree": None}, run=run)
+    out = capsys.readouterr().out
+    assert code == 1 and run.names == PART_NAMES and "public tree unreadable" in out
+    assert "FAIL  same tree as public" in out
+
+
+def test_main_failed_interface_build_skips_browser(tmp_logs, capsys):
+    run = _Runner({"interface build": "FAIL"})
+    assert rc.main([], gather=_gather_ok, run=run) == 1
+    assert "browser tests" not in run.names and len(run.names) == 4
+    out = capsys.readouterr().out
+    assert "SKIP  browser tests" in out and "the interface build failed" in out
+
+
+def test_main_skip_is_not_failure(tmp_logs):
+    assert rc.main([], gather=_gather_ok, run=_Runner({"OneDrive test": "SKIP"})) == 0
+
+
+def test_main_interrupted_prints_report_and_returns_130(tmp_logs, capsys):
+    run = _Runner(interrupt_on="backend tests")
+    assert rc.main([], gather=_gather_ok, run=run) == 130
+    assert run.names == ["interface build", "frontend tests", "backend tests"]
+    out = capsys.readouterr().out
+    assert "FAIL  backend tests" in out and "interrupted" in out and "Result: FAIL" in out
+
+
+def test_main_passes_miktex_install_on(tmp_logs, capsys):
+    run = _Runner()
+    assert rc.main(["--run-miktex-install"], gather=_gather_ok, run=run) == 0
+    flagged = {p.name for p in run.parts if "--run-miktex-install" in p.command}
+    assert flagged == {"backend tests", "browser tests"}
+    assert "Package-install tests: included" in capsys.readouterr().out
+
+
+def test_main_reads_typing_loss_from_browser_output(tmp_logs, capsys):
+    run = _Runner(output="Typing lost when killed: browser 4.8 s\n")
+    rc.main([], gather=_gather_ok, run=run)
+    assert "Typing lost when killed: browser 4.8 s" in capsys.readouterr().out
+
+
+def test_main_gathers_from_the_public_argument(tmp_logs):
+    seen = []
+    rc.main(["--public", "elsewhere"], gather=lambda p: seen.append(p) or _gather_ok(p), run=_Runner())
+    assert seen == [Path("elsewhere")]
+    assert rc.parse_args([]).public == rc.DEFAULT_PUBLIC
