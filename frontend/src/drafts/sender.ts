@@ -3,8 +3,8 @@ import { useConnection } from "../stores/connection";
 /** Spec 9: a draft goes 1 s after the last edit, and no later than 5 s after the first unsent one. */
 export const IDLE_MS = 1000;
 export const MAX_WAIT_MS = 5000;
-/** A failed send is tried again on the next tick. */
-export const RETRY_MS = 1000;
+/** The k-th failure in a row waits RETRY_MS[min(k-1, 5)] before the next try; a success, a new edit or a reconnect starts over. */
+export const RETRY_MS: readonly number[] = [1000, 2000, 4000, 8000, 16000, 30000];
 /** How long flushAll() waits for the requests. */
 export const FLUSH_ALL_TIMEOUT_MS = 4000;
 
@@ -41,6 +41,8 @@ interface Entry {
   keepalive: boolean;
   /** Bumped by discard(), so a failure that returns afterwards doesn't bring old text back. */
   generation: number;
+  /** Failed sends in a row; picks the wait before the next try. */
+  failures: number;
 }
 
 /** Never blocks typing: edits only record the text; requests run on timers, one per path at a time. */
@@ -51,7 +53,7 @@ export function createDraftSender({ put, now = Date.now, onSent, onFailed }: Dra
   function entry(path: string): Entry {
     let e = entries.get(path);
     if (!e) {
-      e = { pending: undefined, firstAt: undefined, timer: null, inFlight: null, due: false, keepalive: false, generation: 0 };
+      e = { pending: undefined, firstAt: undefined, timer: null, inFlight: null, due: false, keepalive: false, generation: 0, failures: 0 };
       entries.set(path, e);
     }
     return e;
@@ -91,9 +93,13 @@ export function createDraftSender({ put, now = Date.now, onSent, onFailed }: Dra
     let failed = false;
     e.inFlight = put(path, text, keepalive)
       .then(
-        () => onSent?.(path, now()),
+        () => {
+          e.failures = 0;
+          onSent?.(path, now());
+        },
         (err: unknown) => {
           failed = true;
+          e.failures++;
           onFailed?.(path, err);
           if (e.pending === undefined && e.generation === generation) {
             e.pending = text;
@@ -105,7 +111,7 @@ export function createDraftSender({ put, now = Date.now, onSent, onFailed }: Dra
         e.inFlight = null;
         if (e.pending !== undefined) {
           if (e.due) send(path, e.keepalive);
-          else if (failed) schedule(path, e, RETRY_MS);
+          else if (failed) schedule(path, e, RETRY_MS[Math.min(e.failures - 1, RETRY_MS.length - 1)]);
         }
         if (disposed) stopWhenDone();
       });
@@ -138,7 +144,10 @@ export function createDraftSender({ put, now = Date.now, onSent, onFailed }: Dra
   window.addEventListener("pagehide", onPageHide);
   // Events are not replayed after a drop, and drafts that failed meanwhile are waiting: send them now.
   let unsubscribe: (() => void) | null = useConnection.subscribe((s, prev) => {
-    if (s.state === "connected" && prev.state !== "connected") flush();
+    if (s.state === "connected" && prev.state !== "connected") {
+      for (const e of entries.values()) e.failures = 0;
+      flush();
+    }
     if (disposed) stopWhenDone();
   });
   /** After dispose, the reconnect hook stays until every pending draft has gone. */
@@ -153,6 +162,7 @@ export function createDraftSender({ put, now = Date.now, onSent, onFailed }: Dra
       if (disposed) return;
       const e = entry(path);
       e.pending = text;
+      e.failures = 0;
       e.firstAt ??= now();
       schedule(path, e);
     },

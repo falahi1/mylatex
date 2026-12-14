@@ -6,7 +6,7 @@ import { DraftsBanner } from "../screens/DraftsBanner";
 import { useConnection } from "../stores/connection";
 import { useEditor } from "../stores/editor";
 import { mockApi } from "../test/mockApi";
-import { createDraftSender } from "./sender";
+import { createDraftSender, RETRY_MS } from "./sender";
 
 beforeEach(() => {
   vi.useFakeTimers();
@@ -239,4 +239,86 @@ test("flushAll: true when nothing is pending", async () => {
   const sender = createDraftSender({ put: async () => {} });
   expect(await sender.flushAll()).toBe(true);
   sender.dispose();
+});
+
+/** A put that always rejects, until `failing` is cleared. */
+function flaky() {
+  const state = { failing: true };
+  const put = vi.fn(async () => {
+    if (state.failing) throw new ApiError(0, "network", "Could not reach the app");
+  });
+  return { put, state };
+}
+
+test("draft sender: failed sends back off 1, 2, 4, 8, 16 then 30 s", async () => {
+  expect(RETRY_MS).toEqual([1000, 2000, 4000, 8000, 16000, 30000]);
+  const f = flaky();
+  const s = createDraftSender({ put: f.put });
+  s.edited("a.tex", "x");
+  await vi.advanceTimersByTimeAsync(1000); // first send, fails
+  expect(f.put).toHaveBeenCalledTimes(1);
+  let elapsed = 0;
+  for (const [at, calls] of [[1000, 2], [3000, 3], [7000, 4], [15000, 5], [31000, 6], [61000, 7]]) {
+    await vi.advanceTimersByTimeAsync(at - elapsed);
+    elapsed = at;
+    expect(f.put).toHaveBeenCalledTimes(calls);
+  }
+  s.dispose();
+});
+
+test("draft sender: a success resets the wait to 1 s", async () => {
+  const f = flaky();
+  const s = createDraftSender({ put: f.put });
+  s.edited("a.tex", "x");
+  await vi.advanceTimersByTimeAsync(1000); // fail 1, next wait 1 s
+  await vi.advanceTimersByTimeAsync(1000); // fail 2, next wait 2 s
+  await vi.advanceTimersByTimeAsync(2000); // fail 3, next wait 4 s
+  expect(f.put).toHaveBeenCalledTimes(3);
+  f.state.failing = false;
+  await vi.advanceTimersByTimeAsync(4000); // succeeds
+  expect(f.put).toHaveBeenCalledTimes(4);
+  f.state.failing = true;
+  s.edited("a.tex", "y");
+  await vi.advanceTimersByTimeAsync(1000); // fails once
+  expect(f.put).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(999);
+  expect(f.put).toHaveBeenCalledTimes(5);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.put).toHaveBeenCalledTimes(6);
+  s.dispose();
+});
+
+test("draft sender: a new edit resets the wait", async () => {
+  const f = flaky();
+  const s = createDraftSender({ put: f.put });
+  s.edited("a.tex", "x");
+  await vi.advanceTimersByTimeAsync(1000 + 1000 + 2000); // three failures, next wait 4 s
+  expect(f.put).toHaveBeenCalledTimes(3);
+  s.edited("a.tex", "xy");
+  await vi.advanceTimersByTimeAsync(999);
+  expect(f.put).toHaveBeenCalledTimes(3);
+  await vi.advanceTimersByTimeAsync(1); // normal 1 s idle
+  expect(f.put).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1000); // and the wait after that failure is 1 s again
+  expect(f.put).toHaveBeenCalledTimes(5);
+  s.dispose();
+});
+
+test("draft sender: reconnecting sends pending text at once and resets the wait", async () => {
+  const f = flaky();
+  const s = createDraftSender({ put: f.put });
+  s.edited("a.tex", "x");
+  await vi.advanceTimersByTimeAsync(1000 + 1000 + 2000); // three failures, next wait 4 s
+  expect(f.put).toHaveBeenCalledTimes(3);
+  useConnection.setState({ state: "down" });
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(f.put).toHaveBeenCalledTimes(3);
+  act(() => useConnection.getState().reportSuccess());
+  await vi.advanceTimersByTimeAsync(0);
+  expect(f.put).toHaveBeenCalledTimes(4); // at once, still failing
+  await vi.advanceTimersByTimeAsync(999);
+  expect(f.put).toHaveBeenCalledTimes(4);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(f.put).toHaveBeenCalledTimes(5);
+  s.dispose();
 });
