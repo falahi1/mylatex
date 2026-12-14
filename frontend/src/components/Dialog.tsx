@@ -34,6 +34,15 @@ export function Dialog({ title, open, onClose, initialFocus, footer, wide, closa
     };
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps
 
+  // A control that was focused and then disabled (an Install button mid-install) stops receiving keys in a browser;
+  // the dialog box takes the focus so Tab and Esc still reach onKeyDown.
+  useEffect(() => {
+    const active = document.activeElement;
+    if (open && box.current && (!box.current.contains(active) || (active instanceof HTMLElement && active.matches(":disabled")))) {
+      box.current.focus();
+    }
+  });
+
   if (!open) return null;
 
   function onKeyDown(e: KeyboardEvent<HTMLDivElement>) {

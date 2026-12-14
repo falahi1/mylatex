@@ -62,6 +62,24 @@ test("dialog: closable false hides Close and ignores Esc", async () => {
   expect(screen.getByRole("dialog", { name: "Busy" })).toBeInTheDocument();
 });
 
+test("dialog: when the focused control becomes disabled, focus moves to the dialog and Tab keeps it there", async () => {
+  const user = userEvent.setup();
+  const view = (busy: boolean) => (
+    <Dialog title="Busy" open onClose={() => {}} closable={!busy} footer={<button disabled={busy}>Go</button>}>
+      <p>Working</p>
+    </Dialog>
+  );
+  const { rerender } = render(view(false));
+  expect(screen.getByRole("button", { name: "Go" })).toHaveFocus();
+  rerender(view(true));
+  const dialog = screen.getByRole("dialog", { name: "Busy" });
+  expect(dialog).toHaveFocus();
+  await user.tab();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  await user.tab({ shift: true });
+  expect(dialog.contains(document.activeElement)).toBe(true);
+});
+
 test("dialog: the close button closes it", async () => {
   const user = userEvent.setup();
   render(<Harness />);

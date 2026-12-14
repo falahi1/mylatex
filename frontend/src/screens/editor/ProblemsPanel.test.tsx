@@ -191,6 +191,9 @@ test("problems: while a package installs, the dialog can't be closed and says it
   expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
   await user.keyboard("{Escape}");
   expect(screen.getByRole("dialog")).toBeInTheDocument();
+  expect(dialog.contains(document.activeElement)).toBe(true);
+  await user.tab();
+  expect(dialog.contains(document.activeElement)).toBe(true);
 
   await act(async () => finish({ path: "natbib.sty" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
