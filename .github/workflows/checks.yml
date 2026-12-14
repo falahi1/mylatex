@@ -5,6 +5,9 @@ name: Checks
 on:
   push:
     branches: ['**']  # not tags: a release run calls this workflow itself
+    # A push that changes only the plans, specs and ledgers runs nothing: no test reads them, and a release still
+    # runs every check through workflow_call.
+    paths-ignore: ['docs/superpowers/**']
   pull_request:
   workflow_dispatch:
     inputs:
