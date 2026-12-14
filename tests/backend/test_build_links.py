@@ -115,6 +115,85 @@ def test_make_link_removes_the_link_when_a_check_fails(tmp_path, monkeypatch, fa
     assert (target / "keep.txt").read_text() == "keep"
 
 
+USER, OTHER = "S-1-5-21-1-2-3-1001", "S-1-5-21-1-2-3-1002"
+
+
+@pytest.fixture
+def owners(monkeypatch):
+    """Faked owners by path (the current user's unless set); take_ownership is recorded and makes USER the owner."""
+    table, taken = {}, []
+
+    def take(p):
+        taken.append(Path(p))
+        table[os.path.normcase(str(p))] = USER
+
+    monkeypatch.setattr(winacl, "current_user_sid", lambda: USER)
+    monkeypatch.setattr(winacl, "default_owner_sid", lambda: USER)  # not elevated, as a later normal run
+    monkeypatch.setattr(winacl, "owner_sid", lambda p: table.get(os.path.normcase(str(p)), USER))
+    monkeypatch.setattr(winacl, "take_ownership", take)
+    return lambda p, sid: table.__setitem__(os.path.normcase(str(p)), sid), taken
+
+
+def test_make_link_takes_over_a_links_folder_an_elevated_run_left(tmp_path, owners):
+    set_owner, taken = owners
+    (tmp_path / "links").mkdir()
+    set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
+    target = _folder_with(tmp_path / "proj")
+    link = make_link(tmp_path / "links", "p1", target)
+    assert taken == [tmp_path / "links"]
+    assert os.path.realpath(link) == os.path.realpath(target)
+
+
+def test_make_link_still_refuses_a_links_folder_another_user_owns(tmp_path, owners):
+    set_owner, taken = owners
+    (tmp_path / "links").mkdir()
+    set_owner(tmp_path / "links", OTHER)
+    target = _folder_with(tmp_path / "proj")
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", target)
+    assert taken == [] and list((tmp_path / "links").iterdir()) == []
+
+
+def test_make_link_fails_as_today_when_windows_refuses_the_takeover(tmp_path, owners, monkeypatch):
+    set_owner, _ = owners
+    (tmp_path / "links").mkdir()
+    set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
+    monkeypatch.setattr(winacl, "take_ownership", raise_(OSError(5, "Access is denied")))
+    target = _folder_with(tmp_path / "proj")
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", target)
+    assert list((tmp_path / "links").iterdir()) == []
+
+
+def test_make_link_never_takes_over_a_links_folder_that_is_a_junction(tmp_path, owners):
+    set_owner, taken = owners
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    _junction(tmp_path / "links", elsewhere)
+    set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"))
+    assert taken == [] and list(elsewhere.iterdir()) == []
+
+
+def test_sweep_takes_over_a_links_folder_an_elevated_run_left(tmp_path, owners):
+    set_owner, taken = owners
+    target = _folder_with(tmp_path / "proj")
+    (tmp_path / "links").mkdir()
+    _junction(tmp_path / "links" / "p1", target)
+    set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
+    sweep_links(tmp_path / "links")
+    assert taken == [tmp_path / "links"] and list((tmp_path / "links").iterdir()) == []
+    assert (target / "keep.txt").read_text() == "keep"
+
+
+def test_a_links_folder_made_elevated_is_the_users_for_real(tmp_path):
+    if winacl.default_owner_sid() == winacl.current_user_sid():
+        pytest.skip("runs only elevated (the cloud runner is); here new folders are already the user's")
+    make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"))
+    assert winacl.owner_sid(tmp_path / "links") == winacl.current_user_sid()
+
+
 def test_remove_and_sweep_leave_non_links_alone(tmp_path):
     links = tmp_path / "links"
     t1, t2 = _folder_with(tmp_path / "t1"), _folder_with(tmp_path / "t2")

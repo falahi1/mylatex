@@ -153,7 +153,7 @@ Task 8 and the cloud fixes
 
 ## Open follow-ups
 
-- A `links` folder created by an elevated run is owned by Administrators and is refused by later non-elevated runs. Non-ANSI projects on drives without 8.3 names then fall back to today's `path_not_reachable`. No data is lost.
+- A `links` folder created by an elevated run is owned by Administrators and is refused by later non-elevated runs. Non-ANSI projects on drives without 8.3 names then fall back to today's `path_not_reachable`. No data is lost. Fixed after the merge (2026-12-13): a real links folder owned by BUILTIN\Administrators is taken over by the user (`winacl.take_ownership`) before use, at a build and at the start-up sweep; any other owner is still refused.
 
 ## Accepted
 

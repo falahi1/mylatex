@@ -9,7 +9,8 @@ import logging
 import os
 from pathlib import Path
 
-from studio.config import _is_ours
+from studio.build import winacl
+from studio.config import _is_ours, _same_path
 from studio.files.ops import _drive_type
 
 log = logging.getLogger(__name__)
@@ -28,7 +29,7 @@ def make_link(links: Path, name: str, target: Path) -> Path:
         raise OSError(f"A link cannot reach a folder on a network share: {target}")
     links = Path(links)
     links.mkdir(exist_ok=True)
-    if not _is_ours(links):
+    if not _own(links):
         raise OSError(f"The links folder is not a folder of this user's: {links}")
     link = links / name
     if os.path.isjunction(link):
@@ -44,6 +45,20 @@ def make_link(links: Path, name: str, target: Path) -> Path:
         remove_link(link)
         raise
     return link
+
+
+def _own(links: Path) -> bool:
+    """`links` is a real folder of this user's (config._is_ours). A real folder owned by BUILTIN\\Administrators,
+    as one made by an elevated run is, is taken over first: only an elevated process can make one, and that
+    process could do anything already. Any other owner is refused. OSError when Windows refuses the takeover."""
+    if _is_ours(links):
+        return True
+    if (links.is_symlink() or links.is_junction() or not links.is_dir()
+            or not _same_path(links.resolve(), links)  # no link on the way
+            or winacl.owner_sid(links) != winacl.ADMINISTRATORS):
+        return False
+    winacl.take_ownership(links)
+    return _is_ours(links)
 
 
 def remove_link(link: Path) -> None:
@@ -62,7 +77,12 @@ def sweep_links(links: Path | None) -> None:
     """Remove every link left in `links` (none survives a restart: each lives for one build)."""
     if links is None or not os.path.lexists(links):
         return
-    if not _is_ours(Path(links)):  # a links folder that is itself a link is not entered
+    try:
+        ours = _own(Path(links))
+    except OSError:
+        log.warning("could not take over the links folder %s", links, exc_info=True)
+        ours = False
+    if not ours:  # a links folder that is itself a link is not entered
         log.warning("the links folder %s is not a folder of this user's; not swept", links)
         return
     try:

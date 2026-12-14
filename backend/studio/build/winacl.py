@@ -17,6 +17,7 @@ _OWNER = 0x00000001  # OWNER_SECURITY_INFORMATION
 _DACL = 0x00000004  # DACL_SECURITY_INFORMATION
 _PROTECTED_DACL = 0x80000000  # PROTECTED_DACL_SECURITY_INFORMATION: inheritance removed
 _SDDL_REVISION_1 = 1
+ADMINISTRATORS = "S-1-5-32-544"  # BUILTIN\Administrators: the owner of what an elevated process creates
 
 _k32.GetCurrentProcess.restype = wintypes.HANDLE
 _k32.CloseHandle.argtypes = [wintypes.HANDLE]
@@ -90,6 +91,19 @@ def owner_sid(path: Path) -> str:
         return _sid_text(owner)
     finally:
         _k32.LocalFree(sd)
+
+
+def take_ownership(path: Path) -> None:
+    """The current user becomes the owner of path; its access list is left as it is. Needs WRITE_OWNER on path
+    (full control gives it): OSError when Windows refuses."""
+    owner = ctypes.c_void_p()
+    _check(_adv.ConvertStringSidToSidW(current_user_sid(), ctypes.byref(owner)))
+    try:
+        err = _adv.SetNamedSecurityInfoW(str(path), _SE_FILE_OBJECT, _OWNER, owner, None, None, None)
+        if err:
+            raise ctypes.WinError(err)
+    finally:
+        _k32.LocalFree(owner)
 
 
 def make_owner_only(path: Path) -> None:
