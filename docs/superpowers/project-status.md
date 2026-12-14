@@ -34,6 +34,8 @@ Last updated 2026-12-14. Read this first when resuming work.
 | Plan 6b ledger | `docs/superpowers/plans/2026-12-12-plan-6b-ledger.md`: what was built, trial counts, typing-loss figures, J3, app bugs, user decisions, cloud runs and the deferred minors still to triage |
 | Plan 6c, local pre-release check | Merged to `main` in both repositories on 2026-12-14 (fast-forward, the plan's commits kept): `scripts/release_check.py` and its tests, and `docs/releasing.md` now requires it before tagging. Fast set 1759 passed. First full run by the user before the merge passed in 37.5 min (OneDrive test skipped: OneDrive not running); the run for 0.1.4 passed with every part run (frontend 429, backend 1878 passed and 8 skipped, browser 25, OneDrive 1) |
 | Plan 6c ledger | `docs/superpowers/plans/2026-12-14-plan-6c-ledger.md`: what was built, rulings, checks made, the final review and its fixes, the first real run and the deferred minors (all follow-up) |
+| Plan 7, tidy-up before Phase 2 | Built on branch `plan-7-tidy-up` (2026-12-14), not merged: 11 tasks, a final review and one fix wave, all reviewed. A reconnect re-watches the project by id (`POST /projects/{id}/watch`) so a removed project never comes back; draft retries back off to 30 s; a failed TeX check says so; the package install dialog stays open until the install ends; PDF zoom keeps the place; PDF text can be selected and copied (journey J6); tall menus scroll; the interface fixes for items 9 to 14. Parked for Phase 2 by the user: typing lost when another window removes the project, and PDF search. Fast set 1762 passed, 2 skipped; frontend 461 tests; browser 26 passed; build clean. `scripts/release_check.py` is still to be run before the merge |
+| Plan 7 ledger | `docs/superpowers/plans/2026-12-14-plan-7-ledger.md`: what was built, rulings, checks made, the Task 10 outcome, the final review and its fix wave, and the deferred minors (all follow-up) |
 
 The backend compiles projects and reports problems over HTTP and WebSocket, and covers the daily workflow (below). The Plan 4a interface gives the daily loop in the browser, and Plan 4b adds recovery and management (below).
 
@@ -75,12 +77,6 @@ The backend compiles projects and reports problems over HTTP and WebSocket, and 
   - OneDrive conflict copies (a file renamed with the computer's name) are recognised; a notice says so and offers Compare.
 - Real check: `tests/backend/test_onedrive_real.py` (marker `onedrive`, excluded by default) creates a throwaway `mylatex-test-<hex>` folder in `%OneDrive%`, frees up a file with `attrib +U -P`, runs the real watcher for 8 s and asserts the file is still cloud-only; the folder goes to the Recycle Bin afterwards. It skips when OneDrive isn't set or running. Run it with `-m onedrive --run-onedrive`. It passed with the guard in place and failed with the guard removed.
 
-## Before publishing (done on `main` outside this branch, not yet committed there)
-
-- The user's Windows path was removed from the old docs.
-- Autocomplete licence: no completion data ships, because autocomplete was never built, so this is moot until it is. LaTeX Workshop's data derives from GPL-3.0 TeXstudio files.
-- MiKTeX in a path with spaces is fixed: every tool path goes through latexmk's `-e` code, quoted with `chr(34)`, because MiKTeX's `latexmk.exe` launcher breaks quote marks inside an argument. Proven with real builds through a "Mi KTeX" junction.
-
 ## Working agreements with the user
 
 - Implementation of each plan needs their explicit go-ahead. Approving a spec or plan doesn't authorise the next stage.
@@ -105,10 +101,10 @@ The backend compiles projects and reports problems over HTTP and WebSocket, and 
 - Python 3.14; pinned packages are in `pyproject.toml`.
 - Test: `<venv>\Scripts\python -m pytest -q` from the repository root, in PowerShell, never Git Bash.
 - Fast set, without real MiKTeX or a browser: `<venv>\Scripts\python -m pytest -q -m "not tex and not browser"`. Tests that install a package, use the real Recycle Bin or create a folder in the real OneDrive run only with `--run-miktex-install`, `--run-recycle-bin` or `--run-onedrive`, whatever `-m` says.
-- Browser tests (Plan 6b; need the installed Microsoft Edge and a built frontend): build the frontend first, then from PowerShell `<venv>\Scripts\python -m pytest -q -m browser`. Each test starts its own Edge with a temporary profile and prints the typing lost for each kill scenario. J3 (installs a real package into MiKTeX) is left out unless you add `--run-miktex-install`.
+- Browser tests (Plan 6b; need the installed Microsoft Edge and a built frontend): build the frontend first, then from PowerShell `<venv>\Scripts\python -m pytest -q -m browser`. Each test starts its own Edge with a temporary profile and prints the typing lost for each kill scenario. J6 (Plan 7) selects and copies PDF text, also in dark mode. J3 (installs a real package into MiKTeX) is left out unless you add `--run-miktex-install`.
 - Release check (Plan 6c), before tagging a release: `.venv\Scripts\python scripts\release_check.py` from PowerShell; see `docs/releasing.md`.
 - Serve: set `PYTHONPATH=backend`, then `python -m studio --root <dir>`. `--data-dir <folder>` keeps a trial run away from the real `%LOCALAPPDATA%\LocalLaTeXStudio`.
-- Frontend, from the repository root in PowerShell: tests `npm --prefix frontend test -- --run` (429 tests, about 150 s); build `npm --prefix frontend run build` (type check, then `frontend/dist`, which the backend serves). Rebuild after a frontend change before serving.
+- Frontend, from the repository root in PowerShell: tests `npm --prefix frontend test -- --run` (461 tests, about 200 s); build `npm --prefix frontend run build` (type check, then `frontend/dist`, which the backend serves). Rebuild after a frontend change before serving.
 
 ## Facts about this laptop that the build code depends on
 
@@ -130,23 +126,24 @@ Tested on 2026-11-01. MiKTeX 25.3 per-user install, latexmk 4.86a, Biber 2.20. F
 
 ## Known open items
 
-- Plan 2 follow-ups: the rest of the list is at the end of the Plan 2 ledger. (The spaced MiKTeX path item is fixed on `main`, see "Before publishing".)
+- Plan 2 follow-ups: the rest of the list is at the end of the Plan 2 ledger. (The spaced MiKTeX path item is fixed on `main`: every tool path goes through latexmk's `-e` code.)
 - OneDrive: no open item; the manual and real checks are recorded above.
-- Squash Plan 2's commits before publishing: commit `620e2a4` has the user's name in test logs.
 - Deferred Plan 1 findings: see the ledger. Relevant to Plan 2: `registry.py:229` relink keeps a manual root reached through a junction; refuse it before building from it.
 - Roadmap renumbered again (2026-11-28): Plans 5a, 5b, 5c are the installable app, the agent bridge and publishing; integration and crash tests are Plan 6.
 - Plan 6 split (2026-12-12) into 6a cloud checks, 6b browser and kill tests, 6c local check.
 - Plan 6a: deferred minors are in the Plan 6a ledger. (Its two parked items, the rename retry and non-ANSI builds on drives without 8.3 names, were done in Plan 6b.)
 - Plan 6b: FAT and exFAT drives were not tested for the non-ANSI junction; the deferred minors (triaged at the final review, all left as follow-up) are in the Plan 6b ledger. Fixed after the merge (2026-12-13): a `links` folder made by an elevated run (owned by Administrators) is now taken over by the user before use instead of being refused. The `browser` job now gates releases (`release.yml` runs `checks.yml`).
 - Plan 6c: during a long part the release check's screen moves only once per full line of pytest dots, and its log file is written in blocks, so a running check can look stuck for minutes. The deferred minors are in the Plan 6c ledger.
-- Plan 5b open items: after a refused Undo or a failed Keep in the Changes tab, a later resolution of that change can move keyboard focus into the tab; `mylatex mcp` takes about 3 s to start (the SDK imports a web server); under agent apps built on the Python MCP SDK, a Studio the bridge started stops when the agent quits (Claude Code, Gemini CLI unaffected); about 30 frontend test files unstub globals before cleanup (caused one flake). The rest are in the Plan 5b ledger.
-- Plan 5a open items: an installed (pipx) copy can't find the source folder's old `Compiled PDFs` (build records hold no output paths), so pipx-first upgraders get no "earlier PDFs" banner (nothing is deleted there); the Save-as "ask" mode was checked only in the manual run; audit P2s: input borders below 3:1 contrast, the Rename preview shows old vs new only by strikethrough. The rest of the deferred minor findings are in the Plan 5a ledger.
+- Plan 5b open items: `mylatex mcp` takes about 3 s to start (the SDK imports a web server); under agent apps built on the Python MCP SDK, a Studio the bridge started stops when the agent quits (Claude Code, Gemini CLI unaffected). The rest are in the Plan 5b ledger.
+- Plan 5a open items: an installed (pipx) copy can't find the source folder's old `Compiled PDFs` (build records hold no output paths), so pipx-first upgraders get no "earlier PDFs" banner (nothing is deleted there); the Save-as "ask" mode was checked only in the manual run. The rest of the deferred minor findings are in the Plan 5a ledger.
 - Installing: `scripts\build_package.py` builds the wheel into `dist\`; `pipx install <wheel>` gives the `mylatex` command. pipx was installed for the user's Python on 2026-11-28 with their approval, and 0.1.4 from PyPI is installed with it on this laptop (2026-12-14).
-- Phase 0 checks still open: spec's table of unresolved items.
-- Plan 4a audit leftovers (P2): the PDF toolbar wraps onto two rows at normal window sizes (passes under the Plan 6b rules); a tab's "changed outside the app" state is an icon without words; the Compile options menu stays live while the backend is down.
+- Phase 0 checks still open: the real-project test set (the rest of the spec's table is closed).
+- Plan 4a audit leftovers (P2): the PDF toolbar wraps onto two rows at normal window sizes (checked again in Plan 7: nothing clipped or overlapping, allowed by the Plan 6b rules, no change).
 - Spec section "Notes for Plan 2 and Plan 3" lists contracts later plans must honour.
 - From the Plan 4a manual run: the missing-`\end{document}` wording is confirmed only for pdfLaTeX. (The new-version reload and the project override of `editor.wrap` were done in Plan 4b.) The rest of the deferred minor findings are in the Plan 4a ledger.
-- Plan 4b parked findings: removing or deleting a project in one window while typing in it in another can lose up to about 5 s of unsent typing in that window; the reconnect re-open (`POST /projects/open`) bumps "last opened" and could re-register a removed folder if the removal event was missed; tabbing through an unchanged setting clears an unrelated error on that row.
-- Plan 4b audit leftovers (P2): settings hints and sources not linked to their controls; History versions saved in the same minute look identical and the History panel shows about 1.5 rows; the Rename before/after change is hard to see and not exposed to assistive tech; Duplicate gives no feedback to keyboard or screen-reader users; the build-finished notice fades with its only action; Delete dialog wording; locked settings in This project scope look editable. Full list in the Plan 4b ledger and audit.
+- Typing lost when another window removes or deletes the project: removing or deleting a project in one window while typing in it in another can lose up to about 5 s of unsent typing in that window. Parked for Phase 2, design in the Plan 7 design section 11 (`docs/superpowers/specs/2026-12-14-plan-7-tidy-up-design.md`).
+- PDF search: parked for Phase 2, design in the Plan 7 design section 12. Selecting and copying PDF text is done (Plan 7).
+- Plan 4b audit leftovers: the Delete dialog wording (the audit that criticised it was not kept, so nothing to act on). The rest of the audit's P2s were fixed in Plan 7; full list in the Plan 4b ledger and audit.
 - Plan 4b deferred minors: see the Plan 4b ledger (focus after Restore this version; create and open don't publish `projects.changed`; dismissed notices stay dismissed until reload; and the per-task lists).
+- Plan 7: the deferred minors, grouped by task, are in the Plan 7 ledger (all follow-up). Rotated (landscape) PDF pages: the text layer has no rotation rules, so a selection on them can be misplaced.
 - The documented fast set (`-m "not tex and not browser"`) still starts real latexmk/pdflatex runs (about 12, seen 2026-11-18), so it is not free of MiKTeX.
