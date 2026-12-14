@@ -24,7 +24,7 @@ from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
     create_build, get_build, prune_builds, save_problems, set_status,
 )
-from studio.config import AppPaths, usable_build_folder
+from studio.config import AppPaths, links_in_app_data, usable_build_folder
 from studio.db import connect
 from studio.diagnostics.blg import parse_blg
 from studio.diagnostics.logparser import parse_log
@@ -606,7 +606,8 @@ class BuildManager:
                 # Perl gets the project through a junction with an ASCII path, for this build only.
                 if self.paths.links is not None:
                     try:
-                        link = make_link(self.paths.links, project_id, project_root)
+                        link = make_link(self.paths.links, project_id, project_root,
+                                         in_app_data=links_in_app_data(self.paths))
                     except OSError:  # refused for a network share; a filesystem that refuses; links not ours
                         log.warning("no link could be made to %s", project_root, exc_info=True)
                 linked = None if link is None else build_command(link, build.root, build.engine, trust, out_dir,

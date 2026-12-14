@@ -18,18 +18,19 @@ log = logging.getLogger(__name__)
 _DRIVE_REMOTE = 4  # GetDriveTypeW: DRIVE_REMOTE
 
 
-def make_link(links: Path, name: str, target: Path) -> Path:
+def make_link(links: Path, name: str, target: Path, *, in_app_data: bool = False) -> Path:
     """A junction `links / name` to `target`, read back and checked. OSError when it can't be made (a target on
     a network share or drive, the folder `links` not a real folder of this user's, an entry of that name that
     is not a junction, a filesystem that refuses, or a target that can't be reached through the link);
-    RuntimeError when it does not point at `target`. Whatever fails after the link is made removes it."""
+    RuntimeError when it does not point at `target`. Whatever fails after the link is made removes it.
+    in_app_data: `links` is the user's own data\\links, not the shared ProgramData fallback (see _own)."""
     full = os.path.abspath(target)
     # Windows makes a junction to a share it can reach, but nothing can be opened through it [T: WinError 123].
     if full.startswith("\\\\") or _drive_type(Path(full)) == _DRIVE_REMOTE:
         raise OSError(f"A link cannot reach a folder on a network share: {target}")
     links = Path(links)
     links.mkdir(exist_ok=True)
-    if not _own(links):
+    if not _own(links, in_app_data):
         raise OSError(f"The links folder is not a folder of this user's: {links}")
     link = links / name
     if os.path.isjunction(link):
@@ -47,12 +48,14 @@ def make_link(links: Path, name: str, target: Path) -> Path:
     return link
 
 
-def _own(links: Path) -> bool:
-    """`links` is a real folder of this user's (config._is_ours). A real folder owned by BUILTIN\\Administrators,
-    as one an elevated run makes, is first made the user's alone (winacl.make_owner_only: owner and access list,
-    so a folder moved into place keeps no one else's access), whether or not this run is elevated; so a later
-    run that is not elevated can use it. Any other owner is refused. OSError when Windows refuses the change."""
-    if _is_real_folder(links) and winacl.owner_sid(links) == winacl.ADMINISTRATORS:
+def _own(links: Path, in_app_data: bool) -> bool:
+    """`links` is a real folder of this user's (config._is_ours). In the user's own data\\links (in_app_data),
+    a real folder owned by BUILTIN\\Administrators, as one an elevated run makes, is first made the user's alone
+    (winacl.make_owner_only), whether or not this run is elevated, so that a later run that is not elevated can
+    use it: only the user and administrators can write there. Never in the shared ProgramData fallback, where
+    another user could have moved such a folder into place and kept a handle that outlives the change; start-up
+    refuses it there too. Any other owner is refused. OSError when Windows refuses the change."""
+    if in_app_data and _is_real_folder(links) and winacl.owner_sid(links) == winacl.ADMINISTRATORS:
         winacl.make_owner_only(links)
     return _is_ours(links)  # checked again: refuses a folder swapped for a link meanwhile
 
@@ -69,12 +72,12 @@ def remove_link(link: Path) -> None:
         log.warning("could not remove the link %s", link, exc_info=True)
 
 
-def sweep_links(links: Path | None) -> None:
+def sweep_links(links: Path | None, *, in_app_data: bool = False) -> None:
     """Remove every link left in `links` (none survives a restart: each lives for one build)."""
     if links is None or not os.path.lexists(links):
         return
     try:
-        ours = _own(Path(links))
+        ours = _own(Path(links), in_app_data)
     except OSError:
         log.warning("could not make the links folder %s the user's", links, exc_info=True)
         ours = False

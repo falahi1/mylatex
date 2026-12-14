@@ -997,6 +997,20 @@ def test_a_non_ansi_folder_with_no_short_name_stops_before_latexmk(mgr, conn, pa
                                 "Rename the folder using Latin letters, or move the project to drive C:."))
 
 
+def test_the_link_is_made_in_the_users_own_links_folder(mgr, conn, paths, tmp_path, fake, monkeypatch, non_cjk_ansi):
+    """The manager tells make_link the folder is data\\links (where a folder an elevated run made is adopted)."""
+    monkeypatch.setattr("studio.build.command.short_path", lambda path: path)
+    asked = []
+
+    def refuse(links, name, target, **kw):
+        asked.append((links, kw))
+        raise OSError("refused")
+
+    monkeypatch.setattr("studio.build.manager.make_link", refuse)
+    run(mgr, _project(conn, paths, tmp_path, "日本"))
+    assert asked == [(paths.links, {"in_app_data": True})]
+
+
 def test_the_advice_to_move_to_drive_c_is_only_for_a_folder_that_is_not_there():
     move = "Rename the folder using Latin letters, or move the project to drive C:."
     assert _unreachable_advice(Path("D:/work/日本")) == move

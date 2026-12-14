@@ -3,6 +3,7 @@ import _winapi
 import hashlib
 import os
 import time
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -13,7 +14,7 @@ from studio.build.links import make_link, remove_link, sweep_links
 from studio.build.manager import BuildManager, project_relative_file
 from studio.build.outputs import output_dir_for, prepare_output, remove_project_output
 from studio.build.store import get_build, get_problems
-from studio.config import link_root
+from studio.config import link_root, links_in_app_data
 from studio.db import connect
 from studio.files.drafts import Draft, write_draft
 from studio.projects.registry import forget_project, open_project
@@ -145,7 +146,7 @@ def test_make_link_makes_an_administrators_folder_the_users(tmp_path, owners, mo
     (tmp_path / "links").mkdir()
     set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
     target = _folder_with(tmp_path / "proj")
-    link = make_link(tmp_path / "links", "p1", target)
+    link = make_link(tmp_path / "links", "p1", target, in_app_data=True)
     assert taken == [tmp_path / "links"]
     assert os.path.realpath(link) == os.path.realpath(target)
 
@@ -156,7 +157,7 @@ def test_make_link_still_refuses_a_links_folder_another_user_owns(tmp_path, owne
     set_owner(tmp_path / "links", OTHER)
     target = _folder_with(tmp_path / "proj")
     with pytest.raises(OSError):
-        make_link(tmp_path / "links", "p1", target)
+        make_link(tmp_path / "links", "p1", target, in_app_data=True)
     assert taken == [] and list((tmp_path / "links").iterdir()) == []
 
 
@@ -167,7 +168,7 @@ def test_make_link_fails_as_today_when_windows_refuses_the_change(tmp_path, owne
     monkeypatch.setattr(winacl, "make_owner_only", raise_(OSError(5, "Access is denied")))
     target = _folder_with(tmp_path / "proj")
     with pytest.raises(OSError):
-        make_link(tmp_path / "links", "p1", target)
+        make_link(tmp_path / "links", "p1", target, in_app_data=True)
     assert list((tmp_path / "links").iterdir()) == []
 
 
@@ -178,7 +179,7 @@ def test_make_link_never_changes_a_links_folder_that_is_a_junction(tmp_path, own
     _junction(tmp_path / "links", elsewhere)
     set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
     with pytest.raises(OSError):
-        make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"))
+        make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"), in_app_data=True)
     assert taken == [] and list(elsewhere.iterdir()) == []
 
 
@@ -188,7 +189,7 @@ def test_sweep_makes_an_administrators_folder_the_users_and_sweeps_it(tmp_path, 
     (tmp_path / "links").mkdir()
     _junction(tmp_path / "links" / "p1", target)
     set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
-    sweep_links(tmp_path / "links")
+    sweep_links(tmp_path / "links", in_app_data=True)
     assert taken == [tmp_path / "links"] and list((tmp_path / "links").iterdir()) == []
     assert (target / "keep.txt").read_text() == "keep"
 
@@ -205,17 +206,31 @@ def test_sweep_leaves_a_links_folder_it_cannot_make_the_users(tmp_path, owners, 
     else:
         set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
         monkeypatch.setattr(winacl, "make_owner_only", raise_(OSError(5, "Access is denied")))
-    sweep_links(tmp_path / "links")
+    sweep_links(tmp_path / "links", in_app_data=True)
     assert os.path.isjunction(tmp_path / "links" / "p1")
     assert (target / "keep.txt").read_text() == "keep"
     if case == "another user's":
         assert taken == []
 
 
+def test_the_programdata_fallback_is_never_adopted(tmp_path, owners):
+    """There another user could have moved an Administrators-owned folder into place and kept a handle on it:
+    refused at a build and not swept, as start-up refuses it."""
+    set_owner, taken = owners
+    target = _folder_with(tmp_path / "proj")
+    (tmp_path / "links").mkdir()
+    _junction(tmp_path / "links" / "old", target)
+    set_owner(tmp_path / "links", winacl.ADMINISTRATORS)
+    with pytest.raises(OSError):
+        make_link(tmp_path / "links", "p1", target)
+    sweep_links(tmp_path / "links")
+    assert taken == [] and sorted(p.name for p in (tmp_path / "links").iterdir()) == ["old"]
+
+
 def test_a_links_folder_made_elevated_is_the_users_for_real(tmp_path):
     if winacl.default_owner_sid() == winacl.current_user_sid():
         pytest.skip("runs only elevated (the cloud runner is); here new folders are already the user's")
-    make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"))
+    make_link(tmp_path / "links", "p1", _folder_with(tmp_path / "proj"), in_app_data=True)
     assert winacl.owner_sid(tmp_path / "links") == winacl.current_user_sid()
 
 def test_remove_and_sweep_leave_non_links_alone(tmp_path):
@@ -272,7 +287,9 @@ def test_link_root_follows_the_build_root_rule(tmp_path):
 
 
 def test_paths_carry_the_link_root(paths):
-    assert paths.links == paths.data / "links"
+    assert paths.links == paths.data / "links" and links_in_app_data(paths)
+    assert not links_in_app_data(replace(paths, links=paths.data.parent / "programdata" / "links" / "0123456789ab"))
+    assert not links_in_app_data(replace(paths, links=None))
 
 
 def test_startup_sweeps_leftover_links(paths, tmp_path):
@@ -283,6 +300,19 @@ def test_startup_sweeps_leftover_links(paths, tmp_path):
     _junction(paths.links / "p1", target)
     create_app(paths, "T0KEN", 8765, check_tex_on_start=False)
     assert not os.path.lexists(paths.links / "p1")
+    assert (target / "keep.txt").read_text() == "keep"
+
+
+def test_startup_adopts_and_sweeps_a_links_folder_an_elevated_run_left(paths, tmp_path, owners):
+    from studio.api.app import create_app
+
+    set_owner, taken = owners
+    target = _folder_with(tmp_path / "proj")
+    paths.links.mkdir(parents=True)
+    _junction(paths.links / "p1", target)
+    set_owner(paths.links, winacl.ADMINISTRATORS)
+    create_app(paths, "T0KEN", 8765, check_tex_on_start=False)
+    assert taken == [paths.links] and not os.path.lexists(paths.links / "p1")
     assert (target / "keep.txt").read_text() == "keep"
 
 

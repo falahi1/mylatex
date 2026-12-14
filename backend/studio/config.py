@@ -95,6 +95,11 @@ def link_root(data: Path) -> tuple[Path | None, str | None]:
     return _app_folder(data, "links")
 
 
+def links_in_app_data(paths: "AppPaths") -> bool:
+    """The links folder is the user's own data\\links, not the shared ProgramData fallback."""
+    return paths.links is not None and _same_path(paths.links, Path(paths.data) / "links")
+
+
 def _app_folder(data: Path, name: str) -> tuple[Path | None, str | None]:
     usual = Path(data) / name
     if str(usual).isascii() and len(str(usual)) <= _MAX_BUILD_ROOT:
