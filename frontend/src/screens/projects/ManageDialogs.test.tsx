@@ -158,6 +158,33 @@ test("project list: Duplicate announces the copy and focuses its row", async () 
   await waitFor(() => expect(document.activeElement).toBe(document.querySelector('tr[data-id="p2"]')));
 });
 
+test("project list: a copy the search hides is not focused later, when the search changes", async () => {
+  const user = userEvent.setup();
+  const copy = project({ id: "p2", name: "draft", path: "C:\\Users\\a\\LaTeX\\draft", last_opened_at: "2026-01-01T00:00:00Z" });
+  mockApi({
+    "GET /projects": [thesis, copy],
+    "GET /drafts": [],
+    "GET /tex/status": readyTex,
+    "POST /projects/p1/duplicate": copy,
+    "GET /projects/p1/builds?limit=1": [],
+    "GET /projects/p2/builds?limit=1": [],
+  });
+  useProjects.setState({ projects: [], loaded: false });
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  await screen.findByText("thesis");
+  const search = screen.getByRole("searchbox", { name: "Search projects" });
+  await user.type(search, "thesis");
+
+  await user.click(screen.getByRole("button", { name: "Actions for thesis" }));
+  await user.click(screen.getByRole("menuitem", { name: /Duplicate/ }));
+  await waitFor(() => expect(screen.getByText("Duplicated as draft")).toBeInTheDocument());
+  expect(document.querySelector('tr[data-id="p2"]')).toBeNull(); // the search hides the copy
+
+  await user.clear(search);
+  await waitFor(() => expect(document.querySelector('tr[data-id="p2"]')).not.toBeNull());
+  expect(search).toHaveFocus();
+});
+
 test("menu order: Rename and Duplicate, then Remove from list, then Delete project", async () => {
   const user = userEvent.setup();
   mockApi({ "GET /projects": [thesis], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/p1/builds?limit=1": [] });

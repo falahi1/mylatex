@@ -185,7 +185,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
             placeholder="Search projects…"
             title="Search (Ctrl+F)"
             value={query}
-            onChange={(e) => setQuery(e.target.value)}
+            onChange={(e) => {
+              setQuery(e.target.value);
+              setFocusId(null); // a copy the search hid is not focused later, when the search changes
+            }}
             onKeyDown={onSearchKey}
           />
         </div>
