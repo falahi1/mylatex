@@ -7,6 +7,7 @@ processes and prints one report. Standard library only; it never imports `studio
 """
 import argparse
 import importlib.metadata
+import locale
 import os
 import shutil
 import subprocess
@@ -179,17 +180,26 @@ def _kill_tree(pid: int) -> None:
         pass
 
 
+def _decode(raw: bytes) -> str:
+    """A child's output line: UTF-8 if it is valid, else the ANSI code page (a child Python writes its pipe in it)."""
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return raw.decode(locale.getpreferredencoding(False), errors="replace")
+
+
 def run_part(part: Part, log_file: Path, popen=subprocess.Popen, kill_tree=_kill_tree) -> tuple[Outcome, str]:
     """Run one part, copying its output to the console and `log_file`; returns its outcome and the whole output."""
     started = time.monotonic()
     lines: list[str] = []
     if part.junit is not None:
         part.junit.unlink(missing_ok=True)  # a stale file from an earlier run must not be read as this run's
-    proc = popen(part.command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
+    # No console stdin: on Ctrl+C, cmd.exe (running npm.CMD) would wait at "Terminate batch job (Y/N)?" forever.
+    proc = popen(part.command, cwd=REPO, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
-        with open(log_file, "w", encoding="utf-8") as log:
+        with open(log_file, "w", encoding="utf-8", newline="") as log:  # lines already end in the child's own newline
             for raw in proc.stdout:
-                line = raw.decode("utf-8", errors="replace")
+                line = _decode(raw)
                 lines.append(line)
                 log.write(line)
                 log.flush()
@@ -224,12 +234,16 @@ def _duration(seconds: float) -> str:
     return f"{whole // 60} min {whole % 60} s" if whole >= 60 else f"{whole} s"
 
 
+def format_row(o: Outcome) -> str:
+    row = f"{o.status}  {o.name:<20}{o.counts:<24}{round(o.seconds):>6} s"
+    return row + (f"   {o.note}" if o.note else "")
+
+
 def format_report(header: list[str], outcomes: list[Outcome], typing: str | None, miktex_install: bool,
                   total_s: float, logdir: Path) -> str:
     lines = list(header)
     for o in outcomes:
-        row = f"{o.status}  {o.name:<20}{o.counts:<24}{round(o.seconds):>6} s"
-        lines.append(row + (f"   {o.note}" if o.note else ""))
+        lines.append(format_row(o))
         lines.extend(f"        {name}" for name in o.failed)
     if any(o.name == "browser tests" and o.status != "SKIP" for o in outcomes):
         lines.append(typing if typing else f"{TYPING_PREFIX} not measured")
@@ -294,6 +308,7 @@ def main(argv: list[str], *, gather=_gather, run=run_part) -> int:
     print("\n".join(header))
     print(f"Full output: {logdir}\n", flush=True)
     outcomes = [compare_trees(info["private_tree"], args.public, info["public_tree"])]
+    print(format_row(outcomes[0]), flush=True)  # at once, so a mismatch can stop the 40-minute run early
     typing = None
     exit_code = None
     for part in build_parts(sys.executable, info["npm"], logdir, args.run_miktex_install):

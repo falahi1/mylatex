@@ -175,6 +175,40 @@ def test_run_part_tees_and_decodes(tmp_path, capsys):
     assert "ok \u2713 \u65e5\u672c" in capsys.readouterr().out
 
 
+def test_run_part_log_has_no_doubled_carriage_returns(tmp_path):
+    code = "import sys; sys.stdout.buffer.write(b'one\\r\\ntwo\\r\\n'); sys.stdout.buffer.flush()"
+    log = tmp_path / "crlf.log"
+    rc.run_part(rc.Part("interface build", [sys.executable, "-c", code], None), log)
+    data = log.read_bytes()
+    assert b"\r\r\n" not in data and data == b"one\r\ntwo\r\n"
+
+
+def test_run_part_decodes_ansi_output_when_not_utf8(tmp_path, monkeypatch):
+    monkeypatch.setattr(rc.locale, "getpreferredencoding", lambda do_setlocale=True: "cp1252")
+    code = "import sys; sys.stdout.buffer.write('café\\n'.encode('cp1252')); sys.stdout.buffer.flush()"
+    outcome, output = rc.run_part(rc.Part("interface build", [sys.executable, "-c", code], None), tmp_path / "a.log")
+    assert "café" in output and "�" not in output
+
+
+class _EmptyProc:
+    pid = 1
+    stdout = iter([])
+
+    def wait(self, timeout=None):
+        return 0
+
+
+def test_run_part_gives_the_child_no_console_stdin(tmp_path):
+    seen = {}
+
+    def popen(*args, **kwargs):
+        seen.update(kwargs)
+        return _EmptyProc()
+
+    rc.run_part(rc.Part("interface build", ["x"], None), tmp_path / "n.log", popen=popen)
+    assert seen["stdin"] is subprocess.DEVNULL
+
+
 def test_run_part_reads_junit_and_judges(tmp_path):
     xml = tmp_path / "r.xml"
     code = f"open({str(xml)!r}, 'w').write('<testsuite tests=\"2\" failures=\"0\" errors=\"0\" skipped=\"0\"/>')"
@@ -298,8 +332,11 @@ class _Runner:
         self.interrupt_on = interrupt_on
         self.output = output
         self.parts, self.logs = [], []
+        self.on_call = None
 
     def __call__(self, part, log_file):
+        if self.on_call:
+            self.on_call()
         self.parts.append(part)
         self.logs.append(log_file)
         if part.name == self.interrupt_on:
@@ -344,6 +381,15 @@ def test_main_runs_all_parts_in_order(tmp_logs, capsys):
     assert "Commit abc1234  tree " + "a" * 12 + "  public tree " + "a" * 12 in out
     assert "PASS  same tree as public" in out and "Result: PASS" in out
     assert run.logs[0].parent.parent == tmp_logs and run.logs[0].parent.is_dir()
+
+
+def test_main_prints_the_tree_result_before_the_first_part(tmp_logs, capsys):
+    run = _Runner()
+    seen = []
+    run.on_call = lambda: seen.append(capsys.readouterr().out) if not seen else None
+    rc.main([], gather=lambda p: {**_gather_ok(p), "public_tree": "b" * 40}, run=run)
+    assert "FAIL  same tree as public" in seen[0] and "b" * 12 in seen[0]
+    assert "FAIL  same tree as public" in capsys.readouterr().out  # and again in the final report
 
 
 def test_main_unreadable_public_tree_still_runs_parts(tmp_logs, capsys):

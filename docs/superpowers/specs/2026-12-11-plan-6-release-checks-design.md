@@ -31,7 +31,7 @@ The user's goal for Plan 6: **a release that works here also works on other setu
 ## 4. Anti-goals
 
 - **Touching the user's real LaTeX folders, MiKTeX or its settings.** The local check opens none of the user's projects, only reads MiKTeX's auto-install setting, and installs a package only when the user passes `--run-miktex-install` for that run.
-- **Putting the user's documents or paths anywhere public.** The real-project list lives outside the repository; nothing the check writes into the repository names them. `docs/superpowers` is mirrored to the public repo, so this document names no paths either.
+- **Putting the user's documents or paths anywhere public.** The local check opens none of the user's documents and writes nothing into the repository. `docs/superpowers` is mirrored to the public repo, so this document names no paths either.
 - **A gate people learn to bypass.** A flaky cloud check that blocks releases is worse than none. Known timing-sensitive tests (`test_parenthesis_heavy_log_is_linear`, the occasionally flaky `test_rename_case_only`) are made reliable or kept out of the gate, never retried blindly.
 
 ## 5. Setups the cloud checks cover
