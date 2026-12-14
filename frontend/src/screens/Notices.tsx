@@ -14,7 +14,7 @@ export interface NoticeInput {
   /** Extra lines under the text, e.g. one per failed file. */
   details?: string[];
   action?: { label: string; onClick: () => void };
-  /** Stays until its Close button is pressed instead of fading. */
+  /** Stays until its Close button is pressed instead of fading. A notice with an action does so too. */
   persistent?: boolean;
 }
 interface NoticeItem extends NoticeInput {
@@ -35,10 +35,11 @@ function Notice({ item }: { item: NoticeItem }) {
   const [focused, setFocused] = useState(false);
   const [fading, setFading] = useState(false);
   const held = hovered || focused;
+  const sticky = item.persistent || item.action !== undefined;
   const close = () => useNotices.setState((s) => ({ items: s.items.filter((i) => i.id !== item.id) }));
 
   useEffect(() => {
-    if (held || item.persistent) return;
+    if (held || sticky) return;
     const fade = setTimeout(() => setFading(true), NOTICE_MS - FADE_MS);
     const gone = setTimeout(() => useNotices.setState((s) => ({ items: s.items.filter((i) => i.id !== item.id) })), NOTICE_MS);
     return () => {
@@ -46,7 +47,7 @@ function Notice({ item }: { item: NoticeItem }) {
       clearTimeout(gone);
       setFading(false);
     };
-  }, [held, item.id, item.persistent]);
+  }, [held, item.id, sticky]);
 
   return (
     <li
@@ -71,7 +72,7 @@ function Notice({ item }: { item: NoticeItem }) {
           {item.action.label}
         </Button>
       )}
-      {item.persistent && (
+      {sticky && (
         <Button size="sm" variant="ghost" onClick={close}>
           Close
         </Button>

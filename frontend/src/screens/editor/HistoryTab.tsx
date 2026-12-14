@@ -22,7 +22,11 @@ function dayLabel(t: Date, now: Date): string {
   return t.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
 }
 
-const clock = (t: Date) => t.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+const clock = (t: Date, withSeconds: boolean) =>
+  t.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit", ...(withSeconds && { second: "2-digit" }), hourCycle: "h23" });
+
+/** Two versions saved in the same minute would read alike, so those show seconds. */
+const sameMinute = (a: string, b: string) => Math.floor(new Date(a).getTime() / 60_000) === Math.floor(new Date(b).getTime() / 60_000);
 
 /** Entries (already newest first) in runs of the same day. */
 function byDay(entries: Entry[], now = new Date()): { label: string; entries: Entry[] }[] {
@@ -83,7 +87,7 @@ export function HistoryTab() {
         <section key={g.label}>
           <h3 className={styles.day}>{g.label}</h3>
           <ul className={styles.items}>
-            {g.entries.map((e) => (
+            {g.entries.map((e, i) => (
               <li key={e.id}>
                 <button
                   type="button"
@@ -92,7 +96,7 @@ export function HistoryTab() {
                   disabled={!canView}
                   onClick={() => void useEditor.getState().viewVersion(path, e.id)}
                 >
-                  <span className={styles.time}>{clock(new Date(e.created_at))}</span> <span className={styles.size}>{formatBytes(e.size)}</span>
+                  <span className={styles.time}>{clock(new Date(e.created_at), (i > 0 && sameMinute(e.created_at, g.entries[i - 1].created_at)) || (i < g.entries.length - 1 && sameMinute(e.created_at, g.entries[i + 1].created_at)))}</span> <span className={styles.size}>{formatBytes(e.size)}</span>
                 </button>
               </li>
             ))}

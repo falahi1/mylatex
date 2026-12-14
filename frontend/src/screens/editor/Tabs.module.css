@@ -84,7 +84,7 @@
   border-radius: 50%;
   background: var(--text-secondary);
 }
-.changed { flex: none; color: var(--warning); }
+.changed { display: inline-flex; flex: none; color: var(--warning); }
 .decision { display: inline-flex; align-items: center; gap: 2px; flex: none; color: var(--warning); white-space: nowrap; }
 .unchecked { flex: none; color: var(--error); }
 

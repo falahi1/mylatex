@@ -88,7 +88,9 @@ export function Tabs({ rootName }: TabsProps) {
                 )}
                 {t.diskChanged && (
                   <>
-                    <TriangleAlert size={12} aria-hidden="true" className={styles.changed} />
+                    <span title="Changed outside the app" className={styles.changed}>
+                      <TriangleAlert size={12} aria-hidden="true" />
+                    </span>
                     <span className={styles.srOnly}>changed outside the app</span>
                   </>
                 )}

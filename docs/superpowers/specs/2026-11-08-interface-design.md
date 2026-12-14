@@ -329,7 +329,7 @@ Banners sit across the top of the window, under the top bar, one at a time in th
 | The project list was restored from a backup… | Info, dismissible | none | 4b |
 | An old data folder was found in the app's code folder… | Warning | Show folder | 4b |
 
-**Notices** (bottom right, fade after 6 s, also announced politely to screen readers): a build finished in a project not shown ("CV built in 2.8 s", "Lab_Notes_2025 failed to build: 1 error") with **Switch to it**.
+**Notices** (bottom right, fade after 6 s unless they have a button, also announced politely to screen readers): a build finished in a project not shown ("CV built in 2.8 s", "Lab_Notes_2025 failed to build: 1 error") with **Switch to it**. A notice with a button stays until it is closed or its button is used (Plan 7).
 
 ## 13. Keyboard
 

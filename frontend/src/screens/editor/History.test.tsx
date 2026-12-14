@@ -67,6 +67,21 @@ test("history: versions grouped by day with size, newest first", async () => {
   expect(rows).toEqual(["Current file", "13:40 2.0 KB", "09:05 900 B", "17:42 1.5 KB", "21:15 13 KB"]);
 });
 
+test("history: versions saved in the same minute show seconds; others show hours and minutes", async () => {
+  const sec = (...parts: [number, number, number, number, number, number]) => new Date(...parts).toISOString();
+  await openHistory({
+    "GET /projects/p1/history?path=results.tex": [
+      entry("s1", sec(2026, 10, 19, 13, 40, 52), 100),
+      entry("s2", sec(2026, 10, 19, 13, 40, 5), 100),
+      entry("s3", sec(2026, 10, 19, 13, 12, 0), 100),
+    ],
+  });
+  const panel = screen.getByRole("tabpanel", { name: "History" });
+  await within(panel).findByRole("heading", { name: "Today" });
+  const times = Array.from(panel.querySelectorAll("li button span:first-child")).map((s) => s.textContent);
+  expect(times).toEqual(["13:40:52", "13:40:05", "13:12"]);
+});
+
 test("history: viewing a version is read-only with the header copy", async () => {
   const { user } = await openHistory();
   await user.click(await screen.findByRole("button", { name: /13:40/ }));

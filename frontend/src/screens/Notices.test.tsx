@@ -4,7 +4,7 @@ import { events } from "../api/events";
 import { useProjects } from "../stores/projects";
 import { project } from "../test/fixtures";
 import { mockApi } from "../test/mockApi";
-import { Notices, notify, useNotices } from "./Notices";
+import { NOTICE_MS, Notices, notify, useNotices } from "./Notices";
 
 class MockSocket {
   static instances: MockSocket[] = [];
@@ -77,16 +77,13 @@ test("notices: notify() takes any text and an optional action", () => {
   expect(onClick).toHaveBeenCalled();
 });
 
-test("notices: fade after 6 s, not while hovered or focused", () => {
+test("notices: a notice without a button still fades after 6 s, not while hovered", () => {
   vi.useFakeTimers();
   render(<Notices />);
   act(() => notify({ text: "Plain" }));
   act(() => notify({ text: "Hovered" }));
-  act(() => notify({ text: "Focused", action: { label: "Go", onClick: () => {} } }));
   const hovered = screen.getByText("Hovered").closest("li")!;
   fireEvent.mouseEnter(hovered);
-  const go = screen.getByRole("button", { name: "Go" });
-  act(() => go.focus());
 
   act(() => void vi.advanceTimersByTime(5_999));
   expect(screen.getByText("Plain")).toBeInTheDocument();
@@ -96,16 +93,13 @@ test("notices: fade after 6 s, not while hovered or focused", () => {
   // Held while hovered or focused, however long.
   act(() => void vi.advanceTimersByTime(60_000));
   expect(screen.getByText("Hovered")).toBeInTheDocument();
-  expect(screen.getByText("Focused")).toBeInTheDocument();
 
   // Released: a full 6 s again.
   fireEvent.mouseLeave(hovered);
-  act(() => go.blur());
   act(() => void vi.advanceTimersByTime(5_999));
   expect(screen.getByText("Hovered")).toBeInTheDocument();
   act(() => void vi.advanceTimersByTime(1));
   expect(screen.queryByText("Hovered")).not.toBeInTheDocument();
-  expect(screen.queryByText("Focused")).not.toBeInTheDocument();
 });
 
 test("notices: a persistent notice does not fade and closes with Close", () => {
@@ -126,4 +120,15 @@ test("notices: two identical detail lines both show, without a duplicate-key war
   expect(screen.getAllByText("fig.png: locked.")).toHaveLength(2);
   expect(error.mock.calls.flat().join(" ")).not.toMatch(/same key/);
   error.mockRestore();
+});
+
+test("notices: a notice with a button stays until closed", () => {
+  vi.useFakeTimers();
+  render(<Notices />);
+  act(() => notify({ text: "Lab built", action: { label: "Switch to it", onClick: () => {} } }));
+  act(() => void vi.advanceTimersByTime(NOTICE_MS * 2));
+  expect(screen.getByText("Lab built")).toBeInTheDocument();
+  expect(screen.getByRole("button", { name: "Switch to it" })).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("button", { name: "Close" }));
+  expect(screen.queryByText("Lab built")).not.toBeInTheDocument();
 });

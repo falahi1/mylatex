@@ -209,3 +209,13 @@ test("editor: a change to editor.wrap applies at once, also to tabs not shown", 
   setWrap(true);
   expect(wraps()).toBe(true);
 });
+
+test("tabs: a file changed outside the app has a tooltip on its warning icon", async () => {
+  renderEditor({ routes: { "GET /projects/p1/file?path=main.tex": file("main.tex", "a\n", "h1") } });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(() => useEditor.getState().open("main.tex"));
+  act(() => useEditor.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, diskChanged: true })) })));
+  const tab = openTabs()[0];
+  expect(within(tab).getByTitle("Changed outside the app")).toBeInTheDocument();
+  expect(within(tab).getByText("changed outside the app")).toBeInTheDocument();
+});
