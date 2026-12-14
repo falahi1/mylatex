@@ -158,7 +158,7 @@ def judge(part: Part, exit_code: int, seconds: float, result: JunitResult | None
     passed = result.tests - bad - result.skipped
     counts = ", ".join(f"{n} {word}" for n, word in ((passed, "passed"), (bad, "failed"),
                                                      (result.skipped, "skipped")) if n > 0)
-    if exit_code == 5 or result.tests == result.skipped:
+    if exit_code in (0, 5) and (exit_code == 5 or result.tests == result.skipped):
         return Outcome(part.name, "SKIP", seconds, counts, note=result.skip_message)
     if exit_code == 0 and bad == 0:
         return Outcome(part.name, "PASS", seconds, counts)
@@ -177,6 +177,8 @@ def run_part(part: Part, log_file: Path, popen=subprocess.Popen, kill_tree=_kill
     """Run one part, copying its output to the console and `log_file`; returns its outcome and the whole output."""
     started = time.monotonic()
     lines: list[str] = []
+    if part.junit is not None:
+        part.junit.unlink(missing_ok=True)  # a stale file from an earlier run must not be read as this run's
     proc = popen(part.command, cwd=REPO, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
     try:
         with open(log_file, "w", encoding="utf-8") as log:

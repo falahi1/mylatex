@@ -263,3 +263,17 @@ def test_report_result_pass_and_typing_variants(tmp_path):
     assert "Typing lost when killed: not measured" in rc.format_report([], ok, None, False, 5.0, tmp_path)
     no_browser = [o for o in ok if o.name != "browser tests"]
     assert "Typing lost" not in rc.format_report([], no_browser, None, False, 5.0, tmp_path)
+
+
+def test_judge_crash_with_nothing_run_is_fail_not_skip():
+    for code, result in ((1, rc.JunitResult(0, 0, 0, 0, [])), (2, rc.JunitResult(2, 0, 0, 2, []))):
+        o = rc.judge(_part(), code, 1.0, result)
+        assert o.status == "FAIL" and o.note == f"exit code {code}"
+
+
+def test_run_part_ignores_a_stale_results_file(tmp_path):
+    xml = tmp_path / "stale.xml"
+    xml.write_text('<testsuite tests="1" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+    outcome, _ = rc.run_part(rc.Part("backend tests", [sys.executable, "-c", "raise SystemExit(1)"], xml),
+                             tmp_path / "s.log")
+    assert outcome.status == "FAIL" and outcome.note == "no results file"
