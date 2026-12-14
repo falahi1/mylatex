@@ -607,3 +607,23 @@ test("compile menu: Compile settings opens Settings in This project scope at Com
   await waitFor(() => expect(screen.getByRole("heading", { name: "Compile" })).toHaveFocus());
   expect(await screen.findByRole("group", { name: "Time limit" })).toHaveTextContent("All projects: 120 s");
 });
+
+test("settings: tabbing out of an unchanged field keeps the row's store error", async () => {
+  const user = userEvent.setup();
+  const settings = fakeSettings({ "compile.timeout_s": { value: 200, source: "global" } });
+  mockApi(
+    routes({
+      ...settings,
+      "PATCH /settings": () => new Response(JSON.stringify({ code: "disk_full", message: "Disk full" }), { status: 500 }),
+    }),
+  );
+  render(<SettingsScreen scope="all" onBack={noop} />);
+  const limit = await screen.findByRole("group", { name: "Time limit" });
+  await user.click(within(limit).getByRole("button", { name: /^Reset/ }));
+  expect(await within(limit).findByRole("alert")).toHaveTextContent("Disk full");
+
+  // Focus the field and leave it unchanged: only a message of the field's own would go.
+  await user.click(within(limit).getByRole("spinbutton"));
+  await user.tab();
+  expect(within(limit).getByRole("alert")).toHaveTextContent("Disk full");
+});

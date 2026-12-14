@@ -135,6 +135,29 @@ test("duplicate: no dialog, new row selected", async () => {
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
+test("project list: Duplicate announces the copy and focuses its row", async () => {
+  const user = userEvent.setup();
+  const copy = project({ id: "p2", name: "Thesis (copy)", path: "C:\\Users\\a\\LaTeX\\Thesis (copy)", last_opened_at: "2026-01-01T00:00:00Z" });
+  mockApi({
+    "GET /projects": [thesis, copy],
+    "GET /drafts": [],
+    "GET /tex/status": readyTex,
+    "POST /projects/p1/duplicate": copy,
+    "GET /projects/p1/builds?limit=1": [],
+    "GET /projects/p2/builds?limit=1": [],
+  });
+  useProjects.setState({ projects: [], loaded: false });
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  await screen.findByText("thesis");
+
+  await user.click(screen.getByRole("button", { name: "Actions for thesis" }));
+  await user.click(screen.getByRole("menuitem", { name: /Duplicate/ }));
+
+  await waitFor(() => expect(screen.getByText("Duplicated as Thesis (copy)")).toBeInTheDocument());
+  expect(screen.getByText("Duplicated as Thesis (copy)")).toHaveAttribute("role", "status");
+  await waitFor(() => expect(document.activeElement).toBe(document.querySelector('tr[data-id="p2"]')));
+});
+
 test("menu order: Rename and Duplicate, then Remove from list, then Delete project", async () => {
   const user = userEvent.setup();
   mockApi({ "GET /projects": [thesis], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/p1/builds?limit=1": [] });

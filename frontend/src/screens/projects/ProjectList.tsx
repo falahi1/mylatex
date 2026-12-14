@@ -36,6 +36,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
   const [query, setQuery] = useState("");
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  /** What a screen reader hears after an action that moves things (Duplicate). */
+  const [announcement, setAnnouncement] = useState("");
+  /** The row to focus once it has rendered. */
+  const [focusId, setFocusId] = useState<string | null>(null);
   const [locating, setLocating] = useState<{ project: ProjectOut; path: string } | null>(null);
   const [managing, setManaging] = useState<{ kind: "rename" | "remove" | "delete"; project: ProjectOut } | null>(null);
   const search = useRef<HTMLInputElement>(null);
@@ -88,6 +92,14 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
     return () => window.removeEventListener("keydown", onKey);
   }, [onNewProject, onOpenFolder]);
 
+  // The copy's row exists only after the list reloads; focus it then, with the query moveSelection uses.
+  useEffect(() => {
+    const el = focusId && body.current?.querySelector<HTMLElement>(`tr[data-id="${focusId}"]`);
+    if (!el) return;
+    el.focus();
+    setFocusId(null);
+  }, [focusId, ordered]);
+
   function attempt(work: Promise<unknown>) {
     setError(null);
     work.catch((e) => setError(messageOf(e)));
@@ -109,6 +121,8 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
   async function duplicate(p: ProjectOut) {
     const made = await s.duplicate(p.id);
     setSelectedId(made.id);
+    setAnnouncement(`Duplicated as ${made.name}`);
+    setFocusId(made.id);
   }
 
   function relink(same: boolean) {
@@ -267,6 +281,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
           </table>
         )}
       </div>
+
+      <span role="status" className={styles.srOnly}>
+        {announcement}
+      </span>
 
       <footer className={styles.statusBar}>
         <span className={styles.tex} role="status">

@@ -121,7 +121,9 @@ export function SettingRow({ setting, label, help, format = String, control: Con
   const scope = useContext(ScopeContext);
   const global = useSettings((s) => s.values[setting]);
   const own = useSettings((s) => s.project?.values?.[setting]);
+  /** The store's refusal, set by run; the control's own message is kept apart so leaving an unchanged field can't clear it. */
   const [error, setError] = useState<string | null>(null);
+  const [invalid, setInvalid] = useState<string | null>(null);
   const row = useRef<HTMLDivElement>(null);
   /** A Reset was pressed: its button goes once the value is reset, and the focus must not fall to the page. */
   const resetting = useRef(false);
@@ -133,6 +135,7 @@ export function SettingRow({ setting, label, help, format = String, control: Con
 
   function run(work: Promise<unknown>, value?: unknown) {
     setError(null);
+    setInvalid(null);
     refused.current = null;
     work
       .then(() => onStored?.())
@@ -205,11 +208,11 @@ export function SettingRow({ setting, label, help, format = String, control: Con
     action = null;
   }
 
-  const invalid = (global ?? own)?.warning === "stored_value_invalid";
+  const storedInvalid = (global ?? own)?.warning === "stored_value_invalid";
   return (
     <Row
       label={label}
-      help={invalid ? `${help ? `${help} ` : ""}The stored value wasn't valid, so the default is used.` : help}
+      help={storedInvalid ? `${help ? `${help} ` : ""}The stored value wasn't valid, so the default is used.` : help}
       note={unavailable ? "Not available yet." : note}
       setting={setting}
       source={
@@ -218,7 +221,7 @@ export function SettingRow({ setting, label, help, format = String, control: Con
           {action}
         </>
       }
-      error={error}
+      error={invalid ?? error}
       rowRef={row}
     >
       {({ id, labelId, errorId }) => (
@@ -230,7 +233,7 @@ export function SettingRow({ setting, label, help, format = String, control: Con
           value={value}
           disabled={disabled}
           onChange={change}
-          onInvalid={setError}
+          onInvalid={setInvalid}
           errorId={errorId}
         />
       )}
