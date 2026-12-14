@@ -237,17 +237,20 @@ export function ProblemsPanel({ project, bibFiles, rootName, onTrust, onShowLog 
         <Dialog
           title={`Install the package that provides ${install.file}?`}
           open
-          onClose={() => setInstall(null)}
+          closable={!install.busy}
+          onClose={() => !install.busy && setInstall(null)}
           footer={
             <>
-              <Button onClick={() => setInstall(null)}>Cancel</Button>
+              {!install.busy && <Button onClick={() => setInstall(null)}>Cancel</Button>}
               <Button variant="primary" disabled={install.busy} onClick={() => void runInstall(install.file)}>
                 Install
               </Button>
             </>
           }
         >
-          <p className={styles.dialogText}>MiKTeX will install it, then {project.name} is compiled again.</p>
+          <p className={styles.dialogText}>
+            {install.busy ? `Installing ${install.file}…, this can take a minute` : `MiKTeX will install it, then ${project.name} is compiled again.`}
+          </p>
         </Dialog>
       )}
     </div>

@@ -13,10 +13,12 @@ interface DialogProps {
   footer?: ReactNode;
   /** For side-by-side content: up to 1100 px instead of 480. */
   wide?: boolean;
+  /** False while the work inside can't be stopped: no Close button, and Esc does nothing. */
+  closable?: boolean;
   children: ReactNode;
 }
 
-export function Dialog({ title, open, onClose, initialFocus, footer, wide, children }: DialogProps) {
+export function Dialog({ title, open, onClose, initialFocus, footer, wide, closable = true, children }: DialogProps) {
   const titleId = useId();
   const box = useRef<HTMLDivElement>(null);
 
@@ -38,7 +40,7 @@ export function Dialog({ title, open, onClose, initialFocus, footer, wide, child
     if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();
-      onClose();
+      if (closable) onClose();
       return;
     }
     if (e.key !== "Tab" || !box.current) return;
@@ -74,9 +76,11 @@ export function Dialog({ title, open, onClose, initialFocus, footer, wide, child
           <h2 id={titleId} className={styles.title}>
             {title}
           </h2>
-          <button type="button" className={styles.close} data-close="" aria-label="Close" onClick={onClose}>
-            <X size={16} aria-hidden="true" />
-          </button>
+          {closable && (
+            <button type="button" className={styles.close} data-close="" aria-label="Close" onClick={onClose}>
+              <X size={16} aria-hidden="true" />
+            </button>
+          )}
         </header>
         <div className={styles.body}>{children}</div>
         {footer && <footer className={styles.footer}>{footer}</footer>}

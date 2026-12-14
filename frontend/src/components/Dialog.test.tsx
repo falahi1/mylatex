@@ -48,6 +48,20 @@ test("dialog: traps focus, Esc closes, focus returns to opener", async () => {
   expect(opener).toHaveFocus();
 });
 
+test("dialog: closable false hides Close and ignores Esc", async () => {
+  const user = userEvent.setup();
+  const onClose = vi.fn();
+  render(
+    <Dialog title="Busy" open onClose={onClose} closable={false} footer={<button>Wait</button>}>
+      <p>Working</p>
+    </Dialog>,
+  );
+  expect(screen.queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(onClose).not.toHaveBeenCalled();
+  expect(screen.getByRole("dialog", { name: "Busy" })).toBeInTheDocument();
+});
+
 test("dialog: the close button closes it", async () => {
   const user = userEvent.setup();
   render(<Harness />);

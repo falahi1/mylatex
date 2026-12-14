@@ -176,6 +176,27 @@ test("problems: a failed install shows an error notice and does not compile", as
   expect(api.keys()).not.toContain("POST /projects/p1/builds");
 });
 
+test("problems: while a package installs, the dialog can't be closed and says it is installing", async () => {
+  const user = userEvent.setup();
+  let finish: (r: unknown) => void = () => {};
+  const pending = new Promise<unknown>((resolve) => (finish = resolve));
+  const { api } = await open({ routes: { "POST /tex/packages/install": () => pending } });
+  failed([prob({ category: "missing_package", detail: { file: "natbib.sty" } })]);
+  await user.click(screen.getByRole("button", { name: "Install" }));
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Install" }));
+
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Installing natbib.sty…, this can take a minute")).toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole("button", { name: "Close" })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+
+  await act(async () => finish({ path: "natbib.sty" }));
+  await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  await waitFor(() => expect(api.keys()).toContain("POST /projects/p1/builds"));
+});
+
 test("problems: several .bib files give a list; Retry compiles again", async () => {
   const user = userEvent.setup();
   const { api } = await open({
