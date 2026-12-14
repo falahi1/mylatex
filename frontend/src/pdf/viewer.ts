@@ -1,4 +1,5 @@
-import { getDocument, GlobalWorkerOptions, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist";
+import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist";
+import "./textLayer.css";
 
 // The worker is a Vite asset served from our own origin (CSP: worker-src 'self').
 GlobalWorkerOptions.workerSrc = new URL("pdfjs-dist/build/pdf.worker.min.mjs", import.meta.url).toString();
@@ -30,7 +31,8 @@ const EVICT_VIEWPORTS = 3;
 
 /**
  * A continuous, single-scroll view of the PDF in `container`: one placeholder per page, a canvas rendered
- * for the pages near the visible area. There is no text layer (selecting and searching text is not offered).
+ * for the pages near the visible area, with a transparent text layer over it so the text can be selected and
+ * copied. Searching the text is not offered.
  */
 export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-width"): Viewer {
   let doc: PDFDocumentProxy | null = null;
@@ -43,6 +45,8 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   let rendered = new Set<number>();
   /** Render tasks still running, by page; a settled task leaves. */
   let tasks = new Map<number, RenderTask>();
+  /** Text layers still on a page, by page; they are cancelled with the canvas. */
+  let texts = new Map<number, TextLayer>();
   /** Pages whose data is held (for cleanup when they are released). */
   let held = new Map<number, PDFPageProxy>();
   let generation = 0; // bumped when what is on screen is no longer valid
@@ -77,6 +81,8 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     generation++;
     tasks.forEach((t) => t.cancel());
     tasks = new Map();
+    texts.forEach((t) => t.cancel());
+    texts = new Map();
     held.forEach((p) => p.cleanup());
     held = new Map();
     rendered = new Set();
@@ -110,9 +116,33 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       }
       if (gen !== generation || !rendered.has(n)) return;
       el.replaceChildren(canvas);
+      await addTextLayer(n, p, el, s, gen);
     } catch {
       // A cancelled render rejects; a page that fails to draw stays blank and is tried again on the next pass.
       if (gen === generation) rendered.delete(n);
+    }
+  }
+
+  /** Puts the selectable text over the canvas. If it fails the page keeps its canvas, just without selection. */
+  async function addTextLayer(n: number, p: PDFPageProxy, el: HTMLDivElement, s: number, gen: number) {
+    const css = p.getViewport({ scale: s });
+    const layerEl = document.createElement("div");
+    layerEl.className = "textLayer";
+    layerEl.style.width = `${css.width}px`;
+    layerEl.style.height = `${css.height}px`;
+    el.style.position = "relative";
+    el.style.setProperty("--scale-factor", String(s));
+    el.style.setProperty("--total-scale-factor", String(s));
+    el.appendChild(layerEl);
+    const layer = new TextLayer({ textContentSource: p.streamTextContent(), container: layerEl, viewport: css });
+    texts.set(n, layer);
+    try {
+      await layer.render();
+    } catch {
+      if (gen === generation && texts.get(n) === layer) {
+        texts.delete(n);
+        layerEl.remove();
+      }
     }
   }
 
@@ -121,6 +151,8 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     rendered.delete(n);
     tasks.get(n)?.cancel();
     tasks.delete(n);
+    texts.get(n)?.cancel();
+    texts.delete(n);
     held.get(n)?.cleanup();
     held.delete(n);
     els[n - 1]?.replaceChildren();

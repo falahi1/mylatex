@@ -6,6 +6,19 @@ const cleanup = vi.fn();
 const cancel = vi.fn();
 /** A test can swap this to control what render() returns for the next pages. */
 let renderImpl: () => { promise: Promise<void>; cancel: () => void } = () => ({ promise: Promise.resolve(), cancel });
+/** Text layers made so far, and what render() does for the next ones (a test can make it fail). */
+const textLayers: { opts: { container: HTMLElement; viewport: { width: number } }; cancel: () => void }[] = [];
+let textRenderImpl: () => Promise<void> = () => Promise.resolve();
+class FakeTextLayer {
+  cancel = vi.fn();
+  constructor(public opts: { container: HTMLElement; viewport: { width: number } }) {
+    textLayers.push(this);
+  }
+  async render() {
+    this.opts.container.appendChild(document.createElement("span"));
+    await textRenderImpl();
+  }
+}
 const getDocument = vi.fn((opts: { url: string }) => {
   const numPages = counts[opts.url] ?? 1;
   const doc = {
@@ -13,13 +26,15 @@ const getDocument = vi.fn((opts: { url: string }) => {
     getPage: async () => ({
       getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
       render: () => renderImpl(),
+      getTextContent: async () => ({ items: [], styles: {} }),
+      streamTextContent: () => ({}),
       cleanup,
     }),
     destroy: vi.fn(async () => {}),
   };
   return { promise: Promise.resolve(doc), destroy: vi.fn(async () => {}) };
 });
-vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {} }));
+vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {}, get TextLayer() { return FakeTextLayer; } }));
 
 import { createViewer } from "./viewer";
 
@@ -36,6 +51,8 @@ beforeEach(() => {
   counts["b.pdf"] = 10;
   counts["short.pdf"] = 3;
   renderImpl = () => ({ promise: Promise.resolve(), cancel });
+  textLayers.length = 0;
+  textRenderImpl = () => Promise.resolve();
 });
 
 test("pdf viewer keeps page and zoom across reloads", async () => {
@@ -202,4 +219,64 @@ test("pdf viewer: zooming during a render draws each page once", async () => {
   await new Promise((r) => setTimeout(r, 0));
   expect(box.querySelector('[data-page="1"] canvas')).toBe(drawn); // a stale canvas did not replace it
   expect(first.cancel).toHaveBeenCalledTimes(1);
+});
+
+test("pdf viewer gives each rendered page a text layer over its canvas", async () => {
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer')).not.toBeNull());
+  const el = box.querySelector<HTMLElement>('[data-page="1"]')!;
+  const layer = el.querySelector<HTMLElement>(".textLayer")!;
+  expect(layer.previousElementSibling?.tagName).toBe("CANVAS");
+  expect(layer.style.width).toBe(el.style.width);
+  expect(layer.style.height).toBe(el.style.height);
+  expect(el.style.position).toBe("relative");
+  expect(el.style.getPropertyValue("--total-scale-factor")).not.toBe("");
+});
+
+test("pdf viewer releases a page's text layer with its canvas", async () => {
+  counts["long.pdf"] = 100;
+  const box = document.createElement("div");
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? (Number(this.dataset.page) - 1) * 1000 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? 900 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 800);
+  const v = createViewer(box, 100);
+  await v.load("long.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer')).not.toBeNull());
+  const first = textLayers[0];
+  box.scrollTop = 80000; // page 81
+  box.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(box.querySelector('[data-page="81"] .textLayer')).not.toBeNull());
+  expect(box.querySelector('[data-page="1"] .textLayer')).toBeNull();
+  expect(first.cancel).toHaveBeenCalled();
+  expect(box.querySelectorAll(".textLayer").length).toBeLessThan(15);
+});
+
+test("pdf viewer: a text layer that fails keeps the page's canvas", async () => {
+  textRenderImpl = () => Promise.reject(new Error("no text"));
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(textLayers.length).toBeGreaterThan(0));
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull();
+  expect(box.querySelector('[data-page="1"] .textLayer')).toBeNull();
+});
+
+test("pdf viewer: zooming rebuilds the text layers at the new scale", async () => {
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer')).not.toBeNull());
+  const before = textLayers.length;
+  expect(textLayers[before - 1].opts.viewport.width).toBeCloseTo(612 * (96 / 72));
+  v.setZoom(200);
+  await vi.waitFor(() => expect(textLayers.length).toBeGreaterThan(before));
+  expect(textLayers[0].cancel).toHaveBeenCalled();
+  expect(textLayers[textLayers.length - 1].opts.viewport.width).toBeCloseTo(612 * 2 * (96 / 72));
 });

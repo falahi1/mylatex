@@ -33,7 +33,7 @@ licence file agreed with its metadata.
 | @codemirror/legacy-modes | 6.5.5 | MIT | LaTeX syntax mode |
 | @codemirror/merge | 6.12.3 | MIT | Diff view |
 | @lezer/highlight | 1.2.5 | MIT | Syntax highlighting tags |
-| pdfjs-dist | 6.5.438 | Apache-2.0 | PDF preview (worker bundled) |
+| pdfjs-dist | 6.5.438 | Apache-2.0 | PDF preview (worker bundled; includes the text-layer rules of `web/pdf_viewer.css`) |
 | @fontsource/ibm-plex-sans | 5.3.0 | OFL-1.1 | Bundled font |
 | @fontsource/ibm-plex-mono | 5.3.0 | OFL-1.1 | Bundled font |
 | @fontsource/source-sans-3 | 5.3.1 | OFL-1.1 | Bundled font |

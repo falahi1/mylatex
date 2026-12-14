@@ -279,3 +279,48 @@ def test_j5_downloaded_project(studio, edge_factory, tmp_path):
     editor = page.get_by_role("region", name="Editor")
     editor.get_by_role("button", name="Review and trust…", exact=True).click()  # the banner's offer
     expect(trust).to_be_visible()
+
+
+# ---------------------------------------------------------------- J6
+
+J6_BODY = "Selectable words in the PDF."
+
+
+def _copy_word(page, word: str) -> str:
+    """Double-click `word` in the PDF's text layer, copy it, and return the clipboard text."""
+    centre = page.evaluate(
+        """(word) => {
+            const layer = document.querySelector("[aria-label='PDF pages'] .textLayer");
+            const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+                const at = node.data.indexOf(word);
+                if (at < 0) continue;
+                const range = document.createRange();
+                range.setStart(node, at);
+                range.setEnd(node, at + word.length);
+                const r = range.getBoundingClientRect();
+                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+            }
+            return null;
+        }""", word)
+    assert centre, f"{word!r} is not in the text layer"
+    page.mouse.dblclick(centre["x"], centre["y"])
+    page.keyboard.press("Control+c")
+    # Windows may add the space after the word to a double-click selection, and CRLF line ends.
+    return page.evaluate("() => navigator.clipboard.readText()").strip()
+
+
+def test_j6_select_and_copy_pdf_text(studio, edge_factory, tmp_path):
+    project = tmp_path / "words"
+    _write(project / "main.tex", ARTICLE.replace("{body}", J6_BODY))
+    page = edge_factory(studio.url).page
+    _open(page, project)
+    _compile(page, "Built at")
+    expect(page.locator("[aria-label='PDF pages'] .textLayer").first).to_be_attached(timeout=30_000)
+    assert _copy_word(page, "Selectable") == "Selectable"
+
+    page.get_by_role("button", name="Switch to dark theme").click()
+    expect(page.get_by_role("button", name="Switch to light theme")).to_be_visible()
+    sheet = page.locator("[aria-label='PDF pages'] [data-page='1']")
+    expect(sheet).to_have_css("background-color", "rgb(255, 255, 255)")
+    assert _copy_word(page, "words") == "words"
