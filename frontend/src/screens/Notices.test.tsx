@@ -75,6 +75,7 @@ test("notices: notify() takes any text and an optional action", () => {
   act(() => notify({ text: "3 added, 1 replaced, 0 skipped", action: { label: "Undo", onClick } }));
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   expect(onClick).toHaveBeenCalled();
+  expect(screen.queryByText("3 added, 1 replaced, 0 skipped")).not.toBeInTheDocument();
 });
 
 test("notices: a notice without a button still fades after 6 s, not while hovered", () => {
@@ -90,7 +91,7 @@ test("notices: a notice without a button still fades after 6 s, not while hovere
   act(() => void vi.advanceTimersByTime(1));
   expect(screen.queryByText("Plain")).not.toBeInTheDocument();
 
-  // Held while hovered or focused, however long.
+  // Held while hovered, however long.
   act(() => void vi.advanceTimersByTime(60_000));
   expect(screen.getByText("Hovered")).toBeInTheDocument();
 

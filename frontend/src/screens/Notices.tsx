@@ -5,7 +5,7 @@ import { Button } from "../components/Button";
 import { useProjects } from "../stores/projects";
 import styles from "./Notices.module.css";
 
-/** Spec 12: notices fade after this long, counted from when the pointer and focus leave them. */
+/** Spec 12: notices without a button fade after this long, counted from when the pointer leaves them. */
 export const NOTICE_MS = 6000;
 const FADE_MS = 400;
 
@@ -68,7 +68,13 @@ function Notice({ item }: { item: NoticeItem }) {
         )}
       </div>
       {item.action && (
-        <Button size="sm" onClick={item.action.onClick}>
+        <Button
+          size="sm"
+          onClick={() => {
+            item.action!.onClick();
+            close();
+          }}
+        >
           {item.action.label}
         </Button>
       )}
