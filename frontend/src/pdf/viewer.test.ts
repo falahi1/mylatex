@@ -1,4 +1,4 @@
-import { beforeEach, expect, test, vi } from "vitest";
+import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 /** Pages in the PDF each url names; pdf.js itself is replaced at the getDocument boundary. */
 const counts: Record<string, number> = {};
@@ -22,6 +22,11 @@ const getDocument = vi.fn((opts: { url: string }) => {
 vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {} }));
 
 import { createViewer } from "./viewer";
+
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 beforeEach(() => {
   getDocument.mockClear();
@@ -81,7 +86,6 @@ test("pdf viewer releases pages far from the view and keeps no settled tasks", a
   expect(box.querySelectorAll("canvas").length).toBeLessThan(15);
   // The rendered pages had finished, so releasing them cancelled nothing.
   expect(cancel).not.toHaveBeenCalled();
-  vi.restoreAllMocks();
 });
 
 test("pdf viewer destroys the loading task when the first page cannot be read", async () => {
@@ -142,7 +146,18 @@ test("pdf viewer keeps the point at the top of the view when zooming", async () 
   v.setZoom(200);
   expectPoint(box, 5, 0.4);
   expect(v.page).toBe(5);
-  vi.restoreAllMocks();
+});
+
+test("pdf viewer keeps the point at the top across consecutive zooms", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  scrollIntoPage(box, 5, 0.4);
+  v.setZoom(200);
+  v.setZoom(300);
+  expectPoint(box, 5, 0.4);
+  expect(v.page).toBe(5);
 });
 
 test("pdf viewer keeps the place when a fit zoom follows a resize", async () => {
@@ -165,8 +180,6 @@ test("pdf viewer keeps the place when a fit zoom follows a resize", async () => 
   resized();
   expectPoint(box, 5, 0.4);
   expect(v.page).toBe(5);
-  vi.unstubAllGlobals();
-  vi.restoreAllMocks();
 });
 
 test("pdf viewer: zooming during a render draws each page once", async () => {
@@ -184,9 +197,9 @@ test("pdf viewer: zooming during a render draws each page once", async () => {
   v.setZoom(200);
   expect(first.cancel).toHaveBeenCalledTimes(1);
   await vi.waitFor(() => expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull());
+  const drawn = box.querySelector('[data-page="1"] canvas');
   first.resolve(); // the cancelled render settles late
   await new Promise((r) => setTimeout(r, 0));
-  expect(box.querySelectorAll('[data-page="1"] canvas')).toHaveLength(1);
+  expect(box.querySelector('[data-page="1"] canvas')).toBe(drawn); // a stale canvas did not replace it
   expect(first.cancel).toHaveBeenCalledTimes(1);
-  vi.restoreAllMocks();
 });
