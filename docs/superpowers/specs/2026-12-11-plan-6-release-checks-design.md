@@ -18,7 +18,7 @@ The user's goal for Plan 6: **a release that works here also works on other setu
 1. **Cloud checks.** On every push to `mylatex-public` and before every PyPI upload, clean Windows machines install the exact wheel that will be uploaded and prove it works across the setups in section 5. A failing check stops the upload.
 2. **Crash and kill tests.** Kill the backend, the browser window, or both while typing in the real interface; measure the text lost; restore through the interface. Goal from the workflow design 6.1: at most about 5 s of typing lost.
 3. **Interface journeys.** J1 to J6 from the original spec (appendix A.6), updated to the current app, run in a real browser against a real backend.
-4. **Local pre-release check.** One command on this laptop runs what can't run in the cloud: the user's real projects, built from copies, with the originals proven unchanged; and the opt-in tests (package install, Recycle Bin, OneDrive).
+4. **Local pre-release check.** One command on this laptop runs what can't run in the cloud: the full suite against this laptop's MiKTeX, and the opt-in tests (package install, Recycle Bin, OneDrive). (Revised 2026-12-14: the real-project check was dropped, see section 7.3.)
 5. **Release steps updated.** `docs/releasing.md` gains the local check before tagging and states that the cloud checks gate the upload.
 
 ## 3. Non-goals
@@ -30,7 +30,7 @@ The user's goal for Plan 6: **a release that works here also works on other setu
 
 ## 4. Anti-goals
 
-- **Touching the user's real LaTeX folders, MiKTeX or its settings.** The local check works on copies, hashes the originals before and after, and refuses to run if a copy would land inside an original.
+- **Touching the user's real LaTeX folders, MiKTeX or its settings.** The local check opens none of the user's projects, only reads MiKTeX's auto-install setting, and installs a package only when the user passes `--run-miktex-install` for that run.
 - **Putting the user's documents or paths anywhere public.** The real-project list lives outside the repository; nothing the check writes into the repository names them. `docs/superpowers` is mirrored to the public repo, so this document names no paths either.
 - **A gate people learn to bypass.** A flaky cloud check that blocks releases is worse than none. Known timing-sensitive tests (`test_parenthesis_heavy_log_is_linear`, the occasionally flaky `test_rename_case_only`) are made reliable or kept out of the gate, never retried blindly.
 
@@ -82,15 +82,19 @@ The user's goal for Plan 6: **a release that works here also works on other setu
 
 ### 7.3 Local pre-release check (this laptop)
 
-- **One command** (for example `python scripts/release_check.py`) that:
-  1. builds the wheel and installs it, and the latest PyPI release, into throwaway pipx homes, separate from the user's installed MyLaTeX;
-  2. runs the full suite, including real-MiKTeX tests and the opt-in Recycle Bin and OneDrive tests (the package-install test only with the user's approval each time, as today);
-  3. runs the real-project check below;
-  4. prints a short report: pass or fail per part, the measured typing loss, and time taken.
-- **Real-project check.** A list of the user's project folders lives in a file outside the repository (my call: `release-check.json` in the app-data folder; the script explains how to create it when missing). For each project: hash every file in the original, copy it to a temporary folder, open and build the copy with the installed wheel through the same interface the user uses, hash the original again and require it unchanged.
-  - **"Builds the same as the last release" (user decision 2026-12-11):** each copy is built twice, once with the latest release from PyPI and once with the new wheel, each in its own throwaway pipx home. The check passes when both builds succeed, or fail, the same way: same engine, same page count, same set of problems and warnings. Any difference is listed in the report. Because both builds use the same copy, edits to the real project between releases never cause a failure. The cost is about twice the build time.
-- **Where it runs (my call):** in `mylatex-public`, at the commit about to be tagged, because releases are built from that repository and the private repo is mirrored into it by hand. The script lives in `scripts/` in both repositories like any other file.
-- The local check is a required step in `docs/releasing.md`, before tagging.
+Revised 2026-12-14 (Plan 6c brainstorming). **User decision: no real-project check.** The cloud checks already install and test the release wheel on clean machines, and the user does not want their own projects in the check now. Without the project comparison there is no reason to install the new wheel and the last release locally, so the throwaway pipx installs are dropped too. The local check runs what the cloud cannot: the full suite against this laptop's MiKTeX (25.3 with latexmk 4.86a, where the runner has 25.12 with 4.90), and the opt-in tests that touch real things.
+
+Approaches considered: a Python script that runs the parts as child processes (chosen: testable, and it can read pytest's results); a PowerShell script (harder to test and to parse results with); a pytest plugin (cannot run the frontend tests). The earlier design (real projects built from copies with the last release and the new wheel, in throwaway pipx homes) was set aside by the user.
+
+- **One command:** `.venv\Scripts\python scripts\release_check.py`, run from PowerShell in the private repository at the commit about to be mirrored and tagged.
+- **It refuses to start** (exit code 2, with the reason) when:
+  - it runs under Git Bash (MSYS);
+  - the repository has uncommitted changes, so the report always describes a commit;
+  - MiKTeX's auto-install is not set to Never. It reads the setting with the installer off and never changes it.
+- **Same commit as public.** The report prints the commit and its tree hash. It reads the tree of `mylatex-public`'s HEAD (the sibling folder by default, or `--public <folder>`) and fails that part when the two differ or the folder cannot be read. Running in the private repository instead of `mylatex-public` (the earlier design) works because the mirror keeps the two trees identical, and only the private repository has the virtual environment and the frontend packages.
+- **Parts, in order:** build the interface; the frontend unit tests; the backend suite including the real-MiKTeX tests and the real Recycle Bin test; the browser and kill tests; the real OneDrive test. The package-install tests (J3 among them) run only when the user adds `--run-miktex-install` to that run: typing the flag is the approval for that run, as today. A failed part does not stop the later ones, except that a failed interface build skips the browser tests.
+- **Report:** one line per part with pass, fail or skipped, its time and its counts; the names of failed tests; the typing-loss line from the kill tests; the total time; the folder holding each part's full output (in the temp folder). Exit code 0 only when no part failed; a skipped part (for example the OneDrive test when OneDrive is not running) is shown as skipped and does not fail the check. Nothing is written into the repository.
+- `docs/releasing.md` makes the check a required step after mirroring and before tagging, including the tree-hash comparison.
 
 ## 8. Constraints
 
