@@ -10,7 +10,7 @@ import os
 from pathlib import Path
 
 from studio.build import winacl
-from studio.config import _is_ours, _same_path
+from studio.config import _is_ours, _is_real_folder
 from studio.files.ops import _drive_type
 
 log = logging.getLogger(__name__)
@@ -49,16 +49,12 @@ def make_link(links: Path, name: str, target: Path) -> Path:
 
 def _own(links: Path) -> bool:
     """`links` is a real folder of this user's (config._is_ours). A real folder owned by BUILTIN\\Administrators,
-    as one made by an elevated run is, is taken over first: only an elevated process can make one, and that
-    process could do anything already. Any other owner is refused. OSError when Windows refuses the takeover."""
-    if _is_ours(links):
-        return True
-    if (links.is_symlink() or links.is_junction() or not links.is_dir()
-            or not _same_path(links.resolve(), links)  # no link on the way
-            or winacl.owner_sid(links) != winacl.ADMINISTRATORS):
-        return False
-    winacl.take_ownership(links)
-    return _is_ours(links)
+    as one an elevated run makes, is first made the user's alone (winacl.make_owner_only: owner and access list,
+    so a folder moved into place keeps no one else's access), whether or not this run is elevated; so a later
+    run that is not elevated can use it. Any other owner is refused. OSError when Windows refuses the change."""
+    if _is_real_folder(links) and winacl.owner_sid(links) == winacl.ADMINISTRATORS:
+        winacl.make_owner_only(links)
+    return _is_ours(links)  # checked again: refuses a folder swapped for a link meanwhile
 
 
 def remove_link(link: Path) -> None:
@@ -80,9 +76,9 @@ def sweep_links(links: Path | None) -> None:
     try:
         ours = _own(Path(links))
     except OSError:
-        log.warning("could not take over the links folder %s", links, exc_info=True)
+        log.warning("could not make the links folder %s the user's", links, exc_info=True)
         ours = False
-    if not ours:  # a links folder that is itself a link is not entered
+    if not ours:  # a links folder that is itself a link, or another user's, is not entered
         log.warning("the links folder %s is not a folder of this user's; not swept", links)
         return
     try:

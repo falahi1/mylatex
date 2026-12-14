@@ -48,12 +48,17 @@ def _same_path(a: Path, b: Path) -> bool:
 _FALLBACK_REASONS = ("not ascii", "too long")
 
 
+def _is_real_folder(folder: Path) -> bool:
+    """A folder with no link or junction on the way (resolve() follows any). OSError when it can't be read."""
+    return (not folder.is_symlink() and not folder.is_junction() and folder.is_dir()
+            and _same_path(folder.resolve(), folder))
+
+
 def _is_ours(folder: Path) -> bool:
-    """A real folder (no link or junction on the way: resolve() follows any) owned by the current user, or by
-    the owner this process gives what it creates (BUILTIN\\Administrators when it runs elevated)."""
+    """A real folder owned by the current user, or by the owner this process gives what it creates
+    (BUILTIN\\Administrators when it runs elevated)."""
     try:
-        return (not folder.is_symlink() and not folder.is_junction() and folder.is_dir()
-                and _same_path(folder.resolve(), folder)
+        return (_is_real_folder(folder)
                 and winacl.owner_sid(folder) in (winacl.current_user_sid(), winacl.default_owner_sid()))
     except OSError:
         return False

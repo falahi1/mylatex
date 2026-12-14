@@ -93,19 +93,6 @@ def owner_sid(path: Path) -> str:
         _k32.LocalFree(sd)
 
 
-def take_ownership(path: Path) -> None:
-    """The current user becomes the owner of path; its access list is left as it is. Needs WRITE_OWNER on path
-    (full control gives it): OSError when Windows refuses."""
-    owner = ctypes.c_void_p()
-    _check(_adv.ConvertStringSidToSidW(current_user_sid(), ctypes.byref(owner)))
-    try:
-        err = _adv.SetNamedSecurityInfoW(str(path), _SE_FILE_OBJECT, _OWNER, owner, None, None, None)
-        if err:
-            raise ctypes.WinError(err)
-    finally:
-        _k32.LocalFree(owner)
-
-
 def make_owner_only(path: Path) -> None:
     """The current user owns path and alone has access (full control, inherited by what is inside it);
     nothing is inherited from the folder above."""

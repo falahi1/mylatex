@@ -188,13 +188,6 @@ def test_a_folder_this_process_makes_is_owned_by_it_for_real(tmp_path):
     assert _is_ours(d)
 
 
-def test_take_ownership_for_real(tmp_path):
-    d = tmp_path / "taken"
-    d.mkdir()
-    winacl.take_ownership(d)
-    assert winacl.owner_sid(d) == winacl.current_user_sid()
-
-
 def test_make_owner_only_for_real(tmp_path):
     """The real win32 calls: the folder is owned by this user, who alone has access, and nothing is inherited."""
     d = tmp_path / "owned"
