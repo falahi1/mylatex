@@ -93,6 +93,8 @@ function PackageList() {
     }
   }
   const ok = tex?.package_db_ok;
+  const texError = useProjects((s) => s.texError);
+  const checking = useProjects((s) => s.texChecking);
   return (
     <Row plain label="Package list" error={error}>
       {() => (
@@ -100,7 +102,9 @@ function PackageList() {
           <span className={ok === false ? styles.bad : styles.status} role="status">
             {ok === false && <TriangleAlert size={14} aria-hidden="true" />}
             {!tex
-              ? "Checking TeX…"
+              ? texError && !checking
+                ? "Couldn't check TeX"
+                : "Checking TeX…"
               : ok === true
                 ? "MiKTeX's package list is ready."
                 : ok === false

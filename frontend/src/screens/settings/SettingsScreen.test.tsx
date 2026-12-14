@@ -541,6 +541,9 @@ test("settings: TeX section says Couldn't check TeX when the check failed", asyn
   mockApi(routes({ "GET /tex/status": () => new Response(JSON.stringify({ code: "boom", message: "Network error" }), { status: 500 }) }));
   render(<SettingsScreen scope="all" section="tex" onBack={noop} />);
   expect(await screen.findByText("Couldn't check TeX: Network error")).toBeInTheDocument();
+  const list = screen.getByRole("group", { name: "Package list" });
+  expect(list).toHaveTextContent("Couldn't check TeX");
+  expect(list).not.toHaveTextContent("Checking TeX…");
 });
 
 test("settings: save automatically and compile automatically are not available yet", async () => {
