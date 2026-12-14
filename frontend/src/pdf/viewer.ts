@@ -47,6 +47,8 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   let tasks = new Map<number, RenderTask>();
   /** Text layers still on a page, by page; they are cancelled with the canvas. */
   let texts = new Map<number, TextLayer>();
+  /** Each finished text layer and its end-of-content block (see addTextLayer). */
+  let ends = new Map<HTMLDivElement, HTMLDivElement>();
   /** Pages whose data is held (for cleanup when they are released). */
   let held = new Map<number, PDFPageProxy>();
   let generation = 0; // bumped when what is on screen is no longer valid
@@ -83,6 +85,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     tasks = new Map();
     texts.forEach((t) => t.cancel());
     texts = new Map();
+    ends = new Map();
     held.forEach((p) => p.cleanup());
     held = new Map();
     rendered = new Set();
@@ -128,22 +131,30 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     const css = p.getViewport({ scale: s });
     const layerEl = document.createElement("div");
     layerEl.className = "textLayer";
-    layerEl.style.width = `${css.width}px`;
-    layerEl.style.height = `${css.height}px`;
     el.style.position = "relative";
     el.style.setProperty("--scale-factor", String(s));
     el.style.setProperty("--total-scale-factor", String(s));
-    el.appendChild(layerEl);
-    const layer = new TextLayer({ textContentSource: p.streamTextContent(), container: layerEl, viewport: css });
-    texts.set(n, layer);
+    let layer: TextLayer | undefined;
     try {
+      el.appendChild(layerEl);
+      layer = new TextLayer({ textContentSource: p.streamTextContent(), container: layerEl, viewport: css });
+      texts.set(n, layer);
       await layer.render();
     } catch {
-      if (gen === generation && texts.get(n) === layer) {
-        texts.delete(n);
+      if (!layer || (gen === generation && texts.get(n) === layer)) {
+        if (layer) texts.delete(n);
         layerEl.remove();
       }
+      return;
     }
+    if (gen !== generation || texts.get(n) !== layer) return;
+    // As pdf.js's TextLayerBuilder: an end-of-content block that, while a selection is being made, covers the
+    // empty space so a drag released there does not select to the page's start or end.
+    const end = document.createElement("div");
+    end.className = "endOfContent";
+    layerEl.append(end);
+    layerEl.addEventListener("mousedown", () => layerEl.classList.add("selecting"));
+    ends.set(layerEl, end);
   }
 
   /** Frees a page far from the view: its canvas, any running render and the page data. */
@@ -153,6 +164,8 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     tasks.delete(n);
     texts.get(n)?.cancel();
     texts.delete(n);
+    const layerEl = els[n - 1]?.querySelector<HTMLDivElement>(".textLayer");
+    if (layerEl) ends.delete(layerEl);
     held.get(n)?.cleanup();
     held.delete(n);
     els[n - 1]?.replaceChildren();
@@ -222,6 +235,87 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     notify();
   });
   ro?.observe(container);
+
+  // Ported from pdf.js's TextLayerBuilder (pdfjs-dist 6.5.438, web/pdf_viewer.mjs, Apache-2.0): a text layer
+  // holding part of the selection is marked "selecting", which spreads its end-of-content block over it; older
+  // Chromium also needs that block moved next to the selection's moving end.
+  const listening = new AbortController();
+  const { signal } = listening;
+  const reset = (end: HTMLDivElement, layerEl: HTMLDivElement) => {
+    layerEl.append(end);
+    end.style.width = "";
+    end.style.height = "";
+    layerEl.classList.remove("selecting");
+  };
+  let pointerDown = false;
+  document.addEventListener("pointerdown", () => {
+    pointerDown = true;
+  }, { signal });
+  document.addEventListener("pointerup", () => {
+    pointerDown = false;
+    ends.forEach(reset);
+  }, { signal });
+  window.addEventListener("blur", () => {
+    pointerDown = false;
+    ends.forEach(reset);
+  }, { signal });
+  document.addEventListener("keyup", () => {
+    if (!pointerDown) ends.forEach(reset);
+  }, { signal });
+  let firefoxOrModernChromium: boolean | undefined;
+  let prevRange: Range | undefined;
+  document.addEventListener("selectionchange", () => {
+    const selection = document.getSelection();
+    if (!selection || selection.rangeCount === 0) {
+      ends.forEach(reset);
+      return;
+    }
+    const active = new Set<HTMLDivElement>();
+    for (let i = 0; i < selection.rangeCount; i++) {
+      const range = selection.getRangeAt(i);
+      if (range.collapsed && !pointerDown) continue;
+      for (const layerEl of ends.keys()) {
+        if (!active.has(layerEl) && range.intersectsNode(layerEl)) active.add(layerEl);
+      }
+    }
+    for (const [layerEl, end] of ends) {
+      if (active.has(layerEl)) layerEl.classList.add("selecting");
+      else reset(end, layerEl);
+    }
+    if (!ends.size) return;
+    if (firefoxOrModernChromium === undefined) {
+      firefoxOrModernChromium =
+        getComputedStyle(ends.keys().next().value!).getPropertyValue("-moz-user-select") === "none";
+      if (!firefoxOrModernChromium) {
+        const agent = navigator as Navigator & { userAgentData?: { brands: { brand: string; version: string }[] } };
+        const chromium = agent.userAgentData
+          ? agent.userAgentData.brands.find(({ brand }) => brand === "Chromium")?.version
+          : /\bChrome\/(\d+)\b/.exec(navigator.userAgent)?.[1];
+        firefoxOrModernChromium = !!chromium && parseInt(chromium, 10) >= 148;
+      }
+    }
+    if (firefoxOrModernChromium) return;
+    const range = selection.getRangeAt(0);
+    const modifyStart = !!prevRange && (range.compareBoundaryPoints(Range.END_TO_END, prevRange) === 0 ||
+      range.compareBoundaryPoints(Range.START_TO_END, prevRange) === 0);
+    let anchor: Node = modifyStart ? range.startContainer : range.endContainer;
+    if (anchor.nodeType === Node.TEXT_NODE) anchor = anchor.parentNode!;
+    if (!modifyStart && range.endOffset === 0) {
+      do {
+        while (!anchor.previousSibling) anchor = anchor.parentNode!;
+        anchor = anchor.previousSibling;
+      } while (!anchor.childNodes.length);
+    }
+    const layerEl = anchor.parentElement?.closest<HTMLDivElement>(".textLayer");
+    const end = layerEl ? ends.get(layerEl) : undefined;
+    if (layerEl && end) {
+      end.style.width = layerEl.style.width;
+      end.style.height = layerEl.style.height;
+      end.style.userSelect = "text";
+      anchor.parentElement!.insertBefore(end, modifyStart ? anchor : anchor.nextSibling);
+    }
+    prevRange = range.cloneRange();
+  }, { signal });
 
   return {
     get page() {
@@ -298,6 +392,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     destroy() {
       loads++;
       ro?.disconnect();
+      listening.abort();
       clearRendered();
       void docTask?.destroy();
       docTask = null;

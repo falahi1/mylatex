@@ -9,9 +9,12 @@ let renderImpl: () => { promise: Promise<void>; cancel: () => void } = () => ({ 
 /** Text layers made so far, and what render() does for the next ones (a test can make it fail). */
 const textLayers: { opts: { container: HTMLElement; viewport: { width: number } }; cancel: () => void }[] = [];
 let textRenderImpl: () => Promise<void> = () => Promise.resolve();
+/** A test can set this to make the next text layers throw while being made. */
+let textThrows = false;
 class FakeTextLayer {
   cancel = vi.fn();
   constructor(public opts: { container: HTMLElement; viewport: { width: number } }) {
+    if (textThrows) throw new Error("no text layer");
     textLayers.push(this);
   }
   async render() {
@@ -53,6 +56,7 @@ beforeEach(() => {
   renderImpl = () => ({ promise: Promise.resolve(), cancel });
   textLayers.length = 0;
   textRenderImpl = () => Promise.resolve();
+  textThrows = false;
 });
 
 test("pdf viewer keeps page and zoom across reloads", async () => {
@@ -228,9 +232,8 @@ test("pdf viewer gives each rendered page a text layer over its canvas", async (
   await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer')).not.toBeNull());
   const el = box.querySelector<HTMLElement>('[data-page="1"]')!;
   const layer = el.querySelector<HTMLElement>(".textLayer")!;
+  expect(layer.parentElement).toBe(el);
   expect(layer.previousElementSibling?.tagName).toBe("CANVAS");
-  expect(layer.style.width).toBe(el.style.width);
-  expect(layer.style.height).toBe(el.style.height);
   expect(el.style.position).toBe("relative");
   expect(el.style.getPropertyValue("--total-scale-factor")).not.toBe("");
 });
@@ -266,6 +269,36 @@ test("pdf viewer: a text layer that fails keeps the page's canvas", async () => 
   await new Promise((r) => setTimeout(r, 0));
   expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull();
   expect(box.querySelector('[data-page="1"] .textLayer')).toBeNull();
+});
+
+test("pdf viewer: a text layer that throws while being made keeps the page's canvas", async () => {
+  textThrows = true;
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] canvas')).not.toBeNull());
+  const drawn = box.querySelector('[data-page="1"] canvas');
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box.querySelector('[data-page="1"] .textLayer')).toBeNull();
+  box.dispatchEvent(new Event("scroll")); // the page counts as drawn: it is not drawn again
+  await new Promise((r) => setTimeout(r, 0));
+  expect(box.querySelector('[data-page="1"] canvas')).toBe(drawn);
+});
+
+test("pdf viewer: a text layer is marked while a selection is made in it, as pdf.js does", async () => {
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer .endOfContent')).not.toBeNull());
+  const layer = box.querySelector<HTMLElement>('[data-page="1"] .textLayer')!;
+  expect(layer.lastElementChild?.className).toBe("endOfContent");
+  layer.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  expect(layer.classList.contains("selecting")).toBe(true);
+  document.dispatchEvent(new Event("pointerup"));
+  expect(layer.classList.contains("selecting")).toBe(false);
+  v.destroy();
+  box.remove();
 });
 
 test("pdf viewer: zooming rebuilds the text layers at the new scale", async () => {

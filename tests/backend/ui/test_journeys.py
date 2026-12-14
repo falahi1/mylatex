@@ -283,31 +283,59 @@ def test_j5_downloaded_project(studio, edge_factory, tmp_path):
 
 # ---------------------------------------------------------------- J6
 
-J6_BODY = "Selectable words in the PDF."
+# Two pages without page numbers. Each marker word is unique; the drags below must not reach the Distant lines.
+J6_BODY = ("\\pagestyle{empty}\nSelectable words in the PDF.\n\n\\vspace{2cm}\nUpper line Alpha before the gap.\n\n"
+           "\\vspace{3cm}\nLower line Bravo after the gap.\n\n\\vspace{2cm}\nDistant Charlie text.\n\n"
+           "\\vspace*{\\fill}\nClosing Delta of page one.\n\\newpage\nOpening Echo of page two.\n\n"
+           "\\vspace*{\\fill}\nDistant Foxtrot text.\n")
+
+# The box of `word` in the first text layer holding it, in viewport pixels; null if no layer holds it.
+_WORD_BOX = """(word) => {
+    for (const layer of document.querySelectorAll("[aria-label='PDF pages'] .textLayer")) {
+        const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
+        for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+            const at = node.data.indexOf(word);
+            if (at < 0) continue;
+            const range = document.createRange();
+            range.setStart(node, at);
+            range.setEnd(node, at + word.length);
+            const r = range.getBoundingClientRect();
+            return { left: r.left, right: r.right, top: r.top, bottom: r.bottom, y: r.top + r.height / 2 };
+        }
+    }
+    return null;
+}"""
+
+
+def _word_box(page, word: str) -> dict:
+    box = page.evaluate(_WORD_BOX, word)
+    assert box, f"{word!r} is not in a text layer"
+    return box
+
+
+def _clipboard(page) -> str:
+    page.keyboard.press("Control+c")
+    return page.evaluate("() => navigator.clipboard.readText()")
 
 
 def _copy_word(page, word: str) -> str:
     """Double-click `word` in the PDF's text layer, copy it, and return the clipboard text."""
-    centre = page.evaluate(
-        """(word) => {
-            const layer = document.querySelector("[aria-label='PDF pages'] .textLayer");
-            const walker = document.createTreeWalker(layer, NodeFilter.SHOW_TEXT);
-            for (let node = walker.nextNode(); node; node = walker.nextNode()) {
-                const at = node.data.indexOf(word);
-                if (at < 0) continue;
-                const range = document.createRange();
-                range.setStart(node, at);
-                range.setEnd(node, at + word.length);
-                const r = range.getBoundingClientRect();
-                return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
-            }
-            return null;
-        }""", word)
-    assert centre, f"{word!r} is not in the text layer"
-    page.mouse.dblclick(centre["x"], centre["y"])
-    page.keyboard.press("Control+c")
+    box = _word_box(page, word)
+    page.mouse.dblclick((box["left"] + box["right"]) / 2, box["y"])
     # Windows may add the space after the word to a double-click selection, and CRLF line ends.
-    return page.evaluate("() => navigator.clipboard.readText()").strip()
+    return _clipboard(page).strip()
+
+
+def _drag_copy(page, start: tuple[float, float], *path: tuple[float, float]) -> str:
+    """Press at start, drag through each point of path in small steps, release; copy and return the clipboard
+    text."""
+    page.evaluate("() => document.getSelection().removeAllRanges()")
+    page.mouse.move(*start)
+    page.mouse.down()
+    for point in path:
+        page.mouse.move(*point, steps=15)
+    page.mouse.up()
+    return _clipboard(page)
 
 
 def test_j6_select_and_copy_pdf_text(studio, edge_factory, tmp_path):
@@ -319,6 +347,41 @@ def test_j6_select_and_copy_pdf_text(studio, edge_factory, tmp_path):
     expect(page.locator("[aria-label='PDF pages'] .textLayer").first).to_be_attached(timeout=30_000)
     assert _copy_word(page, "Selectable") == "Selectable"
 
+    # Across two lines with empty space between them, on one page.
+    alpha, bravo = _word_box(page, "Alpha"), _word_box(page, "Bravo")
+    text = _drag_copy(page, (alpha["left"] + 1, alpha["y"]), (bravo["right"] - 1, bravo["y"]))
+    assert "Alpha" in text and "Bravo" in text, text
+    assert "Selectable" not in text and "Charlie" not in text, text
+
+    # Along Alpha, then down into the empty space between those lines and released there: the selection keeps
+    # Alpha and does not jump to the page's start or end.
+    gap_y = (alpha["bottom"] + bravo["top"]) / 2
+    text = _drag_copy(page, (alpha["left"] + 1, alpha["y"]), (alpha["right"] - 1, alpha["y"]),
+                      (alpha["right"] + 40, gap_y))
+    assert "Alpha" in text, text
+    assert "Selectable" not in text and "Charlie" not in text and "Delta" not in text, text
+
+    # Across the page boundary: scroll so the end of page 1 and the start of page 2 are both in view.
+    page.evaluate("""() => {
+        const pane = document.querySelector("[aria-label='PDF pages']");
+        const two = pane.querySelector("[data-page='2']");
+        pane.scrollTop = two.offsetTop - pane.clientHeight / 2;
+    }""")
+    expect(page.locator("[aria-label='PDF pages'] [data-page='2'] .textLayer")).to_be_attached(timeout=30_000)
+    expect(page.locator("[aria-label='PDF pages'] [data-page='2'] .textLayer")).to_contain_text("Echo")
+    delta, echo = _word_box(page, "Delta"), _word_box(page, "Echo")
+    text = _drag_copy(page, (delta["left"] + 1, delta["y"]), (echo["right"] - 1, echo["y"]))
+    assert "Delta" in text and "Echo" in text, text
+    assert "Charlie" not in text and "Foxtrot" not in text, text
+
+    # Released in the grey gap between the pages.
+    sheet_one = page.locator("[aria-label='PDF pages'] [data-page='1']").bounding_box()
+    text = _drag_copy(page, (delta["left"] + 1, delta["y"]), (delta["right"] - 1, delta["y"]),
+                      (delta["right"], sheet_one["y"] + sheet_one["height"] + 6))
+    assert "Delta" in text, text
+    assert "Charlie" not in text and "Foxtrot" not in text, text
+
+    page.evaluate("() => { document.querySelector(\"[aria-label='PDF pages']\").scrollTop = 0; }")
     page.get_by_role("button", name="Switch to dark theme").click()
     expect(page.get_by_role("button", name="Switch to light theme")).to_be_visible()
     sheet = page.locator("[aria-label='PDF pages'] [data-page='1']")
