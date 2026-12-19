@@ -8,9 +8,10 @@ import { useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
-import { toSource } from "../../pdf/synctex";
+import { requestShowInPdf } from "../../pdf/showInPdf";
+import { toPdf, toSource } from "../../pdf/synctex";
 
-vi.mock("../../pdf/synctex", () => ({ toSource: vi.fn(async () => {}) }));
+vi.mock("../../pdf/synctex", () => ({ toSource: vi.fn(async () => {}), toPdf: vi.fn(async () => {}) }));
 
 /** Pages in the PDF each url names; pdf.js is replaced at the getDocument boundary. */
 const counts: Record<string, number> = {};
@@ -275,4 +276,27 @@ test("pdf pane: a plain click makes no jump", async () => {
   fireEvent.mouseDown(pages);
   fireEvent.click(pages);
   expect(toSource).not.toHaveBeenCalled();
+});
+
+test("pdf pane: Show in PDF has the spec tooltip, is an icon-capable button, and sends the cursor line of the active tab", async () => {
+  await showPages();
+  useEditor.setState({
+    active: "main.tex",
+    tabs: [{ path: "main.tex", cursor: { line: 12, column: 3 } } as never],
+  });
+  const button = screen.getByRole("button", { name: "Show in PDF" });
+  expect(button).toHaveAttribute("title", "Show the cursor's line in the PDF (Ctrl+Alt+J)");
+  expect(button.querySelector("[data-label]")).not.toBeNull(); // the container query hides the label below 1180 px
+  fireEvent.click(button);
+  await waitFor(() => expect(toPdf).toHaveBeenCalledTimes(1));
+  expect(vi.mocked(toPdf).mock.calls[0].slice(0, 3)).toEqual(["b1", "main.tex", 12]);
+});
+
+test("pdf pane: with no PDF shown there is no Show in PDF button, and a request does nothing and says nothing", async () => {
+  await open();
+  vi.mocked(toPdf).mockClear();
+  expect(screen.queryByRole("button", { name: "Show in PDF" })).toBeNull();
+  act(() => requestShowInPdf("main.tex", 3));
+  expect(toPdf).not.toHaveBeenCalled();
+  expect(useNotices.getState().items).toEqual([]);
 });

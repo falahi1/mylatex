@@ -3,6 +3,7 @@ import { startAgentWindow } from "../../agent/requests";
 import { useAgent } from "../../agent/store";
 import type { Layout } from "../../api/types";
 import { Banner } from "../../components/Banner";
+import { requestShowCursor } from "../../pdf/showInPdf";
 import { syncMarkers, useProblemsUi } from "../../problems";
 import { sessionTabsOf, useRestore } from "../../restore";
 import { useBuild } from "../../stores/build";
@@ -282,6 +283,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
       "Shift+F8": commands.onPreviousProblem,
       "Ctrl+P": () => setDialog("quick"),
       "Ctrl+Shift+P": () => setDialog("palette"),
+      "Ctrl+Alt+J": requestShowCursor,
     }),
   );
 
@@ -293,6 +295,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
     { id: "files", label: "Toggle files", kbd: SHORTCUTS.toggleFiles, run: toggleFiles },
     { id: "bottom", label: "Toggle bottom panel", kbd: SHORTCUTS.toggleBottom, run: toggleBottom },
     { id: "next", label: "Go to next problem", kbd: SHORTCUTS.nextProblem, run: commands.onNextProblem },
+    { id: "show-in-pdf", label: "Show in PDF", kbd: SHORTCUTS.showInPdf, run: requestShowCursor },
     { id: "projects", label: "All projects", run: allProjects },
     { id: "theme", label: "Switch theme", run: switchTheme },
   ];

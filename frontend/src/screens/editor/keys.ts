@@ -85,4 +85,5 @@ export const SHORTCUTS = {
   previousProblem: "Shift+F8",
   quickOpen: "Ctrl+P",
   palette: "Ctrl+Shift+P",
+  showInPdf: "Ctrl+Alt+J",
 } as const;

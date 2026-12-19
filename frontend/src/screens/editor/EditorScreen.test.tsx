@@ -1,6 +1,7 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { act, cleanup, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { useShowInPdf } from "../../pdf/showInPdf";
 import { useSession } from "../../stores/session";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
@@ -302,6 +303,7 @@ test("keys: Ctrl+Shift+P opens the palette with shortcuts and runs a command", a
     "Toggle filesCtrl+B",
     "Toggle bottom panelCtrl+J",
     "Go to next problemF8",
+    "Show in PDFCtrl+Alt+J",
     "All projects",
     "Switch theme",
   ]);
@@ -334,4 +336,14 @@ test("status bar: shows the build state and engine, and says when the connection
   expect(within(bar).queryByText(/Disconnected/)).not.toBeInTheDocument();
   await waitFor(() => useConnection.setState({ state: "reconnecting" }));
   expect(await within(bar).findByText("Disconnected · reconnecting…")).toBeInTheDocument();
+});
+
+test("keys: Ctrl+Alt+J asks the PDF pane to show the active tab's cursor line", async () => {
+  const user = userEvent.setup();
+  renderEditor();
+  await screen.findByRole("region", { name: "Editor" });
+  useShowInPdf.setState({ request: null });
+  act(() => useEditor.setState({ active: "main.tex", tabs: [{ path: "main.tex", cursor: { line: 5, column: 1 } } as never] }));
+  await user.keyboard("{Control>}{Alt>}j{/Alt}{/Control}");
+  expect(useShowInPdf.getState().request).toMatchObject({ path: "main.tex", line: 5 });
 });

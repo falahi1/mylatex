@@ -1,9 +1,10 @@
-import { ChevronDown, ChevronUp, ExternalLink, LoaderCircle, Maximize, MoveHorizontal, Save, ZoomIn, ZoomOut } from "lucide-react";
+import { ChevronDown, ChevronUp, Crosshair, ExternalLink, LoaderCircle, Maximize, MoveHorizontal, Save, ZoomIn, ZoomOut } from "lucide-react";
 import { useEffect, useReducer, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
-import { toSource } from "../../pdf/synctex";
+import { requestShowCursor, useShowInPdf } from "../../pdf/showInPdf";
+import { toPdf, toSource } from "../../pdf/synctex";
 import { createViewer, type Viewer, type Zoom } from "../../pdf/viewer";
 import { currentResolve, goToProblem, nextProblem } from "../../problems";
 import { useBuild } from "../../stores/build";
@@ -91,6 +92,15 @@ export function PdfPane({ rootName }: PdfPaneProps) {
     // The viewer is made once; the default zoom is applied by the effect below.
   }, []);
 
+  // The editor's Ctrl+Alt+J: with no PDF shown it does nothing (no notice).
+  useEffect(
+    () =>
+      useShowInPdf.subscribe((s, prev) => {
+        if (s.request && s.request !== prev.request) showInPdf(s.request.path, s.request.line);
+      }),
+    [],
+  );
+
   // The setting may arrive after the pane opens; once the user has picked a zoom it no longer applies.
   useEffect(() => {
     if (!touchedZoom.current) viewer.current?.setZoom(parseZoom(defaultZoom));
@@ -173,6 +183,12 @@ export function PdfPane({ rootName }: PdfPaneProps) {
     } catch (e) {
       setNotice(messageOf(e));
     }
+  }
+
+  function showInPdf(path: string, line: number) {
+    const id = buildIdOf(urlRef.current);
+    const made = viewer.current;
+    if (id && made) toPdf(id, path, line, made).catch((e) => setNotice(messageOf(e)));
   }
 
   const goToError = () => {
@@ -261,6 +277,10 @@ export function PdfPane({ rootName }: PdfPaneProps) {
           </Button>
           <Button variant="ghost" className={styles.icon} aria-label="Fit page" title="Fit page" aria-pressed={zoom === "fit-page"} onClick={() => zoomTo("fit-page")}>
             <Maximize size={16} aria-hidden="true" />
+          </Button>
+          <Button className={styles.wide} aria-label="Show in PDF" title={`Show the cursor's line in the PDF (${SHORTCUTS.showInPdf})`} onClick={requestShowCursor}>
+            <Crosshair size={16} aria-hidden="true" />
+            <span data-label>Show in PDF</span>
           </Button>
           <span className={styles.spacer} />
           {SaveButton}
