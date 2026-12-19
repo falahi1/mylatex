@@ -272,7 +272,7 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
     app.state.hub = hub
     app.state.watch = watch
     app.state.builds = builds
-    app.state.synctex = SyncTexCache()  # parsed SyncTeX data of the builds jumped in last
+    app.state.synctex = SyncTexCache()  # parsed SyncTeX data of each project's newest build jumped in
     app.state.cleanup = run_cleanup
     app.state.tex_status = None  # TexStatus once the first check has run
     app.state.tex_checked_at = None  # ISO time the last check finished

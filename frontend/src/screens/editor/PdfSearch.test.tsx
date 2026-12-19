@@ -146,6 +146,27 @@ it("after a rebuild the field stays open and the current match is the first at o
   expect(count()).toBe("1 of 5");
 });
 
+it("after a rebuild, Next and Enter do nothing until the new PDF's matches arrive", async () => {
+  const v = fakeViewer(CATS);
+  const r = show(v, 1);
+  await search("cat");
+  expect(count()).toBe("1 of 12");
+  const waiting: ((t: string[][]) => void)[] = [];
+  v.pageTexts.mockImplementation(() => new Promise((res) => waiting.push(res)));
+  const calls = v.setMatches.mock.calls.length;
+  r.rerender(2); // a new PDF was loaded; its text is still being read
+  await settle();
+  fireEvent.keyDown(field(), { key: "Enter" });
+  fireEvent.click(screen.getByRole("button", { name: "Next match" }));
+  await settle();
+  expect(v.setMatches).toHaveBeenCalledTimes(calls); // nothing moved over the old PDF's matches
+  expect(count()).toBe("");
+  expect(screen.getByRole("button", { name: "Next match" })).toBeDisabled();
+  for (const res of waiting) res([["cat"], ["cat"]]);
+  await settle();
+  expect(count()).toBe("1 of 2");
+});
+
 it("an answer for an older PDF is dropped", async () => {
   const v = fakeViewer(CATS);
   let release: (t: string[][]) => void = () => {};

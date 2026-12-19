@@ -11,7 +11,7 @@ import pytest
 
 from studio.build.command import ENGINES
 from studio.build.store import synctex_path_for
-from studio.build.synctex import Box, SyncTex, map_input
+from studio.build.synctex import CHILDREN, DEPTH, KIND, LINE, TAG, W, X, Box, SyncTex, _contains, map_input
 from studio.tex.invoke import clean_env, run_tool
 
 from test_build_integration import build, mgr, project_with  # noqa: F401 (fixtures)
@@ -89,22 +89,22 @@ def stored(row, paths, project: Path):
 
 def on_text(st: SyncTex, page: int, x: float, y: float) -> bool:
     """Whether the point lies inside the hbox of a line of text (one that holds glue, kerns, glyphs or math)."""
-    return any(r.kind == "(" and r.contains(x, y) and any(c.kind in _TEXT_RECORDS for c in r.children)
+    return any(r[KIND] == "(" and _contains(r, x, y) and any(c[KIND] in _TEXT_RECORDS for c in r[CHILDREN])
                for r in st._pages[page])
 
 
 def words_of_line(st: SyncTex, page: int, x: float, y: float) -> set[tuple[str, int]]:
     """The (file, line) of the spaces between words on the text line under the point: its glue, or its kerns where
     it has no glue (XeTeX), in nested boxes too, but not the glue or kern closing the line at its right edge."""
-    line = min((r for r in st._pages[page] if r.kind == "(" and r.contains(x, y)), key=lambda r: r.depth)
-    recs, todo = [], list(line.children)
+    line = min((r for r in st._pages[page] if r[KIND] == "(" and _contains(r, x, y)), key=lambda r: r[DEPTH])
+    recs, todo = [], list(line[CHILDREN])
     while todo:
         r = todo.pop()
         recs.append(r)
-        todo.extend(r.children or ())
-    kind = "g" if any(r.kind == "g" for r in recs) else "k"
-    right = line.x + line.w - 1e-3
-    return {(st._inputs[r.tag][0], r.line) for r in recs if r.kind == kind and r.x < right}
+        todo.extend(r[CHILDREN] or ())
+    kind = "g" if any(r[KIND] == "g" for r in recs) else "k"
+    right = line[X] + line[W] - 1e-3
+    return {(st._inputs[r[TAG]][0], r[LINE]) for r in recs if r[KIND] == kind and r[X] < right}
 
 
 @pytest.mark.parametrize("engine", ENGINES)
@@ -196,9 +196,29 @@ def test_a_non_ansi_project_maps_every_input_back(build, project_with, name, eng
     assert st.forward("shared.tex", 1) is not None and st.forward("chapters/one.tex", 1) is not None
 
 
-def test_jumps_are_fast_on_200_pages(build, project_with, paths):
-    pages = "".join(f"\\section{{Section {i}}}\nParagraph {i}, with words enough to fill a line or two of text "
-                    f"on its page, so that every page has some text to click on.\n\\newpage\n" for i in range(1, 201))
+_WORDS = ("the of results method data model energy flow pressure boundary layer thesis chapter measured value "
+          "between shows that which with error mesh time step solution analysis section figure table compared "
+          "against reference equation given small large mean wall surface heat transfer rate velocity profile "
+          "experiment sample test case limit order magnitude").split()
+
+
+def thesis_text(paragraphs: int) -> str:
+    """Body text as a thesis has it: full pages of justified paragraphs of 5 to 9 source lines (about 80
+    characters each), some inline math, and a section every 8 paragraphs."""
+    rng = random.Random(0)
+    out = []
+    for p in range(paragraphs):
+        if p % 8 == 0:
+            out.append(f"\\section{{Section {p // 8 + 1}}}")
+        for n in range(rng.randint(5, 9)):
+            words = " ".join(rng.choice(_WORDS) for _ in range(13))
+            out.append(f"{words} $x_{{{n}}} + y$" if n == 2 else words)
+        out.append("")
+    return "\n".join(out) + "\n"
+
+
+def test_jumps_are_fast_on_200_pages(build, project_with, paths, client):
+    pages = thesis_text(1020)
     project = project_with(body="\\input{pages}", files={"pages.tex": pages})
     row, ps = build(project)
     assert row.status == "succeeded", (row.status, [(p.category, p.message) for p in ps])
@@ -209,22 +229,44 @@ def test_jumps_are_fast_on_200_pages(build, project_with, paths):
     first = st.reverse(100, 200, 140)
     first_s = time.perf_counter() - t0
     assert first is not None and first.kind == "project"
-    assert len(st._pages) >= 200
+    n_pages = len(st._pages)
+    assert n_pages >= 200
 
     rng = random.Random(0)
+    n_lines = pages.count("\n")
     reverse_s, forward_s = [], []
     for _ in range(100):
-        page, x, y = rng.randint(1, 200), rng.uniform(0, PAGE_W_PT), rng.uniform(0, PAGE_H_PT)
+        page, x, y = rng.randint(1, n_pages), rng.uniform(0, PAGE_W_PT), rng.uniform(0, PAGE_H_PT)
         t = time.perf_counter()
         assert st.reverse(page, x, y) is not None
         reverse_s.append(time.perf_counter() - t)
     for _ in range(100):
-        line = rng.randint(1, 600)
+        line = rng.randint(1, n_lines)
         t = time.perf_counter()
         assert st.forward("pages.tex", line) is not None
         forward_s.append(time.perf_counter() - t)
-    print(f"\n200 pages: first load + reverse {first_s * 1000:.0f} ms; reverse max {max(reverse_s) * 1000:.2f} ms, "
-          f"mean {sum(reverse_s) * 10:.3f} ms; forward max {max(forward_s) * 1000:.2f} ms, "
-          f"mean {sum(forward_s) * 10:.3f} ms")
-    assert first_s < 1.0
-    assert max(reverse_s) < 0.05 and max(forward_s) < 0.05
+
+    # The route end to end (database lookup, file checks, parse on the first jump), as the browser calls it.
+    def jump(i):
+        if i % 2:
+            return client.post(f"/api/v1/builds/{row.id}/synctex/forward",
+                               json={"file": "pages.tex", "line": rng.randint(1, n_lines)})
+        return client.post(f"/api/v1/builds/{row.id}/synctex/reverse",
+                           json={"page": rng.randint(1, n_pages), "x": 200, "y": rng.uniform(80, 700)})
+
+    t0 = time.perf_counter()
+    assert jump(0).status_code == 200
+    route_first_s = time.perf_counter() - t0
+    route_s = []
+    for i in range(1, 101):
+        t = time.perf_counter()
+        assert jump(i).status_code == 200
+        route_s.append(time.perf_counter() - t)
+
+    size_mb = len(gzip.decompress(path.read_bytes())) / 2**20
+    print(f"\n{n_pages} pages, {n_lines} source lines, SyncTeX text {size_mb:.1f} MB: parser first load + reverse "
+          f"{first_s * 1000:.0f} ms; reverse max {max(reverse_s) * 1000:.2f} ms, mean {sum(reverse_s) * 10:.3f} ms; "
+          f"forward max {max(forward_s) * 1000:.2f} ms, mean {sum(forward_s) * 10:.3f} ms; route first "
+          f"{route_first_s * 1000:.0f} ms, later max {max(route_s) * 1000:.1f} ms, mean {sum(route_s) * 10:.1f} ms")
+    assert first_s < 1.0 and route_first_s < 1.0
+    assert max(reverse_s) < 0.05 and max(forward_s) < 0.05 and max(route_s) < 0.05

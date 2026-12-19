@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from studio.build.command import short_path
-from studio.build.synctex import Box, Source, SyncTex, SyncTexCache, SyncTexUnreadable, map_input
+from studio.build.synctex import Y, Box, Source, SyncTex, SyncTexCache, SyncTexUnreadable, map_input
 
 FIXTURE = Path(__file__).parent / "fixtures" / "synctex" / "two-file"
 ROOT = Path(r"C:\fixture\two-file")
@@ -131,6 +131,18 @@ def test_forward_of_a_blank_line_after_a_paragraph_is_its_last_line_not_all_of_i
                                                   pytest.approx(9))])  # a text line: its own line only
 
 
+def test_a_v_written_as_equals_is_the_record_before_s_even_on_the_page_before(tmp_path):
+    # Pages are built when a jump first needs them: page 2, asked for first, still finds page 1's last v.
+    text = ("SyncTeX Version:1\nInput:1:C:\\fixture\\two-file\\main.tex\nUnit:1\nX Offset:0\nY Offset:0\nContent:\n"
+            f"{{1\n[1,8:0,0:0,0,0\n(1,7:0,{_sp(50)}:{_sp(300)},{_sp(7)},{_sp(2)}\ng1,7:10,=\n)\n]\n}}1\n"
+            f"{{2\n[1,9:0,=:0,0,0\nx1,9:20,=\n]\n}}2\nPostamble:\n")
+    path = tmp_path / "eq.synctex.gz"
+    path.write_bytes(gzip.compress(text.encode()))
+    s = SyncTex.load(path, project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
+    assert [r[Y] for r in s._pages[2]] == [pytest.approx(50)] * 2
+    assert [r[Y] for r in s._pages[1]] == [0, pytest.approx(50), pytest.approx(50)]
+
+
 def test_forward_looks_exactly_five_lines_on(tmp_path):
     s = SyncTex.load(_synthetic(tmp_path / "s.synctex.gz"), project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
     assert s.forward("main.tex", 2)[0] == 1  # line 7 is five on
@@ -161,6 +173,13 @@ def test_map_input_cases(tmp_path):
     assert map_input(r"\\fileserver\share\secret\x.tex", **kw) == ("x.tex", "outside")
 
 
+def test_map_input_without_an_output_folder_names_nothing_generated(tmp_path):
+    out, proj = tmp_path / "out", tmp_path / "proj"
+    assert map_input(str(out / "main.bbl"), project_root=proj, link=None, out_dir=out) == ("main.bbl", "generated")
+    assert map_input(str(out / "main.bbl"), project_root=proj, link=None, out_dir=None) == ("main.bbl", "outside")
+    assert map_input(str(proj / "a.tex"), project_root=proj, link=None, out_dir=None) == ("a.tex", "project")
+
+
 def _gz(path: Path, data: bytes) -> Path:
     path.write_bytes(gzip.compress(data))
     return path
@@ -180,24 +199,49 @@ def test_damaged_and_truncated_files_raise_unreadable(tmp_path):
         "unit 0": _synthetic(tmp_path / "u0.synctex.gz", "Magnification:1000\nUnit:0\n"),
         "magnification 0": _synthetic(tmp_path / "m0.synctex.gz", "Magnification:0\nUnit:1\n"),
         "unit not a number": _synthetic(tmp_path / "un.synctex.gz", "Magnification:1000\nUnit:one\n"),
+        # 400 digits: an int, but too large for a float (OverflowError, not ValueError).
+        "huge record": _gz(tmp_path / "huge.synctex.gz",
+                           text.replace(b"x5,1:10255874,11086905", b"x5,1:" + b"9" * 400 + b",11086905")),
+        "huge unit": _synthetic(tmp_path / "hu.synctex.gz", "Magnification:1000\nUnit:" + "9" * 400 + "\n"),
+        "box without W,H,D": _gz(tmp_path / "nodims.synctex.gz",
+                                 text.replace(b"[1,8:4736286,46220574:26673152,41484288,0\n",
+                                              b"[1,8:4736286,46220574\n", 1)),
+        "record outside a page": _gz(tmp_path / "out.synctex.gz", text.replace(b"\n{1\n", b"\nx1,1:0,0\n{1\n")),
+        "page inside a page": _gz(tmp_path / "nest.synctex.gz", text.replace(b"\n{1\n", b"\n{1\n{1\n")),
     }
     cases["not gzip"].write_bytes(b"not a gzip file")
     cases["cut gzip"].write_bytes(good[: len(good) // 2])
+    assert len({p.read_bytes() for p in cases.values() if p.exists()}) == len(cases) - 1  # each one is different
     for path in cases.values():
         with pytest.raises(SyncTexUnreadable):
             SyncTex.load(path, project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
 
 
-def test_the_cache_keeps_the_eight_builds_used_last():
+def test_the_cache_holds_one_build_per_project_and_a_newer_build_replaces_it():
     cache, loads = SyncTexCache(), []
 
-    def get(key):
-        return cache.get(key, lambda: loads.append(key) or f"parsed {key}")
+    def get(project, build):
+        return cache.get(project, build, lambda: loads.append(build) or f"parsed {build}")
+
+    assert get("p", "b1") == "parsed b1" and get("p", "b1") == "parsed b1" and loads == ["b1"]  # held
+    assert get("q", "c1") == "parsed c1" and len(cache) == 2
+    assert get("p", "b2") == "parsed b2" and len(cache) == 2  # b1 is dropped, not kept beside b2
+    assert get("p", "b2") == "parsed b2" and loads == ["b1", "c1", "b2"]
+    get("p", "b1")  # no longer held: parsed again
+    assert loads == ["b1", "c1", "b2", "b1"]
+
+
+def test_the_cache_keeps_the_eight_projects_used_last():
+    cache, loads = SyncTexCache(), []
+
+    def get(project):
+        return cache.get(project, f"build of {project}", lambda: loads.append(project) or f"parsed {project}")
 
     for k in range(8):
         assert get(k) == f"parsed {k}"
     assert get(0) == "parsed 0" and loads == list(range(8))  # held: not parsed again, and now the newest used
-    get(8)  # a ninth build: the one used longest ago (1) goes
+    get(8)  # a ninth project: the one used longest ago (1) goes
+    assert len(cache) == 8
     assert get(0) == "parsed 0" and get(2) == "parsed 2" and loads == list(range(9))
     get(1)
     assert loads == [*range(9), 1]
@@ -210,8 +254,9 @@ def test_the_cache_keeps_nothing_that_failed_to_load():
         raise SyncTexUnreadable("damaged")
 
     with pytest.raises(SyncTexUnreadable):
-        cache.get("b", fail)
-    assert cache.get("b", lambda: "parsed") == "parsed"
+        cache.get("p", "b", fail)
+    assert len(cache) == 0
+    assert cache.get("p", "b", lambda: "parsed") == "parsed"
 
 
 def test_the_cache_is_safe_across_threads():
@@ -220,8 +265,9 @@ def test_the_cache_is_safe_across_threads():
     def work(n):
         try:
             for i in range(300):
-                key = (n * 7 + i) % 12
-                assert cache.get(key, lambda: f"parsed {key}") == f"parsed {key}"
+                project = (n * 7 + i) % 12
+                build = f"{project}-{i % 3}"
+                assert cache.get(project, build, lambda: f"parsed {build}") == f"parsed {build}"
                 assert len(cache) <= 8
         except Exception as e:  # reported below
             errors.append(e)

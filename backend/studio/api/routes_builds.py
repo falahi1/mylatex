@@ -24,7 +24,7 @@ from studio.build.store import BuildRow, get_build, get_problems, list_builds, s
 from studio.build.synctex import SyncTex, SyncTexUnreadable
 from studio import dialogs
 from studio.errors import (BuildNotFound, FileLocked, FileOperationFailed, NoPdf, NoSynctex, NotFound, NotInPdf,
-                           OutputNotOwned, PackageFileNotAllowed, PathOutsideProject)
+                           OutputNotOwned, PackageFileNotAllowed, PathOutsideProject, StudioError)
 from studio.files.atomic import atomic_write_bytes
 from studio.projects.registry import Project, get_project
 from studio.projects.settings import resolve_settings
@@ -317,11 +317,14 @@ def _synctex(conn: sqlite3.Connection, request: Request, b: BuildRow) -> SyncTex
         project = get_project(conn, b.project_id)
         links = request.app.state.paths.links
         link = None if links is None else links / project.id  # the build's link, if it went through one
-        return SyncTex.load(path, project_root=Path(project.path), link=link,
-                            out_dir=_output_dir(conn, request, project, b.root))
+        try:  # from the current settings: a cleared or refused build folder leaves no file "generated"
+            out_dir = _output_dir(conn, request, project, b.root)
+        except StudioError:  # its detail can hold a full path, which a jump never sends to the browser
+            out_dir = None
+        return SyncTex.load(path, project_root=Path(project.path), link=link, out_dir=out_dir)
 
     try:
-        return request.app.state.synctex.get(b.id, load)
+        return request.app.state.synctex.get(b.project_id, b.id, load)
     except SyncTexUnreadable as e:
         raise NoSynctex("Compile again to jump between the source and the PDF", {"build_id": b.id}) from e
 

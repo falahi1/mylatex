@@ -62,8 +62,10 @@ export function PdfSearch({ viewer, loads, onClose, inputRef }: PdfSearchProps) 
     viewer.setMatches(found.matches, current);
   }
 
-  // On opening the PDF's text is read; after a rebuild the search runs again on the new PDF.
+  // On opening the PDF's text is read; after a rebuild the search runs again on the new PDF. The old PDF's
+  // matches go at once, so Next and Enter do nothing until the new ones arrive.
   useEffect(() => {
+    setFound(null);
     void run(latest.current.query);
   }, [loads]);
 

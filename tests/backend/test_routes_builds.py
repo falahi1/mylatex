@@ -14,6 +14,7 @@ from studio.build.outputs import MARKER
 from studio.build.runner import RunOutcome
 from studio.build.store import create_build, get_build, set_status, synctex_path_for
 from studio.db import connect, migrate
+from studio.errors import BuildFolderUnset
 
 from conftest import insert_project
 
@@ -29,6 +30,7 @@ class FakeBuild:
     def __init__(self):
         self.log = CLEAN_LOG
         self.write_pdf = True
+        self.synctex: bytes | None = None  # written as <job>.synctex.gz when set
         self.exit_code = 0
         self.block = False
         self.calls = []
@@ -44,6 +46,8 @@ class FakeBuild:
         (cmd.out_dir / f"{cmd.job_name}.log").write_text(self.log)
         if self.write_pdf:
             (cmd.out_dir / f"{cmd.job_name}.pdf").write_bytes(b"%PDF-1.5 fake")
+        if self.synctex is not None:
+            (cmd.out_dir / f"{cmd.job_name}.synctex.gz").write_bytes(self.synctex)
         return RunOutcome("exited", self.exit_code)
 
 
@@ -953,8 +957,61 @@ def test_a_damaged_synctex_file_is_no_synctex(client, jump, project, paths):
     good = fixture_synctex(project)
     path.write_bytes(good[: len(good) // 2])  # a truncated gzip
     assert code(forward(client, bid), 404) == "no_synctex"
+    text = gzip.decompress(good)
+    for damaged in (text.replace(b"x5,1:10255874,", b"x5,1:" + b"9" * 400 + b","),  # too large for a float
+                    text.replace(b"\nUnit:1\n", b"\nUnit:" + b"9" * 400 + b"\n")):
+        assert damaged != text
+        path.write_bytes(gzip.compress(damaged))
+        assert code(reverse(client, bid), 404) == "no_synctex"
+        assert code(forward(client, bid), 404) == "no_synctex"
     path.write_bytes(good)  # nothing unreadable was kept: the repaired file is read
     assert reverse(client, bid).status_code == 200
+
+
+def test_a_file_in_the_output_folder_is_generated(client, jump, project, paths):
+    pid, bid = jump
+    bbl = paths.output_root / slug_of(client, pid) / "main.bbl"
+    stored_synctex(paths, bid).write_bytes(fixture_synctex(project, two_tex=bbl))
+    assert reverse(client, bid).json() == {"file": "main.bbl", "line": 1, "in_project": False, "kind": "generated"}
+
+
+def test_a_cleared_build_folder_neither_breaks_a_jump_nor_sends_its_path(client, jump, project, paths, monkeypatch):
+    pid, bid = jump
+    bbl = paths.output_root / slug_of(client, pid) / "main.bbl"
+    stored_synctex(paths, bid).write_bytes(fixture_synctex(project, two_tex=bbl))
+    secret = str(paths.output_root)
+
+    def refused(paths, value):
+        raise BuildFolderUnset("The build folder is no longer yours", {"reason": "not yours", "path": secret})
+
+    monkeypatch.setattr("studio.api.routes_builds.usable_build_folder", refused)
+    r = reverse(client, bid)
+    # No output folder to compare with: the generated file is named as outside the project, by its name only.
+    assert r.json() == {"file": "main.bbl", "line": 1, "in_project": False, "kind": "outside"}
+    f = forward(client, bid, file="main.tex", line=8)
+    assert f.status_code == 200 and f.json()["page"] == 1
+    for text in (r.text, f.text):
+        assert secret not in text and secret.replace("\\", "\\\\") not in text
+
+
+def test_only_synctex_data_the_run_wrote_is_stored(client, pid, fake_build, paths):
+    fake_build.synctex = b"the first run's"
+    first = finished_build(client, pid)
+    assert stored_synctex(paths, first["id"]).read_bytes() == b"the first run's"
+    fake_build.synctex = None  # this run writes none: the first run's file is still in the output folder
+    second = finished_build(client, pid)
+    assert (paths.output_root / slug_of(client, pid) / "main.synctex.gz").is_file()
+    assert second["has_pdf"] and not stored_synctex(paths, second["id"]).exists()
+
+
+def test_a_newer_build_s_data_replaces_the_older_build_s_in_memory(client, jump, project, paths):
+    pid, bid = jump
+    assert reverse(client, bid).status_code == 200
+    assert len(client.app.state.synctex) == 1
+    newer = finished_build(client, pid)
+    stored_synctex(paths, newer["id"]).write_bytes(fixture_synctex(project))
+    assert reverse(client, newer["id"]).status_code == 200
+    assert len(client.app.state.synctex) == 1  # one project: only its newest build is held
 
 
 def test_after_the_preview_is_trimmed_the_route_says_no_synctex(client, jump, paths):

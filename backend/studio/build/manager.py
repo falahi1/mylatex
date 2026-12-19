@@ -634,7 +634,8 @@ class BuildManager:
             # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
             # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
             # run is not this build's.
-            before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}") for ext in (".pdf", ".log", ".blg", ".bcf")}
+            before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}")
+                      for ext in (".pdf", ".log", ".blg", ".bcf", ".synctex.gz")}
             preflight = self._bib_preflight(project_root, build.root, cmd)
             if trust == "restricted":
                 preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
@@ -814,7 +815,8 @@ class BuildManager:
                     log.exception("could not save the problems of build %s", build_id)
                 raise
             synctex = cmd.out_dir / f"{cmd.job_name}.synctex.gz"
-            if synctex.is_file():  # the jump between source and PDF needs it; the build does not
+            # The jump between source and PDF needs it; the build does not. An unchanged one is an older run's.
+            if synctex.is_file() and _stamp(synctex) != prep.before[".synctex.gz"]:
                 try:
                     shutil.copyfile(synctex, synctex_path_for(dest))
                 except OSError:
