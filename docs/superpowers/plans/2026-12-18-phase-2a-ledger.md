@@ -5,13 +5,13 @@ Branch `worktree-phase-2a-source-and-pdf`, base `2614f37` (the plan's own docs c
 
 Phase 2a adds three things to the editor and the PDF pane: Ctrl+click on the PDF opens the source line it comes from (the line flashes for 1 s); Ctrl+Alt+J or the **Show in PDF** button draws a box round the cursor's line in the PDF (it fades after about 2 s); the PDF can be searched (a Search button or Ctrl+F in the PDF pane, "N of M", Enter and Shift+Enter, Esc). No new packages and the CSP is unchanged.
 
-Status: built and reviewed task by task (a clean review for every task, after one fix round for Tasks 2, 4, 5 and 6). Not merged. The whole-branch review is pending (below). Final counts on the tree before this ledger: fast set 1795 passed, 2 skipped, 172 deselected (7 min 15 s), frontend 520 passed (54 files, about 126 s), browser 30 passed in 12 min 32 s (J1 to J7 except the opt-in J3 and the opt-in tests, the window sizes with 3 new cases, and the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s), build clean.
+Status: built and reviewed task by task (a clean review for every task, after one fix round for Tasks 2, 4, 5 and 6), then reviewed as a whole ("With fixes") and fixed in one wave (Final review, below). Not merged. Counts after the fix wave: fast set 1802 passed, 2 skipped, 172 deselected (7 min 14 s); frontend 521 passed (54 files, about 112 s); `-m tex tests/backend/test_synctex_real.py` 10 passed (7 min 44 s); J7 passed; build clean (the rest of the browser suite was not re-run: the wave touched only PdfSearch's matches after a rebuild, which J7 covers). Counts on the tree before this ledger: fast set 1795 passed, 2 skipped, 172 deselected (7 min 15 s), frontend 520 passed (54 files, about 126 s), browser 30 passed in 12 min 32 s (J1 to J7 except the opt-in J3 and the opt-in tests, the window sizes with 3 new cases, and the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s), build clean.
 
 ## What was built
 
 - Task 1: a successful build keeps `<build id>.synctex.gz` beside its stored preview PDF (`synctex_path_for(preview)` in `build/store.py`). It is deleted with the preview and kept when previews are trimmed. A failed copy is logged and the build still succeeds.
-- Task 2: `backend/studio/build/synctex.py`, a parser of the SyncTeX file with no external tool at run time. `SyncTex.load`, `reverse(page, x, y)` and `forward(file, line)`; `map_input` turns each recorded input path into a project file, a file outside the project, or a generated file (in the build's output folder). A damaged or truncated file raises `SyncTexUnreadable`.
-- Task 3: the routes `POST /api/v1/builds/{id}/synctex/forward` and `.../reverse`, and a locked LRU cache of at most 8 parsed builds. Errors `no_synctex` and `not_in_pdf` (404). Checked against MiKTeX's own `synctex` tool for pdfLaTeX, XeLaTeX and LuaLaTeX (below).
+- Task 2: `backend/studio/build/synctex.py`, a parser of the SyncTeX file with no external tool at run time. `SyncTex.load`, `reverse(page, x, y)` and `forward(file, line)`; `map_input` turns each recorded input path into a project file, a file outside the project, or a generated file (in the build's output folder). A damaged or truncated file raises `SyncTexUnreadable`, including one with a number too large for a float (final fix wave). Since the final fix wave, `load` checks the whole file (every record against the format, boxes nested, pages closed, at most 15 digits a number) with regular expressions and indexes which pages hold each source line; each page's records are built on the first jump that needs them.
+- Task 3: the routes `POST /api/v1/builds/{id}/synctex/forward` and `.../reverse`, and a locked cache (after the final fix wave: one build per project, the newest jumped in, for the 8 projects jumped in last). Errors `no_synctex` and `not_in_pdf` (404). Checked against MiKTeX's own `synctex` tool for pdfLaTeX, XeLaTeX and LuaLaTeX (below).
 - Task 4: the viewer turns a click into a PDF point (`pointAt`) and draws boxes (`showBoxes`, class `.syncBox`) over a page, in percent of the page, with no pointer events, redrawn after a zoom or a page being drawn again; under reduced motion the box shows without a fade and then goes.
 - Task 5: Ctrl+click in the PDF calls `toSource` and opens the file at the line (`goTo(path, line, {flash: true})`); the line is marked for 1 s (class `.cm-flashLine`), fading, or static under reduced motion. A Ctrl+click that moves more than 4 px is a drag, not a jump. Notices for outside, generated, gone-from-project, no-source and old builds.
 - Task 6: **Show in PDF** (toolbar button, palette entry, Ctrl+Alt+J) asks the PDF pane to box the cursor line (`toPdf`). Tooltip "Show the cursor's line in the PDF (Ctrl+Alt+J). Ctrl+click the PDF to go to the source."
@@ -23,7 +23,7 @@ Status: built and reviewed task by task (a clean review for every task, after on
 Before Task 1 and during the work (the controller's, with the cost if wrong):
 
 1. Task 3's route tests build their project in `tmp_path` from the fixture sources and rewrite the fixture's `Input:` paths to that folder, because `open_project` needs a real folder. Cost if wrong: test setup only.
-2. The cache is an LRU of 8 parsed builds, not "the newest build of each open project" (spec 5.2): it meets the intent (only recent builds held, memory bounded). Cost if wrong: a little more memory per open project.
+2. The cache is an LRU of 8 parsed builds, not "the newest build of each open project" (spec 5.2): it meets the intent (only recent builds held, memory bounded). Cost if wrong: a little more memory per open project. **Amended in the final fix wave:** the whole-branch review found that older builds of a project stayed held (about 53 MB each for a dense 200-page document) though their previews were trimmed and the routes refused them. The cache now holds one build per project (key: project id, value: build id and data); jumping in another build of a project replaces the one held, and at most 8 projects are kept, the ones jumped in last. Spec 5.2's sentence was reworded to match ("open project" became "the 8 projects jumped in last", since the cache does not know which projects are open). The held data is also much smaller now (about 9 MB for the same document until pages are built; see Timings).
 3. Task 2's reverse rule differs from the plan's ("the child nearest the point"): it takes the last child at or left of the point, skipping `x` records, else the first. The plan's rule gave the wrong file right of a line's end (the closing kern is tagged with the line that ended the paragraph). The new rule matched the tool on every on-text point of a 150-point grid.
 4. Off-text reverse (a margin, the space below the last line) keeps the nearest line's hbox rather than the tool's own answer, which names lines like `\documentclass`; the spec's anti-goal is a wrong file. Spec 5.2 was amended to say so and a test pins it.
 5. The oracle's printed allowance (below) and forward on blank lines are accepted: spec section 6 says any other difference is listed here with its cause. Disagreements on text are 0 on every engine.
@@ -58,7 +58,11 @@ Non-ANSI project paths (`Réport`, `日本`) with all three engines (6 builds): 
 
 ## Timings
 
-- 200-page pdflatex document (`test_jumps_are_fast_on_200_pages`): first load and reverse 136, 188 and 160 ms over three runs (limit 1 s); reverse at most 0.06 ms and forward at most 0.08 ms over 100 calls each (limit 50 ms).
+- 200-page pdflatex document (`test_jumps_are_fast_on_200_pages`). Before the final fix wave the fixture had about 2 lines a page (first load and reverse 136 to 188 ms). It is now thesis-like: 1020 justified paragraphs of 5 to 9 source lines (13 words each, inline math, a section every 8 paragraphs), 8315 source lines over 201 full pages (about 41 source lines a page), a 7.8 MB SyncTeX text with 283 000 records. On it the record-by-record parser of Task 2 took about 2.1 s (2.6 s inside the test) and held about 67 MB. After the fix wave (the file checked and indexed whole by regular expressions, each page built on first use, records as plain tuples):
+  - Parser, four runs: first load and reverse 336, 434, 327 and 437 ms (limit 1 s); later reverse at most 17 to 24 ms (mean 2.6 to 3.8 ms) and forward at most 23 to 28 ms (mean 1.6 to 2.1 ms) over 100 calls each, a call that builds a page included (limit 50 ms).
+  - Route end to end (TestClient: database lookup, file checks, cache, JSON), same runs: first jump 301 to 368 ms; then 100 jumps (reverse and forward in turn) at most 35 to 46 ms, mean 12 to 14 ms (limit 50 ms). The worst later jump is within 10 % of the limit on this laptop: a page built on that jump plus a collector pass.
+  - Memory: about 9.6 MB held after the load (the decompressed text and the index), rising as pages are built, to about 81 MB if every page of the 201 is visited.
+  - Building a page takes about 5 ms (median). With records as objects, the cycle collector's passes held some later jumps up for 30 to 190 ms; plain tuples without references to each other removed most of that.
 - The real oracle file: 6.5 to 7.7 min, about 100 s per engine (the build and about 420 tool calls at about 1.5 s each, 8 at a time) and about 80 s for the six non-ANSI builds. Opt-in with the `tex` marker, so it is not in the fast set.
 - The `synctex` tool hung once in about 1300 calls made 8 at a time (Task 3 report's own count) (a pytest run was going at the same time); `_tool` retries a timed-out call once with a 30 s timeout.
 - Journey J7 (one build, then the steps in light and in dark, with screenshots): about 34 s. The three new window-size cases: about 45 s together.
@@ -86,7 +90,7 @@ All left as follow-up unless marked. Items marked "recommend" were suggested for
 
 Task 1
 - A partial `.synctex.gz` left by a failed copy is not unlinked.
-- A stale `<job>.synctex.gz` from an earlier build could be copied if this run's write failed (no stamp check like the PDF's `before`).
+- (Fixed in the final fix wave) A stale `<job>.synctex.gz` from an earlier build could be copied if this run's write failed (no stamp check like the PDF's `before`).
 - `test_a_failed_build_stores_no_synctex` is weak (failed builds store no preview anyway); no test for forgotten-during-copy cleanup.
 
 Task 2
@@ -98,11 +102,11 @@ Task 2
 Task 3 (the first two recommended)
 - Parser fix 1 drops all kern and math records in lines with glue on every engine; on pdfTeX a click on inline math at the start of a source line goes to the previous line (still one of the tool's answers). Fix: drop only kern or math whose (tag, line) matches no glue on that line, and add an oracle line with math at a source line's start.
 - The oracle allowance is uncapped: assert per-engine upper bounds (for example 2, 2 and 25) or the allowed points.
-- On a cache miss the route recomputes the output folder from the current settings; a changed or cleared build-folder setting gives `build_folder_unset` or `output_not_owned` from a jump, or a `.bbl` as outside. No route-level test of kind "generated" on a real build.
-- The speed test times the parser, not the route (the route adds a database lookup and two `resolve`/`is_file`).
-- The cache is keyed by build id; a moved project keeps the old mapping until the build leaves the cache.
+- (Fixed in the final fix wave) On a cache miss the route recomputes the output folder from the current settings; a changed or cleared build-folder setting gave `build_folder_unset` or `output_not_owned` from a jump. Now a jump never fails or sends a path for it: with no usable output folder a `.bbl` is named as outside. A route test of kind "generated" (fixture data, not a real build) was added.
+- (Fixed in the final fix wave) The speed test timed the parser, not the route; it now also times the route end to end.
+- The cache keeps a build's mapping; a moved project keeps the old mapping until a newer build of it is jumped in.
 - The `synctex` tool hung once (above): known flake.
-- The real test reads parser internals (`_pages`, `_inputs`, `_Rec.children`).
+- The real test reads parser internals (`_pages`, `_inputs`, the record tuples' indexes and `_contains`).
 
 Task 4
 - Percent positioning assumes every page has page 1's size (an older viewer limit).
@@ -119,7 +123,7 @@ Task 6
 - The plan's Task 6 tests mention a disabled "Compile first" button; the button is absent instead (Ruling 7).
 
 Task 7 (the first four recommended)
-- After a rebuild, Next and Enter act on the old PDF's matches until the re-read finishes: clear `found` when `loads` changes.
+- (Fixed in the final fix wave) After a rebuild, Next and Enter acted on the old PDF's matches until the re-read finished: `found` is now cleared when `loads` changes.
 - A pending debounce survives Enter-as-next: clear the timer in `go` and on Enter.
 - A field opened before the first load finishes says "This PDF has no searchable text": treat no document as not read yet.
 - `searching` stays true when `hasPdf` goes false, so reopening steals focus.
@@ -132,13 +136,35 @@ Task 8
 - J7 reads the highlight registry (`CSS.highlights`), which is Chromium's; Edge is the target.
 - The colours were looked at once, in one headless Edge at 1366x768; none is checked by a test.
 - Rotated (landscape) pages: the text layer has no rotation rules, and boxes and highlights assume page 1's size (Plan 7's follow-up, unchanged).
+- J7's `_WATCH_BOX` sees only a `.syncBox` added or removed directly (it fails loudly, not silently, if a re-render of a subtree hides one); the box's rectangle is read one frame after it is added.
+- The source-line flash in dark mode is a subtle navy band, barely lighter than the editor background: consider a stronger dark-mode flash.
 
 ## Open follow-ups
 
-- The whole-branch review, then a fix wave for the items marked "recommend".
+- (Done) The whole-branch review, then a fix wave (Final review, below). The other items marked "recommend" stay deferred per the reviewer's triage.
 - The release check (`scripts/release_check.py`) and the release follow `docs/releasing.md`, after the user approves the merge. The oracle (`-m tex tests/backend/test_synctex_real.py`) is not part of the fast set and should be run once more before a release.
 - Merging and every push are the user's.
 
 ## Final review
 
-pending
+Whole-branch review (opus, `2614f37..c374c4b`): **With fixes.**
+
+Findings:
+
+1. Important: a number too large for a float (300 to 4300 digits) in a record or in `Unit:` raised OverflowError, which `SyncTex.load` did not catch, so both jump routes answered 500.
+2. Important: the 200-page speed fixture had about 2 lines a page; a dense document measured about 1.0 s for the first jump and about 53 MB held, and the cache (an LRU of 8 keyed by build id) kept older builds of a project that the routes already refused (Ruling 2 questioned).
+3. Minor: after a rebuild, Next and Enter in the PDF search acted on the old PDF's matches until the new text was read.
+4. Minor: on a cache miss the jump routes computed the output folder from the current settings: a cleared or changed build folder made a jump fail with `build_folder_unset` (whose detail holds a full path) or name a `.bbl` as outside.
+5. Minor: an older `<job>.synctex.gz` could be copied beside a new PDF if the run wrote none.
+6. Docs: the ledger's "damaged file raises" statement, the Timings, Ruling 2, two deferred minors missing from this ledger, the plan's "Compile first" line.
+
+What the fix wave did:
+
+1. `load` catches ArithmeticError too, and record numbers are limited to 15 digits (a longer one is a damaged record). Tests: 400-digit record and `Unit:` cases in the unit test and in `test_a_damaged_synctex_file_is_no_synctex`.
+2. The cache holds one build per project (Ruling 2, amended), with an overall cap of 8 projects, still thread-safe and still keeping no failed load. The speed fixture is now a thesis-like document (201 pages of justified paragraphs, about 41 source lines a page). The record-by-record parser took about 2.1 s on it on this laptop, so `load` was rewritten: it checks and indexes the whole file with regular expressions and builds each page's records on first use, as plain tuples (records as objects let the cycle collector hold later jumps up for 30 to 190 ms), with the same answers as before (records, 3000 reverse points and every forward line compared with the old parser on the 200-page file and the fixture). Numbers in Timings. The route is timed end to end too.
+3. `PdfSearch` clears its matches when a new PDF loads; Next is disabled and Enter starts a fresh search until the new matches arrive (test added).
+4. The jump routes catch the output-folder error and map inputs with no output folder (a generated file is then outside); no path reaches the browser (route test, and a route test of kind "generated").
+5. `.synctex.gz` is stamped before the run like the PDF and copied only when this run wrote it (route test with a fake engine).
+6. This ledger, spec 5.2's cache sentence, the plan's Global Constraints line on Show in PDF, and the project status.
+
+The reviewer's triage: everything else can wait. In short: T1 a to d (partial copy not unlinked, weak failed-build test, forgotten-during-copy cleanup test; the stale copy is fixed above); T2 the duplicated regex, the import from `manager.py`, a `\\?\UNC\` project root; T3 the kern and math rule on pdfTeX, the uncapped oracle allowance, the `synctex` tool hang, a moved project; T5 the stale-error test; T6 the buffer's cursor line after edits and Ctrl+Alt+J in text fields; T7 the pending debounce on Enter, the early "no searchable text", the `searching` flag, `pageTexts` all at once, the scroll on rebuild; T8 the dark-mode flash, the other-matches colour not looked at, `CSS.highlights` being Chromium's, `_WATCH_BOX`.

@@ -23,7 +23,7 @@
   - "No source line for this spot."
   - "This line isn't in the PDF."
   - "Compile again to jump between the source and the PDF."
-- Show in PDF: tooltip "Show the cursor's line in the PDF (Ctrl+Alt+J). Ctrl+click the PDF to go to the source."; disabled with tooltip "Compile first" when no PDF is shown.
+- Show in PDF: tooltip "Show the cursor's line in the PDF (Ctrl+Alt+J). Ctrl+click the PDF to go to the source."; the PDF toolbar, and so the button, appears only once a PDF exists (the empty pane says "Press Ctrl+Enter to compile"), and Ctrl+Alt+J does nothing without one (ledger Ruling 7).
 - The source line flashes for about 1 s; the PDF box fades after about 2 s. Under `prefers-reduced-motion: reduce` there is no animation: the highlight shows, then goes.
 - Text selection and copying in the PDF (journey J6) must keep working.
 - Commit after each task with the message given; end every commit message with `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.

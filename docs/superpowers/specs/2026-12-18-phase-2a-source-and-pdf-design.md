@@ -83,7 +83,7 @@ A new backend module (for example `studio/build/synctex.py`, the builder's call)
 - `reverse(page, x, y) -> (input tag, line)`: a point on a line of text lands where `synctex edit` puts it; a point off text (a margin, the space below the last line) takes the nearest line's hbox, since the tool's answers there (such as the `\documentclass` line) are worse for users.
 - `forward(input tags, line) -> (page, boxes)`: the boxes for that line; if the line has none, the nearest following line in the same file that has some, at most five lines on; otherwise "not in the PDF".
 
-The parsed result is cached in memory for the newest build of each open project and dropped when a newer build of that project arrives.
+The file is read and checked once per build; each page's boxes are built on the first jump that needs them. The result is cached in memory for one build per project, the newest one jumped in (the only build whose preview is kept), and dropped when a newer build of that project is jumped in; at most 8 projects are held, the ones jumped in last.
 
 Each `Input:` path is mapped to a project-relative path once:
 - Through the build link: a path under the link a build used (`links\<project id>`, see `build/links.py`) is the same path under the project folder. The link is gone after the build, so the mapping must not depend on it existing.
