@@ -5,7 +5,7 @@ import { agentMarks, syncAgentBlocks } from "../../agent/marks";
 import { useAgent } from "../../agent/store";
 import { useEditor, type Marker, type Tab } from "../../stores/editor";
 import { useSettings } from "../../stores/settings";
-import { flashLine, latexExtensions, lineWrap, setMarkers, syncWrap } from "./latex";
+import { clearFlash, flashLine, latexExtensions, lineWrap, setMarkers, syncWrap } from "./latex";
 import styles from "./EditorScreen.module.css";
 
 const TAB_HELP_ID = "editor-tab-help";
@@ -146,6 +146,7 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
       v.scrollDOM.removeEventListener("scroll", onScroll);
       const path = shown.current;
       if (path && tabOf(path) && !hostHidden()) useEditor.getState().setView(path, { scrollTop: v.scrollDOM.scrollTop });
+      clearFlash(v);
       v.destroy();
       if (mounted === v) mounted = null;
       view.current = null;
@@ -159,6 +160,7 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
     if (!v) return;
     const prev = shown.current;
     if (prev && prev !== active && tabOf(prev)) {
+      clearFlash(v); // the mark belongs to a jump just made; it must not wait in the saved state
       states.current.set(prev, v.state);
       if (!wasHidden.current) useEditor.getState().setView(prev, { scrollTop: v.scrollDOM.scrollTop });
     }

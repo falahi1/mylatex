@@ -74,8 +74,10 @@ const theme = EditorView.theme({
   ".cm-problem-warning": { width: "10px", height: "9px", backgroundColor: "var(--warning)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" },
   ".cm-errorLine": { backgroundColor: "var(--error-bg)" },
   ".cm-flashLine": { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" },
-  ".cm-flashLine-fade": { animation: "cm-flash-fade 1s ease-out forwards" },
-  "@keyframes cm-flash-fade": { from: { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" }, to: { backgroundColor: "transparent" } },
+  ".cm-flashLine-fade0": { animation: "cm-flash-fade0 1s ease-out forwards" },
+  ".cm-flashLine-fade1": { animation: "cm-flash-fade1 1s ease-out forwards" },
+  "@keyframes cm-flash-fade0": { from: { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" }, to: { backgroundColor: "transparent" } },
+  "@keyframes cm-flash-fade1": { from: { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" }, to: { backgroundColor: "transparent" } },
   ".cm-wavy-error": { textDecoration: "underline wavy var(--error)", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
   ".cm-wavy-warning": { textDecoration: "underline wavy var(--warning)", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
 });
@@ -168,14 +170,14 @@ export function setMarkers(view: EditorView, markers: Marker[]) {
 /* ---------- The line a Ctrl+click in the PDF lands on: marked for 1 s. ---------- */
 
 export const FLASH_MS = 1000;
-const flashEffect = StateEffect.define<{ from: number; calm: boolean } | null>();
+const flashEffect = StateEffect.define<{ from: number; calm: boolean; n: number } | null>();
 
 const flashField = StateField.define<DecorationSet>({
   create: () => Decoration.none,
   update(value, tr) {
     for (const e of tr.effects) {
       if (!e.is(flashEffect)) continue;
-      return e.value === null ? Decoration.none : Decoration.set(Decoration.line({ class: e.value.calm ? "cm-flashLine" : "cm-flashLine cm-flashLine-fade" }).range(e.value.from));
+      return e.value === null ? Decoration.none : Decoration.set(Decoration.line({ class: e.value.calm ? "cm-flashLine" : `cm-flashLine cm-flashLine-fade${e.value.n}` }).range(e.value.from));
     }
     return value.map(tr.changes);
   },
@@ -183,15 +185,29 @@ const flashField = StateField.define<DecorationSet>({
 });
 
 const flashTimers = new WeakMap<EditorView, ReturnType<typeof setTimeout>>();
+let flashes = 0;
+
+/** Takes the flash off at once (a tab switch or the editor closing); the pending timer goes with it. */
+export function clearFlash(view: EditorView) {
+  const timer = flashTimers.get(view);
+  if (timer === undefined) return;
+  clearTimeout(timer);
+  flashTimers.delete(view);
+  view.dispatch({ effects: flashEffect.of(null) });
+}
 
 /** Marks the line starting at `from` for FLASH_MS: a fading highlight, or under reduced motion a static one. */
 export function flashLine(view: EditorView, from: number) {
   clearTimeout(flashTimers.get(view));
   const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-  view.dispatch({ effects: flashEffect.of({ from, calm }) });
+  // Two alternating animations, so a repeat flash on the same line restarts the fade.
+  view.dispatch({ effects: flashEffect.of({ from, calm, n: flashes++ % 2 }) });
   flashTimers.set(
     view,
-    setTimeout(() => view.dispatch({ effects: flashEffect.of(null) }), FLASH_MS),
+    setTimeout(() => {
+      flashTimers.delete(view);
+      view.dispatch({ effects: flashEffect.of(null) });
+    }, FLASH_MS),
   );
 }
 

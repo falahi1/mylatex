@@ -14,17 +14,22 @@ export function syncErrorNotice(e: unknown): string | null {
   return null;
 }
 
+let latest = 0;
+
 /** Ctrl+click on a PDF point: opens the source line it comes from, or says why nothing opens. */
 export async function toSource(buildId: string, page: number, x: number, y: number): Promise<void> {
+  const mine = ++latest; // two quick clicks: only the newer one's answer acts, whichever arrives last
   let r: ReverseOut;
   try {
     r = await api.post<ReverseOut>(`/builds/${buildId}/synctex/reverse`, { page, x, y });
   } catch (e) {
+    if (mine !== latest) return;
     const text = syncErrorNotice(e);
     if (text === null) throw e;
     notify({ text });
     return;
   }
+  if (mine !== latest) return;
   const name = baseName(r.file);
   if (r.kind === "outside") return notify({ text: `This part of the PDF comes from ${name}, outside the project.` });
   if (r.kind === "generated") {

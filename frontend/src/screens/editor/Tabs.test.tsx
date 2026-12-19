@@ -231,7 +231,7 @@ async function jumpTo(flash: boolean) {
 test("editor: a jump with flash marks the line for about 1 s, with a fade", async () => {
   await jumpTo(true);
   expect([...flashed()].map((l) => l.textContent)).toEqual(["b"]);
-  expect(flashed()[0]).toHaveClass("cm-flashLine-fade");
+  expect(flashed()[0].className).toMatch(/cm-flashLine-fade\d/);
   await act(() => vi.advanceTimersByTimeAsync(900));
   expect(flashed()).toHaveLength(1);
   await act(() => vi.advanceTimersByTimeAsync(200));
@@ -242,7 +242,7 @@ test("editor: under reduced motion the flash is a static highlight, then gone", 
   vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }));
   await jumpTo(true);
   expect(flashed()).toHaveLength(1);
-  expect(flashed()[0]).not.toHaveClass("cm-flashLine-fade");
+  expect(flashed()[0].className).not.toMatch(/cm-flashLine-fade/);
   await act(() => vi.advanceTimersByTimeAsync(1100));
   expect(flashed()).toHaveLength(0);
 });
@@ -251,4 +251,51 @@ test("editor: a jump without flash (a problem) marks nothing", async () => {
   await jumpTo(false);
   expect(editorView().state.selection.main.head).toBe(2);
   expect(flashed()).toHaveLength(0);
+});
+
+test("editor: a flash does not wait in a tab's saved state after a switch", async () => {
+  renderEditor({
+    routes: {
+      "GET /projects/p1/file?path=main.tex": file("main.tex", "a\nb\nc\n", "h1"),
+      "GET /projects/p1/file?path=two.tex": file("two.tex", "x\ny\n", "h2"),
+    },
+  });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(() => useEditor.getState().goTo("main.tex", 2, { flash: true }));
+  expect(flashed()).toHaveLength(1);
+  await act(() => useEditor.getState().open("two.tex"));
+  await act(() => vi.advanceTimersByTimeAsync(50));
+  expect(flashed()).toHaveLength(0);
+  await act(() => vi.advanceTimersByTimeAsync(2000));
+  await act(async () => useEditor.getState().activate("main.tex"));
+  expect(flashed()).toHaveLength(0);
+});
+
+test("editor: closing the editor with a flash pending leaves no timer to fire on the destroyed view", async () => {
+  const r = renderEditor({ routes: { "GET /projects/p1/file?path=main.tex": file("main.tex", "a\nb\n", "h1") } });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(() => useEditor.getState().goTo("main.tex", 2, { flash: true }));
+  const before = vi.getTimerCount();
+  r.unmount();
+  expect(vi.getTimerCount()).toBeLessThan(before);
+  await expect(vi.advanceTimersByTimeAsync(1500)).resolves.not.toThrow();
+});
+
+test("editor: a repeat flash on the same line restarts the fade (another animation)", async () => {
+  await jumpTo(true);
+  const first = flashed()[0].className.match(/cm-flashLine-fade\d/)?.[0];
+  await act(() => useEditor.getState().goTo("main.tex", 2, { flash: true }));
+  const second = flashed()[0].className.match(/cm-flashLine-fade\d/)?.[0];
+  expect(first).toBeDefined();
+  expect(second).toBeDefined();
+  expect(second).not.toBe(first);
+});
+
+test("editor: the fade classes name keyframes that are emitted", async () => {
+  await jumpTo(true);
+  const css = [...document.querySelectorAll("style")].map((s) => s.textContent).join("\n");
+  for (const n of [0, 1]) {
+    expect(css).toMatch(new RegExp(`@keyframes cm-flash-fade${n}\\b`));
+    expect(css).toMatch(new RegExp(`animation: cm-flash-fade${n} `));
+  }
 });

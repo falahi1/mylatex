@@ -74,3 +74,16 @@ test("another failure is not swallowed", async () => {
   vi.spyOn(api, "post").mockRejectedValue(new ApiError(500, "boom", "x"));
   await expect(toSource("b1", 1, 0, 0)).rejects.toThrow();
 });
+
+test("two quick clicks: the older answer arriving last does not open its spot", async () => {
+  let older: (v: unknown) => void = () => {};
+  const post = vi.spyOn(api, "post");
+  post.mockImplementationOnce(() => new Promise((res) => (older = res)));
+  post.mockResolvedValueOnce({ file: "main.tex", line: 9, in_project: true, kind: "project" });
+  const first = toSource("b1", 1, 0, 0);
+  await toSource("b1", 1, 5, 5);
+  older({ file: "one.tex", line: 7, in_project: true, kind: "project" });
+  await first;
+  expect(goTo).toHaveBeenCalledTimes(1);
+  expect(goTo).toHaveBeenCalledWith("main.tex", 9, { flash: true });
+});
