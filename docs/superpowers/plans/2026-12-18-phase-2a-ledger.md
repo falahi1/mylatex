@@ -168,3 +168,10 @@ What the fix wave did:
 6. This ledger, spec 5.2's cache sentence, the plan's Global Constraints line on Show in PDF, and the project status.
 
 The reviewer's triage: everything else can wait. In short: T1 a to d (partial copy not unlinked, weak failed-build test, forgotten-during-copy cleanup test; the stale copy is fixed above); T2 the duplicated regex, the import from `manager.py`, a `\\?\UNC\` project root; T3 the kern and math rule on pdfTeX, the uncapped oracle allowance, the `synctex` tool hang, a moved project; T5 the stale-error test; T6 the buffer's cursor line after edits and Ctrl+Alt+J in text fields; T7 the pending debounce on Enter, the early "no searchable text", the `searching` flag, `pageTexts` all at once, the scroll on rebuild; T8 the dark-mode flash, the other-matches colour not looked at, `CSS.highlights` being Chromium's, `_WATCH_BOX`.
+
+## After the merge: the two items the fix wave's re-review left open
+
+The re-review of the fix wave found no Critical or Important breakage and two minors, both fixed on `phase-2a-followups` after the merge (2026-12-19):
+
+1. A crafted file whose pages each start with a record whose v is `=` (each needing the page before's last v) recursed once per page while building pages lazily, and raised RecursionError (a 500) on a page about 400 pages in. No engine writes this. `_v_before` now builds the earlier spans in order, so each finds the one before it already built. Test: `test_a_long_chain_of_pages_starting_with_equals_does_not_recurse` (1500 pages; RecursionError before the fix).
+2. The route's 50 ms limit on its slowest later jump (35 to 46 ms measured alone) was likely to fail by chance inside `release_check.py` and the cloud checks. Ruling: the parser keeps the strict limit on its slowest jump; the route, which also pays for the test client, the database and Windows' scheduling, is held to 50 ms at the 95th percentile, and its max is printed. Run after the change: parser first load and reverse 310 ms, later reverse at most 19 ms and forward at most 19 ms; route first jump 335 ms, later p95 15.2 ms, max 36.1 ms, mean 11.4 ms.

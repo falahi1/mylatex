@@ -305,9 +305,12 @@ class SyncTex:
 
     def _v_before(self, span: int) -> int:
         """The last v written before a span (0 before the first)."""
-        for i in range(span - 1, -1, -1):
+        # Build the earlier spans in order, so each finds the one before it already built: building them from
+        # the back would recurse once per page, and a crafted file of many "=" pages would exhaust the stack.
+        for i in range(span):
             if i not in self._end_v:
                 self._page(self._index.spans[i][0])
+        for i in range(span - 1, -1, -1):
             if self._end_v[i] is not None:
                 return self._end_v[i]
         return 0

@@ -143,6 +143,21 @@ def test_a_v_written_as_equals_is_the_record_before_s_even_on_the_page_before(tm
     assert [r[Y] for r in s._pages[1]] == [0, pytest.approx(50), pytest.approx(50)]
 
 
+def test_a_long_chain_of_pages_starting_with_equals_does_not_recurse(tmp_path):
+    # Each page's first v is "=", so each needs the page before's last v: a crafted file of 1500 such pages
+    # must still answer on its last page (it once raised RecursionError there).
+    n = 1500
+    body = "".join(f"{{{k}\n[1,{k}:0,=:100,100,0\n(1,{k}:0,=:100,10,0\ng1,{k}:5,=\n)\n]\n}}{k}\n"
+                   for k in range(1, n + 1))
+    text = ("SyncTeX Version:1\nInput:1:C:\\fixture\\two-file\\main.tex\nUnit:1\nX Offset:0\nY Offset:0\n"
+            "Content:\n" + body + "Postamble:\n")
+    path = tmp_path / "chain.synctex.gz"
+    path.write_bytes(gzip.compress(text.encode()))
+    s = SyncTex.load(path, project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
+    assert s.reverse(n, 5, 0) == Source("main.tex", n, "project")
+    assert s.forward("main.tex", n)[0] == n
+
+
 def test_forward_looks_exactly_five_lines_on(tmp_path):
     s = SyncTex.load(_synthetic(tmp_path / "s.synctex.gz"), project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
     assert s.forward("main.tex", 2)[0] == 1  # line 7 is five on
