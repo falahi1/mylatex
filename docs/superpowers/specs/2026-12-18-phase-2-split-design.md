@@ -30,6 +30,8 @@ Not in Phase 2: everything in Phase 3 and later except PDF search, which the use
 
 2a goes first because it is the biggest gain in daily writing. 2b to 2d may be reordered by the user when each is started. 2e goes last.
 
+**Order as of 2026-12-19 (user's decision, after 2a was released as 0.2.0):** 2c, then 2d, then 2e. 2b is not done and is set aside: drafts already keep typing safe, and Compile saves every open file first, so autosave and auto-compile matter less than first thought. At the end of Phase 2 the user decides whether to do 2b at all. Until then the Plan 7 section 11 gap stays open (up to about 5 s of typing lost when another window removes the project), and History has no diff.
+
 ## What the code already gives each sub-plan
 
 - 2a: every build already passes `-synctex=1` and keeps `<job>.synctex.gz` beside the PDF in the build folder (`build/command.py`, `build/outputs.py`); `synctex` is a known MiKTeX tool (`tex/env.py`). No change to how builds run is needed.
