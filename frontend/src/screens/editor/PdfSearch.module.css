@@ -22,12 +22,13 @@
   touch-action: manipulation;
 }
 
+/* "This PDF has no searchable text" wraps onto a second line when the pane is too narrow for it. */
 .count {
-  flex: none;
+  flex: 0 1 auto;
+  min-width: 0;
   color: var(--text-secondary);
   font-size: 12px;
   font-variant-numeric: tabular-nums;
-  white-space: nowrap;
 }
 
 .icon { width: var(--h-button-md); padding: 0; }

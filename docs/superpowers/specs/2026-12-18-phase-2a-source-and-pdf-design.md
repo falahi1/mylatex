@@ -50,7 +50,7 @@ The Show in PDF button's tooltip names both gestures: "Show the cursor's line in
 | The spot's file is no longer in the project | Notice: "two.tex is no longer in the project." |
 | Edits since the last build | The jump uses the build whose PDF is showing; it may land a few lines off. No warning |
 | The last build failed | Jumps use the PDF that is showing (the last good build) |
-| No PDF yet | Show in PDF is disabled, tooltip "Compile first"; Ctrl+Alt+J does nothing |
+| No PDF yet | The PDF toolbar, and so Show in PDF, appears only once a PDF exists (the empty pane says to compile); Ctrl+Alt+J does nothing |
 | The cursor's line makes nothing in the PDF (preamble, a comment, a file the root does not use) | Notice: "This line isn't in the PDF." |
 | The PDF showing comes from a build made before 2a | Notice: "Compile again to jump between the source and the PDF." |
 

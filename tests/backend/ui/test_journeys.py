@@ -1,4 +1,4 @@
-"""The user journeys J1 to J5 of the design spec (appendix A.6), in a real Edge against a real backend and MiKTeX.
+"""The user journeys J1 to J7 (J1 to J5 are the design spec's appendix A.6), in a real Edge against a real backend and MiKTeX.
 
 Builds go to the app-data build folder (<data>\\builds), never into the project. J3 installs a real package into
 this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's approval of that run).
@@ -6,6 +6,7 @@ this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's 
 import re
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -387,3 +388,111 @@ def test_j6_select_and_copy_pdf_text(studio, edge_factory, tmp_path):
     sheet = page.locator("[aria-label='PDF pages'] [data-page='1']")
     expect(sheet).to_have_css("background-color", "rgb(255, 255, 255)")
     assert _copy_word(page, "words") == "words"
+
+
+# ---------------------------------------------------------------- J7
+
+# Page one: a heading, a paragraph, a chapter file, a phrase broken by \\ across two lines, a file outside the
+# project. Page two: one line. No page numbers, so every glyph on a page comes from a file named below.
+J7_MAIN = ("\\documentclass{article}\n\\pagestyle{empty}\n\\begin{document}\n\\section{Main heading}\n"
+           "Intro text of the main file.\n\n\\input{chapters/one}\n\n"
+           "\\noindent Night watch: kestrel\\\\lantern glows.\n\n\\input{../outside}\n\\newpage\n"
+           "Tango second page.\n\\end{document}\n")
+J7_CHAPTER = "Chapter start Xray.\n\nChapter anchor Zulu.\n"  # Zulu is on line 3
+J7_OUTSIDE = "Outside paragraph Whiskey.\n"
+J7_INTRO_LINE = 5  # main.tex
+J7_TANGO_LINE = 13
+
+
+def _ctrl_click(page, x: float, y: float) -> None:
+    page.mouse.move(x, y)
+    page.keyboard.down("Control")
+    page.mouse.down()
+    page.mouse.up()
+    page.keyboard.up("Control")
+
+
+def _shot(page, shots: Path, name: str) -> None:
+    shots.mkdir(exist_ok=True)
+    page.screenshot(path=str(shots / f"{name}.png"))
+
+
+def _tab(page, name: str):
+    return page.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}\b"))
+
+
+def _j7_jumps(page, shots: Path, theme: str) -> None:
+    """Every jump and the search, with a screenshot of each colour; run once per theme."""
+    # Ctrl+click on a word of chapters/one.tex: that tab, the cursor on the word's line, a flash that goes.
+    zulu = _word_box(page, "Zulu")
+    _ctrl_click(page, (zulu["left"] + zulu["right"]) / 2, zulu["y"])
+    flash = page.locator(".cm-line.cm-flashLine")
+    expect(flash).to_have_count(1)
+    _shot(page, shots, f"{theme}-source-line-flash")
+    expect(flash).to_have_text("Chapter anchor Zulu.")
+    expect(_tab(page, "one.tex")).to_have_attribute("aria-selected", "true")
+    expect(_status(page)).to_contain_text(re.compile(r"Ln 3, Col \d+"))
+    expect(flash).to_have_count(0, timeout=3_000)
+
+    # The cursor on a line of main.tex, Ctrl+Alt+J: a box on that line's page, gone after about 2 s.
+    for line_text, sheet, word in (("Intro text of the main file.", 1, "Intro"), ("Tango second page.", 2, "Tango")):
+        _tab(page, "main.tex").click()
+        page.locator(".cm-content .cm-line", has_text=line_text).click()
+        page.keyboard.press("Control+Alt+J")
+        sync_box = page.locator(f"[aria-label='PDF pages'] [data-page='{sheet}'] .syncBox")
+        expect(sync_box).to_have_count(1)
+        started = time.monotonic()
+        if sheet == 1:
+            _shot(page, shots, f"{theme}-pdf-box")
+        word_box, drawn = _word_box(page, word), sync_box.bounding_box()
+        assert drawn["y"] - 2 <= word_box["y"] <= drawn["y"] + drawn["height"] + 2, (word_box, drawn)
+        assert drawn["x"] - 2 <= word_box["left"] <= drawn["x"] + drawn["width"] + 2, (word_box, drawn)
+        expect(page.locator(".syncBox")).to_have_count(0, timeout=5_000)
+        assert 1.0 <= time.monotonic() - started <= 4.0, time.monotonic() - started
+
+    # Ctrl+click on text that comes from a file outside the project: the notice, and no tab opens.
+    page.evaluate("() => { document.querySelector(\"[aria-label='PDF pages']\").scrollTop = 0; }")
+    tabs_before = page.get_by_role("tab").count()
+    whiskey = _word_box(page, "Whiskey")
+    _ctrl_click(page, (whiskey["left"] + whiskey["right"]) / 2, whiskey["y"])
+    expect(page.get_by_text("This part of the PDF comes from outside.tex, outside the project.")).to_be_visible()
+    assert page.get_by_role("tab").count() == tabs_before
+
+    # Search a phrase that a line break splits; the plain copy of a word still works with the field open.
+    page.locator("[aria-label='PDF pages']").click(position={"x": 5, "y": 5})
+    page.keyboard.press("Control+f")
+    field = page.get_by_role("textbox", name="Search the PDF")
+    expect(field).to_be_focused()
+    field.fill("kestrel lantern")
+    count = page.get_by_role("search").get_by_role("status")
+    expect(count).to_have_text("1 of 1")
+    assert page.evaluate("() => CSS.highlights.get('pdf-search-current').size") == 1
+    _shot(page, shots, f"{theme}-search-highlight")
+    assert _copy_word(page, "Intro") == "Intro"
+    field.focus()
+    page.keyboard.press("Escape")
+    expect(field).to_have_count(0)
+    assert page.evaluate("() => CSS.highlights.get('pdf-search-current')?.size ?? 0") == 0
+
+
+def test_j7_jump_between_source_and_pdf(studio, edge_factory, tmp_path):
+    project = tmp_path / "book"
+    _write(project / "main.tex", J7_MAIN)
+    _write(project / "chapters" / "one.tex", J7_CHAPTER)
+    _write(tmp_path / "outside.tex", J7_OUTSIDE)
+    before = snapshot(project)
+    page = edge_factory(studio.url).page
+    _open(page, project)
+    page.get_by_role("tree").get_by_text("main.tex", exact=True).click()
+    expect(_tab(page, "main.tex")).to_be_visible()
+    _compile(page, "Built at")
+    expect(page.locator("[aria-label='PDF pages'] .textLayer").first).to_be_attached(timeout=30_000)
+    expect(page.locator("[aria-label='PDF pages'] [data-page='1'] .textLayer")).to_contain_text("Zulu")
+
+    shots = tmp_path / "shots"
+    _j7_jumps(page, shots, "light")
+    page.get_by_role("button", name="Switch to dark theme").click()
+    expect(page.get_by_role("button", name="Switch to light theme")).to_be_visible()
+    page.locator(".cm-content .cm-line", has_text="Intro text").click()  # back on main.tex's first lines
+    _j7_jumps(page, shots, "dark")
+    assert snapshot(project) == before

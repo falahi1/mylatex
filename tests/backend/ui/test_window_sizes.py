@@ -30,6 +30,18 @@ OTHERS = ["lab-notes", *(f"chapter-{i:02}" for i in range(1, 17)),
 PROJECTS = len(OTHERS) + 1  # and the built one
 
 
+def _build(studio, c, pid: str, want_status: str) -> None:
+    """Build the project and wait until it has finished with a PDF."""
+    r = c.post(f"{studio.base}{API}/projects/{pid}/builds")
+    assert r.status_code == 202, r.text
+    bid = r.json()["build_id"]
+    deadline = time.monotonic() + BUILD_WAIT_S
+    while (b := c.get(f"{studio.base}{API}/builds/{bid}").json())["finished_at"] is None:
+        assert time.monotonic() < deadline, f"the build did not finish within {BUILD_WAIT_S} s"
+        time.sleep(0.2)
+    assert b["status"] == want_status and b["has_pdf"], b
+
+
 def _setup(studio, tmp_path, ui_scale: int) -> None:
     """The projects in OTHERS (one whose folder has gone, one with an unsaved draft) and the built, citing one."""
     with closing(studio.client()) as c:
@@ -53,14 +65,7 @@ def _setup(studio, tmp_path, ui_scale: int) -> None:
         pid = open_project("citations", CITING)
         for bib in ("refs.bib", "more.bib"):
             (tmp_path / "projects" / "citations" / bib).write_text("", encoding="utf-8")
-        r = c.post(f"{studio.base}{API}/projects/{pid}/builds")
-        assert r.status_code == 202, r.text
-        bid = r.json()["build_id"]
-        deadline = time.monotonic() + BUILD_WAIT_S
-        while (b := c.get(f"{studio.base}{API}/builds/{bid}").json())["finished_at"] is None:
-            assert time.monotonic() < deadline, f"the build did not finish within {BUILD_WAIT_S} s"
-            time.sleep(0.2)
-        assert b["status"] == "succeeded_with_warnings" and b["has_pdf"], b
+        _build(studio, c, pid, "succeeded_with_warnings")
 
         if ui_scale != 100:
             r = c.patch(f"{studio.base}{API}/settings", json={"ui.scale": ui_scale})
@@ -94,6 +99,19 @@ def _every_menu(page, where: str, seen: list[str]) -> list[str]:
         page.keyboard.press("Escape")
         expect(menu).to_have_count(0)
     return names
+
+
+def _search_field(page, where: str, seen: list[str], want_count: str = "No matches") -> None:
+    """The PDF toolbar with its search field open and showing want_count; checked, then closed with Escape."""
+    page.get_by_role("button", name="Search the PDF").click()
+    field = page.get_by_role("textbox", name="Search the PDF")
+    expect(field).to_be_focused()
+    if want_count == "No matches":
+        field.fill("qqzxqq")
+    expect(page.get_by_role("search").get_by_role("status")).to_have_text(want_count, timeout=30_000)
+    _check(page, f"{where}, PDF search showing {want_count!r}", seen)
+    page.keyboard.press("Escape")
+    expect(field).to_have_count(0)
 
 
 def _dialog(page, where: str, seen: list[str]) -> None:
@@ -165,6 +183,7 @@ def _walk(page, seen: list[str]) -> None:
     expect(page.locator("[aria-label='PDF pages'] canvas").first).to_be_visible()
     expect(page.get_by_role("button", name="Open .bib file")).to_be_visible()
     _check(page, "editor", seen)
+    _search_field(page, "editor", seen)
     names = _every_menu(page, "editor", seen)
     for want in ("Project: citations", "Main file: main.tex", "Compile options", "Actions for main.tex",
                  "Open .bib file"):
@@ -188,3 +207,29 @@ def _walk(page, seen: list[str]) -> None:
     page.get_by_role("button", name="Unsaved work").click()
     expect(page.get_by_role("heading", name="Unsaved work (1)", level=1)).to_be_visible()
     _check(page, "Unsaved work", seen)
+
+
+# A page with only a drawn box (and no page number): the PDF has no text, so the search field shows its longest message.
+BLANK = "\\documentclass{article}\n\\pagestyle{empty}\n\\begin{document}\n\\rule{3cm}{1cm}\n\\end{document}\n"
+NO_TEXT = [(1024, 768, 1.0, 100), (1366, 768, 1.0, 100), (1024, 768, 1.0, 150)]
+
+
+@pytest.mark.parametrize("w,h,s,ui", NO_TEXT, ids=[f"{w}x{h}@{s}-ui{ui}" for w, h, s, ui in NO_TEXT])
+def test_pdf_search_field_with_no_searchable_text(studio, edge_factory, tmp_path, w, h, s, ui):
+    folder = tmp_path / "projects" / "blank"
+    folder.mkdir(parents=True)
+    (folder / "main.tex").write_text(BLANK, encoding="utf-8", newline="\n")
+    with closing(studio.client()) as c:
+        r = c.post(f"{studio.base}{API}/projects/open", json={"path": str(folder)})
+        assert r.status_code == 200, r.text
+        _build(studio, c, r.json()["id"], "succeeded")
+        if ui != 100:
+            r = c.patch(f"{studio.base}{API}/settings", json={"ui.scale": ui})
+            assert r.status_code == 200, r.text
+    page = edge_factory(studio.url, width=w, height=h, scale=s).page
+    seen: list[str] = []
+    page.get_by_role("button", name="blank", exact=True).click(timeout=FIRST_SCREEN_MS)
+    expect(page.locator("[aria-label='PDF pages'] canvas").first).to_be_visible(timeout=FIRST_SCREEN_MS)
+    _check(page, "toolbar with Show in PDF and Search", seen)
+    _search_field(page, "blank PDF", seen, want_count="This PDF has no searchable text")
+    assert seen == [], "\n".join(seen)
