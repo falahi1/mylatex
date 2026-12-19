@@ -414,3 +414,58 @@ test("under reduced motion the overlay has no animation", async () => {
   v.showBoxes(1, SHOWN);
   expect(box.querySelector(".syncBox")!.classList.contains("still")).toBe(true);
 });
+
+test("showBoxes updates the page number and tells subscribers", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  const cb = vi.fn();
+  v.subscribe(cb);
+  v.showBoxes(3, SHOWN);
+  expect(cb).toHaveBeenCalled();
+  // The box is centred in an 800 px view, so the top edge is still inside page 2: the page the toolbar shows
+  // is the page at the top edge, as when scrolling by hand.
+  expect(v.page).toBe(2);
+});
+
+test("the overlay survives its page being released and drawn again within the 2 s", async () => {
+  counts["long.pdf"] = 100;
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? (Number(this.dataset.page) - 1) * 1000 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? 900 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 800);
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("long.pdf");
+  const el = box.querySelector<HTMLElement>('[data-page="1"]')!;
+  await vi.waitFor(() => expect(el.querySelector("canvas")).not.toBeNull());
+  v.showBoxes(1, SHOWN);
+  box.scrollTop = 80000;
+  box.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(el.querySelector("canvas")).toBeNull()); // released
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(1);
+  box.scrollTop = 0;
+  box.dispatchEvent(new Event("scroll"));
+  await vi.waitFor(() => expect(el.querySelector(".textLayer")).not.toBeNull()); // drawn again
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(1);
+});
+
+test("a redraw carries the fade on from the time already elapsed", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+  try {
+    stubGeometry();
+    const box = document.createElement("div");
+    const v = createViewer(box, 100);
+    await v.load("a.pdf");
+    v.showBoxes(1, SHOWN);
+    vi.advanceTimersByTime(1500);
+    v.setZoom(200);
+    expect(box.querySelector<HTMLElement>(".syncBox")!.style.animationDelay).toBe("-1500ms");
+  } finally {
+    vi.useRealTimers();
+  }
+});

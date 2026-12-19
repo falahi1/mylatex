@@ -63,7 +63,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   let programmaticTop = -1;
   const listeners = new Set<() => void>();
   /** The boxes being shown, and the timer that removes them. */
-  let shown: { page: number; boxes: SyncBox[] } | null = null;
+  let shown: { page: number; boxes: SyncBox[]; at: number } | null = null;
   let shownTimer: ReturnType<typeof setTimeout> | undefined;
 
   container.style.position = "relative";
@@ -100,6 +100,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       const box = document.createElement("div");
       box.className = still ? "syncBox still" : "syncBox";
       box.style.pointerEvents = "none";
+      box.style.animationDelay = `-${Date.now() - shown.at}ms`; // a redraw carries on the fade, not restarts it
       box.style.left = `${(b.x / size.w) * 100}%`;
       box.style.top = `${(b.y / size.h) * 100}%`;
       box.style.width = `${(b.w / size.w) * 100}%`;
@@ -439,12 +440,20 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       const el = els[n - 1];
       if (!el || !boxes.length) return;
       clearBoxes();
-      shown = { page: n, boxes };
+      shown = { page: n, boxes, at: Date.now() };
       drawBoxes();
       const mid = (boxes[0].y + boxes[0].h / 2) * scale();
       container.scrollTop = Math.max(0, el.offsetTop + mid - container.clientHeight / 2);
       programmaticTop = container.scrollTop;
       renderVisible();
+      let at = 1; // the page at the top edge, as the scroll handler finds it (it skips programmatic scrolls)
+      els.forEach((e, i) => {
+        if (e.offsetTop - GAP_PX <= container.scrollTop + GAP_PX) at = i + 1;
+      });
+      if (at !== page) {
+        page = at;
+        notify();
+      }
       shownTimer = setTimeout(clearBoxes, BOX_MS);
     },
     subscribe(cb) {
