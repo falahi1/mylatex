@@ -285,8 +285,13 @@ test("pdf pane: Show in PDF has the spec tooltip, is an icon-capable button, and
     tabs: [{ path: "main.tex", cursor: { line: 12, column: 3 } } as never],
   });
   const button = screen.getByRole("button", { name: "Show in PDF" });
-  expect(button).toHaveAttribute("title", "Show the cursor's line in the PDF (Ctrl+Alt+J)");
-  expect(button.querySelector("[data-label]")).not.toBeNull(); // the container query hides the label below 1180 px
+  expect(button).toHaveAttribute("title", "Show the cursor's line in the PDF (Ctrl+Alt+J). Ctrl+click the PDF to go to the source.");
+  // jsdom has no container queries: the button shares its class with Open in reader (which the narrow rule turns into an icon), and its name is not the label's text.
+  const reader = screen.getByRole("button", { name: "Open in reader" });
+  expect(button.className).toBe(reader.className);
+  const label = button.querySelector("[data-label]") as HTMLElement;
+  expect(label.textContent).toBe("Show in PDF");
+  expect(button.getAttribute("aria-label")).toBe("Show in PDF"); // the name survives with the label hidden
   fireEvent.click(button);
   await waitFor(() => expect(toPdf).toHaveBeenCalledTimes(1));
   expect(vi.mocked(toPdf).mock.calls[0].slice(0, 3)).toEqual(["b1", "main.tex", 12]);

@@ -126,3 +126,13 @@ test("keys: a held Ctrl+S or Ctrl+Enter runs once; the repeats are still kept fr
   expect(compile).toHaveBeenCalledTimes(1);
   off();
 });
+
+test("keys: a held Ctrl+Alt+J runs once", () => {
+  const show = vi.fn();
+  const off = registerKeys({ "Ctrl+Alt+J": show });
+  const press = (repeat: boolean) => document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "j", ctrlKey: true, altKey: true, repeat, bubbles: true }));
+  press(false);
+  press(true);
+  expect(show).toHaveBeenCalledTimes(1);
+  off();
+});

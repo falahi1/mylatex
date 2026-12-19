@@ -96,7 +96,7 @@ export function PdfPane({ rootName }: PdfPaneProps) {
   useEffect(
     () =>
       useShowInPdf.subscribe((s, prev) => {
-        if (s.request && s.request !== prev.request) showInPdf(s.request.path, s.request.line);
+        if (s.request && s.request !== prev.request) showCursorInPdf(s.request.path, s.request.line);
       }),
     [],
   );
@@ -185,7 +185,7 @@ export function PdfPane({ rootName }: PdfPaneProps) {
     }
   }
 
-  function showInPdf(path: string, line: number) {
+  function showCursorInPdf(path: string, line: number) {
     const id = buildIdOf(urlRef.current);
     const made = viewer.current;
     if (id && made) toPdf(id, path, line, made).catch((e) => setNotice(messageOf(e)));
@@ -278,7 +278,7 @@ export function PdfPane({ rootName }: PdfPaneProps) {
           <Button variant="ghost" className={styles.icon} aria-label="Fit page" title="Fit page" aria-pressed={zoom === "fit-page"} onClick={() => zoomTo("fit-page")}>
             <Maximize size={16} aria-hidden="true" />
           </Button>
-          <Button className={styles.wide} aria-label="Show in PDF" title={`Show the cursor's line in the PDF (${SHORTCUTS.showInPdf})`} onClick={requestShowCursor}>
+          <Button className={styles.wide} aria-label="Show in PDF" title={`Show the cursor's line in the PDF (${SHORTCUTS.showInPdf}). Ctrl+click the PDF to go to the source.`} onClick={requestShowCursor}>
             <Crosshair size={16} aria-hidden="true" />
             <span data-label>Show in PDF</span>
           </Button>

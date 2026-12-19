@@ -39,8 +39,8 @@ export function registerKeys(map: Record<string, () => void>): () => void {
     // The browser must not get a bound combo (Print, Save page, Downloads) even when a dialog blocks it.
     e.preventDefault();
     if (document.querySelector('[aria-modal="true"]')) return;
-    // A held Ctrl+S or Ctrl+Enter saves or compiles once, not once per key repeat.
-    if (e.repeat && (combo === "Ctrl+S" || combo === "Ctrl+Enter")) return;
+    // A held Ctrl+S, Ctrl+Enter or Ctrl+Alt+J saves, compiles or shows once, not once per key repeat.
+    if (e.repeat && (combo === "Ctrl+S" || combo === "Ctrl+Enter" || combo === SHORTCUTS.showInPdf)) return;
     fn();
   }
   // Capture, so the editor's own handling of Ctrl+Enter and friends does not get there first.
