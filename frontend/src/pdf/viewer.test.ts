@@ -313,3 +313,104 @@ test("pdf viewer: zooming rebuilds the text layers at the new scale", async () =
   expect(textLayers[0].cancel).toHaveBeenCalled();
   expect(textLayers[textLayers.length - 1].opts.viewport.width).toBeCloseTo(612 * 2 * (96 / 72));
 });
+
+/** Gives each page placeholder a client rectangle from its layout style; page n starts at y = 12 + (n-1)(h+12), x = 50. */
+function stubRects(box: HTMLElement) {
+  vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+    if (!this.dataset.page) return new DOMRect(0, 0, 0, 0);
+    const w = parseFloat(this.style.width), h = parseFloat(this.style.height);
+    return new DOMRect(50, 12 + (Number(this.dataset.page) - 1) * (h + 12) - box.scrollTop, w, h);
+  });
+}
+
+test("pointAt gives PDF points at 50, 100 and 200 % and fit width", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  vi.spyOn(HTMLElement.prototype, "clientWidth", "get").mockImplementation(() => 612 * (96 / 72) + 24); // fit width = 100 %
+  stubRects(box);
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  for (const [zoom, perPoint] of [[50, 0.5], [100, 1], [200, 2], ["fit-width", 1]] as const) {
+    v.setZoom(zoom);
+    const s = (96 / 72) * perPoint;
+    const top = 12 + 792 * s + 12; // page 2's top
+    const p = v.pointAt(50 + 72 * s, top + 144 * s)!;
+    expect(p.page).toBe(2);
+    expect(p.x).toBeCloseTo(72);
+    expect(p.y).toBeCloseTo(144);
+  }
+});
+
+test("pointAt is null in the gap between pages and outside them", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  stubRects(box);
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  const h = 792 * (96 / 72);
+  expect(v.pointAt(100, 12 + h + 6)).toBeNull();
+  expect(v.pointAt(10, 100)).toBeNull();
+});
+
+const SHOWN = [{ x: 100, y: 200, w: 50, h: 10 }];
+
+test("showBoxes scrolls the box's page into view and draws one overlay per box", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  v.showBoxes(3, [...SHOWN, { x: 10, y: 20, w: 5, h: 5 }]);
+  const el = box.querySelector<HTMLElement>('[data-page="3"]')!;
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(2);
+  const mid = (200 + 5) * (96 / 72);
+  expect(box.scrollTop).toBeCloseTo(el.offsetTop + mid - 400);
+  await vi.waitFor(() => expect(el.querySelector("canvas")).not.toBeNull());
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(2); // the render did not wipe them
+});
+
+test("the overlay takes no pointer events and is gone after 2 s", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    stubGeometry();
+    const box = document.createElement("div");
+    const v = createViewer(box, 100);
+    await v.load("a.pdf");
+    v.showBoxes(1, SHOWN);
+    const b = box.querySelector<HTMLElement>(".syncBox")!;
+    expect(b.parentElement).toBe(box.querySelector('[data-page="1"]')); // beside the text layer, not inside it
+    expect(b.closest(".textLayer")).toBeNull();
+    expect(b.style.pointerEvents).toBe("none");
+    vi.advanceTimersByTime(1999);
+    expect(box.querySelector(".syncBox")).not.toBeNull();
+    vi.advanceTimersByTime(2);
+    expect(box.querySelector(".syncBox")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("the overlay comes back when its page is re-rendered within the 2 s", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  v.showBoxes(1, SHOWN);
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer')).not.toBeNull());
+  v.setZoom(200);
+  const el = box.querySelector<HTMLElement>('[data-page="1"]')!;
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(1);
+  await vi.waitFor(() => expect(el.querySelector(".textLayer")).not.toBeNull());
+  expect(el.querySelectorAll(".syncBox")).toHaveLength(1);
+});
+
+test("under reduced motion the overlay has no animation", async () => {
+  stubGeometry();
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  v.showBoxes(1, SHOWN);
+  expect(box.querySelector(".syncBox")!.classList.contains("still")).toBe(false);
+  vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce") }));
+  v.showBoxes(1, SHOWN);
+  expect(box.querySelector(".syncBox")!.classList.contains("still")).toBe(true);
+});

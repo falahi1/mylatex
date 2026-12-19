@@ -110,3 +110,21 @@
 .textLayer.selecting .endOfContent {
   top: 0;
 }
+
+/* SyncTeX boxes (Show in PDF): over the canvas, never in the text layer's way. */
+.syncBox {
+  position: absolute;
+  z-index: 1;
+  pointer-events: none;
+  user-select: none;
+  background: rgba(255, 213, 0, 0.35);
+  outline: 1px solid rgba(220, 160, 0, 0.8);
+  animation: syncBoxFade 2s ease-in forwards;
+}
+.syncBox.still {
+  animation: none;
+}
+@keyframes syncBoxFade {
+  0%, 60% { opacity: 1; }
+  100% { opacity: 0; }
+}

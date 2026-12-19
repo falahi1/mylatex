@@ -241,3 +241,25 @@ export interface Problem {
   raw_excerpt: string;
   detail: Record<string, unknown> | null;
 }
+
+/** backend/studio/api/routes_builds.py SyncBox: PDF points from the page's top-left, y the box's top. */
+export interface SyncBox {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** backend/studio/api/routes_builds.py ForwardOut (source -> PDF) */
+export interface ForwardOut {
+  page: number;
+  boxes: SyncBox[];
+}
+
+/** backend/studio/api/routes_builds.py ReverseOut (PDF -> source) */
+export interface ReverseOut {
+  file: string;
+  line: number;
+  in_project: boolean;
+  kind: "project" | "generated" | "outside";
+}

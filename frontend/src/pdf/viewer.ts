@@ -1,4 +1,5 @@
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist";
+import type { SyncBox } from "../api/types";
 import "./textLayer.css";
 
 // The worker is a Vite asset served from our own origin (CSP: worker-src 'self').
@@ -16,6 +17,10 @@ export interface Viewer {
   load(url: string): Promise<void>;
   setPage(n: number): void;
   setZoom(z: Zoom): void;
+  /** The PDF point under a client position (points from the page's top-left), or null outside every page. */
+  pointAt(clientX: number, clientY: number): { page: number; x: number; y: number } | null;
+  /** Scrolls the first box to the middle of the view and outlines the boxes for 2 s (kept across re-renders). */
+  showBoxes(page: number, boxes: SyncBox[]): void;
   /** Called when page, pages or zoom change. Returns the function that stops it. */
   subscribe(cb: () => void): () => void;
   destroy(): void;
@@ -28,6 +33,8 @@ const GAP_PX = 12;
 const MARGIN_PX = 600;
 /** Pages further than this many viewport heights beyond the margin are released. */
 const EVICT_VIEWPORTS = 3;
+/** How long Show in PDF boxes stay. */
+const BOX_MS = 2000;
 
 /**
  * A continuous, single-scroll view of the PDF in `container`: one placeholder per page, a canvas rendered
@@ -55,6 +62,9 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   let loads = 0;
   let programmaticTop = -1;
   const listeners = new Set<() => void>();
+  /** The boxes being shown, and the timer that removes them. */
+  let shown: { page: number; boxes: SyncBox[] } | null = null;
+  let shownTimer: ReturnType<typeof setTimeout> | undefined;
 
   container.style.position = "relative";
   container.style.overflowY = "auto";
@@ -79,6 +89,31 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     }
   }
 
+  /** Puts the shown boxes (if any) on their page; they sit after the canvas and text layer, taking no pointer events. */
+  function drawBoxes() {
+    const el = shown && els[shown.page - 1];
+    if (!shown || !el) return;
+    el.querySelectorAll(".syncBox").forEach((b) => b.remove());
+    el.style.position = "relative";
+    const still = typeof matchMedia === "function" && matchMedia("(prefers-reduced-motion: reduce)").matches;
+    for (const b of shown.boxes) {
+      const box = document.createElement("div");
+      box.className = still ? "syncBox still" : "syncBox";
+      box.style.pointerEvents = "none";
+      box.style.left = `${(b.x / size.w) * 100}%`;
+      box.style.top = `${(b.y / size.h) * 100}%`;
+      box.style.width = `${(b.w / size.w) * 100}%`;
+      box.style.height = `${(b.h / size.h) * 100}%`;
+      el.appendChild(box);
+    }
+  }
+
+  function clearBoxes() {
+    clearTimeout(shownTimer);
+    shown = null;
+    els.forEach((el) => el.querySelectorAll(".syncBox").forEach((b) => b.remove()));
+  }
+
   function clearRendered() {
     generation++;
     tasks.forEach((t) => t.cancel());
@@ -90,6 +125,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     held = new Map();
     rendered = new Set();
     els.forEach((el) => el.replaceChildren());
+    drawBoxes();
   }
 
   async function renderPage(n: number) {
@@ -119,7 +155,9 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       }
       if (gen !== generation || !rendered.has(n)) return;
       el.replaceChildren(canvas);
+      drawBoxes();
       await addTextLayer(n, p, el, s, gen);
+      if (gen === generation) drawBoxes();
     } catch {
       // A cancelled render rejects; a page that fails to draw stays blank and is tried again on the next pass.
       if (gen === generation) rendered.delete(n);
@@ -169,6 +207,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     held.get(n)?.cleanup();
     held.delete(n);
     els[n - 1]?.replaceChildren();
+    drawBoxes();
   }
 
   function renderVisible() {
@@ -347,6 +386,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
         return;
       }
       clearRendered();
+      clearBoxes();
       void docTask?.destroy();
       docTask = task;
       doc = next;
@@ -385,6 +425,28 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       }
       notify();
     },
+    pointAt(clientX, clientY) {
+      const s = scale();
+      for (let i = 0; i < els.length; i++) {
+        const r = els[i].getBoundingClientRect();
+        if (clientX >= r.left && clientX <= r.right && clientY >= r.top && clientY <= r.bottom) {
+          return { page: i + 1, x: (clientX - r.left) / s, y: (clientY - r.top) / s };
+        }
+      }
+      return null;
+    },
+    showBoxes(n, boxes) {
+      const el = els[n - 1];
+      if (!el || !boxes.length) return;
+      clearBoxes();
+      shown = { page: n, boxes };
+      drawBoxes();
+      const mid = (boxes[0].y + boxes[0].h / 2) * scale();
+      container.scrollTop = Math.max(0, el.offsetTop + mid - container.clientHeight / 2);
+      programmaticTop = container.scrollTop;
+      renderVisible();
+      shownTimer = setTimeout(clearBoxes, BOX_MS);
+    },
     subscribe(cb) {
       listeners.add(cb);
       return () => listeners.delete(cb);
@@ -393,6 +455,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       loads++;
       ro?.disconnect();
       listening.abort();
+      clearBoxes();
       clearRendered();
       void docTask?.destroy();
       docTask = null;
