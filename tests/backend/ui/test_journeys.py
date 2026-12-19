@@ -6,7 +6,6 @@ this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's 
 import re
 import shutil
 import subprocess
-import time
 from pathlib import Path
 
 import pytest
@@ -421,6 +420,29 @@ def _tab(page, name: str):
     return page.get_by_role("tab", name=re.compile(rf"^{re.escape(name)}\b"))
 
 
+# Records when a .syncBox is first added and last removed (ms), its page and its last drawn place (viewport pixels).
+_WATCH_BOX = """() => {
+    const seen = window.__syncBox = { page: null, added: null, removed: null, rect: null };
+    const pane = document.querySelector("[aria-label='PDF pages']");
+    new MutationObserver((records) => {
+        for (const r of records) {
+            for (const n of r.addedNodes) {
+                if (!(n instanceof Element) || !n.matches(".syncBox")) continue;
+                if (seen.added === null) seen.added = performance.now();  // a redraw re-adds it: the first counts
+                seen.page = n.parentElement.dataset.page;
+                requestAnimationFrame(() => {
+                    const b = n.getBoundingClientRect();
+                    seen.rect = { x: b.x, y: b.y, width: b.width, height: b.height };
+                });
+            }
+            for (const n of r.removedNodes) {
+                if (n instanceof Element && n.matches(".syncBox")) seen.removed = performance.now();  // the last removal counts
+            }
+        }
+    }).observe(pane, { childList: true, subtree: true });
+}"""
+
+
 def _j7_jumps(page, shots: Path, theme: str) -> None:
     """Every jump and the search, with a screenshot of each colour; run once per theme."""
     # Ctrl+click on a word of chapters/one.tex: that tab, the cursor on the word's line, a flash that goes.
@@ -428,27 +450,30 @@ def _j7_jumps(page, shots: Path, theme: str) -> None:
     _ctrl_click(page, (zulu["left"] + zulu["right"]) / 2, zulu["y"])
     flash = page.locator(".cm-line.cm-flashLine")
     expect(flash).to_have_count(1)
-    _shot(page, shots, f"{theme}-source-line-flash")
-    expect(flash).to_have_text("Chapter anchor Zulu.")
+    expect(flash).to_have_text("Chapter anchor Zulu.")  # the cheap checks first: the flash lasts 1 s
     expect(_tab(page, "one.tex")).to_have_attribute("aria-selected", "true")
     expect(_status(page)).to_contain_text(re.compile(r"Ln 3, Col \d+"))
+    _shot(page, shots, f"{theme}-source-line-flash")  # last, and fine if the flash has gone by now
     expect(flash).to_have_count(0, timeout=3_000)
 
-    # The cursor on a line of main.tex, Ctrl+Alt+J: a box on that line's page, gone after about 2 s.
+    # The cursor on a line of main.tex, Ctrl+Alt+J: a box on that line's page, gone after about 2 s. The page
+    # itself times the box (when it was added and removed) and records where it was, so nothing here is slow.
     for line_text, sheet, word in (("Intro text of the main file.", 1, "Intro"), ("Tango second page.", 2, "Tango")):
         _tab(page, "main.tex").click()
         page.locator(".cm-content .cm-line", has_text=line_text).click()
+        page.evaluate(_WATCH_BOX)
         page.keyboard.press("Control+Alt+J")
         sync_box = page.locator(f"[aria-label='PDF pages'] [data-page='{sheet}'] .syncBox")
         expect(sync_box).to_have_count(1)
-        started = time.monotonic()
         if sheet == 1:
             _shot(page, shots, f"{theme}-pdf-box")
-        word_box, drawn = _word_box(page, word), sync_box.bounding_box()
+        expect(page.locator(".syncBox")).to_have_count(0, timeout=5_000)
+        seen = page.evaluate("() => window.__syncBox")
+        assert seen["page"] == str(sheet), seen
+        assert 1.0 <= (seen["removed"] - seen["added"]) / 1000 <= 4.0, seen
+        word_box, drawn = _word_box(page, word), seen["rect"]
         assert drawn["y"] - 2 <= word_box["y"] <= drawn["y"] + drawn["height"] + 2, (word_box, drawn)
         assert drawn["x"] - 2 <= word_box["left"] <= drawn["x"] + drawn["width"] + 2, (word_box, drawn)
-        expect(page.locator(".syncBox")).to_have_count(0, timeout=5_000)
-        assert 1.0 <= time.monotonic() - started <= 4.0, time.monotonic() - started
 
     # Ctrl+click on text that comes from a file outside the project: the notice, and no tab opens.
     page.evaluate("() => { document.querySelector(\"[aria-label='PDF pages']\").scrollTop = 0; }")

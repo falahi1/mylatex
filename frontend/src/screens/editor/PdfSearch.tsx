@@ -110,7 +110,7 @@ export function PdfSearch({ viewer, loads, onClose, inputRef }: PdfSearchProps) 
           }
         }}
       />
-      <span role="status" className={styles.count}>
+      <span role="status" className={noText ? `${styles.count} ${styles.countLong}` : styles.count}>
         {count}
       </span>
       <Button variant="ghost" className={styles.icon} aria-label="Previous match" title="Previous match (Shift+Enter)" disabled={n === 0} onClick={() => go(-1)}>

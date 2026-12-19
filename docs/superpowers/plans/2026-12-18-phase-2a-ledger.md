@@ -5,7 +5,7 @@ Branch `worktree-phase-2a-source-and-pdf`, base `2614f37` (the plan's own docs c
 
 Phase 2a adds three things to the editor and the PDF pane: Ctrl+click on the PDF opens the source line it comes from (the line flashes for 1 s); Ctrl+Alt+J or the **Show in PDF** button draws a box round the cursor's line in the PDF (it fades after about 2 s); the PDF can be searched (a Search button or Ctrl+F in the PDF pane, "N of M", Enter and Shift+Enter, Esc). No new packages and the CSP is unchanged.
 
-Status: built and reviewed task by task (a clean review for every task, after one fix round for Tasks 2, 4, 5 and 6). Not merged. The whole-branch review is pending (below). Final counts on the tree before this ledger: fast set 1795 passed, 2 skipped, 172 deselected (7 min 15 s), frontend 520 passed (54 files, about 126 s), browser 30 passed in 12 min 32 s (J1 to J7 except the opt-in J3, the window sizes with 3 new cases, and the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s) (J3 and the opt-in tests left out), build clean.
+Status: built and reviewed task by task (a clean review for every task, after one fix round for Tasks 2, 4, 5 and 6). Not merged. The whole-branch review is pending (below). Final counts on the tree before this ledger: fast set 1795 passed, 2 skipped, 172 deselected (7 min 15 s), frontend 520 passed (54 files, about 126 s), browser 30 passed in 12 min 32 s (J1 to J7 except the opt-in J3 and the opt-in tests, the window sizes with 3 new cases, and the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s), build clean.
 
 ## What was built
 
@@ -31,7 +31,7 @@ Before Task 1 and during the work (the controller's, with the cost if wrong):
 7. No disabled "Compile first" button. The PDF toolbar is drawn only once a PDF exists (the empty pane says "Press Ctrl+Enter to compile"), so Show in PDF is absent until then and Ctrl+Alt+J does nothing. The spec's "No PDF yet" row was amended in Task 8. Cost if wrong: the user cannot discover the button before the first build.
 8. A new query (not only a rebuild) starts at the first match at or after the page in view, and leading and trailing spaces in the query are ignored: both as browsers' find does, and section 12 is silent. Cost if wrong: a new search starts mid-document instead of at match 1.
 9. (Task 8) J7 makes its "outside the project" text with `\input{../outside}`, a file beside the project folder, not with a click on a page header "from article.cls": TeX tags the boxes of the page header and number with the main file's line current when the output routine ran (a click on the footer gave `main.tex` 10 in MiKTeX's own `synctex edit`), so no click reaches `article.cls` in a normal document. The notice's copy is the same.
-10. (Task 8) The count in the search field ("This PDF has no searchable text") may wrap onto a second line (`.count` is no longer `white-space: nowrap`), because at 1024x768 with the interface scale at 150 % the field overflowed the window by up to 85 px and the document scrolled sideways.
+10. (Task 8) Only the search field's "This PDF has no searchable text" message may wrap onto a second line (`.countLong`; the short counts stay on one line), because at 1024x768 with the interface scale at 150 % the field overflowed the window by up to 85 px and the document scrolled sideways.
 
 ## Oracle results (Task 3)
 
@@ -60,7 +60,7 @@ Non-ANSI project paths (`Réport`, `日本`) with all three engines (6 builds): 
 
 - 200-page pdflatex document (`test_jumps_are_fast_on_200_pages`): first load and reverse 136, 188 and 160 ms over three runs (limit 1 s); reverse at most 0.06 ms and forward at most 0.08 ms over 100 calls each (limit 50 ms).
 - The real oracle file: 6.5 to 7.7 min, about 100 s per engine (the build and about 420 tool calls at about 1.5 s each, 8 at a time) and about 80 s for the six non-ANSI builds. Opt-in with the `tex` marker, so it is not in the fast set.
-- The `synctex` tool hung once in about 1300 calls made 8 at a time (a pytest run was going at the same time); `_tool` retries a timed-out call once with a 30 s timeout.
+- The `synctex` tool hung once in about 1300 calls made 8 at a time (Task 3 report's own count) (a pytest run was going at the same time); `_tool` retries a timed-out call once with a 30 s timeout.
 - Journey J7 (one build, then the steps in light and in dark, with screenshots): about 34 s. The three new window-size cases: about 45 s together.
 
 ## Checks made
