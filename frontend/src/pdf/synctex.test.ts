@@ -1,0 +1,76 @@
+import { beforeEach, expect, test, vi } from "vitest";
+import { ApiError, api } from "../api/client";
+import { useProblemsUi } from "../problems";
+import { useNotices } from "../screens/Notices";
+import { useEditor } from "../stores/editor";
+import { toSource } from "./synctex";
+
+const goTo = vi.fn(async () => {});
+const texts = () => useNotices.getState().items.map((i) => i.text);
+const answer = (over: object) => vi.spyOn(api, "post").mockResolvedValue({ file: "one.tex", line: 7, in_project: true, kind: "project", ...over });
+
+beforeEach(() => {
+  vi.restoreAllMocks();
+  goTo.mockClear();
+  useNotices.setState({ items: [] });
+  useProblemsUi.setState({ files: ["main.tex", "one.tex"] });
+  useEditor.setState({ goTo });
+});
+
+test("a project answer opens the file at the line with a flash", async () => {
+  const post = answer({});
+  await toSource("b1", 2, 10.5, 20);
+  expect(post).toHaveBeenCalledWith("/builds/b1/synctex/reverse", { page: 2, x: 10.5, y: 20 });
+  expect(goTo).toHaveBeenCalledWith("one.tex", 7, { flash: true });
+  expect(texts()).toEqual([]);
+});
+
+test("an outside answer notifies 'This part of the PDF comes from article.cls, outside the project.'", async () => {
+  answer({ file: "C:/MiKTeX/tex/latex/base/article.cls", in_project: false, kind: "outside" });
+  await toSource("b1", 1, 0, 0);
+  expect(texts()).toEqual(["This part of the PDF comes from article.cls, outside the project."]);
+  expect(goTo).not.toHaveBeenCalled();
+});
+
+test("a .bbl answer notifies the bibliography wording; another generated file the plain one", async () => {
+  answer({ file: "main.bbl", kind: "generated" });
+  await toSource("b1", 1, 0, 0);
+  answer({ file: "main.ind", kind: "generated" });
+  await toSource("b1", 1, 0, 0);
+  expect(texts()).toEqual([
+    "This part of the PDF comes from main.bbl, which the build makes from your bibliography.",
+    "This part of the PDF comes from main.ind, which the build makes.",
+  ]);
+  expect(goTo).not.toHaveBeenCalled();
+});
+
+test("a file no longer in the project notifies '{name} is no longer in the project.'", async () => {
+  answer({ file: "two.tex" });
+  await toSource("b1", 1, 0, 0);
+  expect(texts()).toEqual(["two.tex is no longer in the project."]);
+  expect(goTo).not.toHaveBeenCalled();
+});
+
+test("a project file is matched the way the problems list matches paths", async () => {
+  useProblemsUi.setState({ files: ["Chapters/One.tex"] });
+  answer({ file: "chapters\\one.tex" });
+  await toSource("b1", 1, 0, 0);
+  expect(goTo).toHaveBeenCalledWith("Chapters/One.tex", 7, { flash: true });
+});
+
+test("no_synctex notifies 'Compile again to jump between the source and the PDF.'", async () => {
+  vi.spyOn(api, "post").mockRejectedValue(new ApiError(404, "no_synctex", "x"));
+  await toSource("b1", 1, 0, 0);
+  expect(texts()).toEqual(["Compile again to jump between the source and the PDF."]);
+});
+
+test("not_in_pdf notifies 'No source line for this spot.'", async () => {
+  vi.spyOn(api, "post").mockRejectedValue(new ApiError(404, "not_in_pdf", "x"));
+  await toSource("b1", 1, 0, 0);
+  expect(texts()).toEqual(["No source line for this spot."]);
+});
+
+test("another failure is not swallowed", async () => {
+  vi.spyOn(api, "post").mockRejectedValue(new ApiError(500, "boom", "x"));
+  await expect(toSource("b1", 1, 0, 0)).rejects.toThrow();
+});

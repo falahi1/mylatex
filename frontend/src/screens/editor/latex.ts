@@ -73,6 +73,9 @@ const theme = EditorView.theme({
   ".cm-problem-error": { width: "8px", height: "8px", borderRadius: "50%", backgroundColor: "var(--error)" },
   ".cm-problem-warning": { width: "10px", height: "9px", backgroundColor: "var(--warning)", clipPath: "polygon(50% 0, 100% 100%, 0 100%)" },
   ".cm-errorLine": { backgroundColor: "var(--error-bg)" },
+  ".cm-flashLine": { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" },
+  ".cm-flashLine-fade": { animation: "cm-flash-fade 1s ease-out forwards" },
+  "@keyframes cm-flash-fade": { from: { backgroundColor: "color-mix(in srgb, var(--accent) 25%, transparent)" }, to: { backgroundColor: "transparent" } },
   ".cm-wavy-error": { textDecoration: "underline wavy var(--error)", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
   ".cm-wavy-warning": { textDecoration: "underline wavy var(--warning)", textDecorationSkipInk: "none", textUnderlineOffset: "3px" },
 });
@@ -160,6 +163,36 @@ const markerField = StateField.define<Placed>({
 /** Replaces the markers shown in `view` (a new build's problems for this file). */
 export function setMarkers(view: EditorView, markers: Marker[]) {
   view.dispatch({ effects: setMarkersEffect.of(markers) });
+}
+
+/* ---------- The line a Ctrl+click in the PDF lands on: marked for 1 s. ---------- */
+
+export const FLASH_MS = 1000;
+const flashEffect = StateEffect.define<{ from: number; calm: boolean } | null>();
+
+const flashField = StateField.define<DecorationSet>({
+  create: () => Decoration.none,
+  update(value, tr) {
+    for (const e of tr.effects) {
+      if (!e.is(flashEffect)) continue;
+      return e.value === null ? Decoration.none : Decoration.set(Decoration.line({ class: e.value.calm ? "cm-flashLine" : "cm-flashLine cm-flashLine-fade" }).range(e.value.from));
+    }
+    return value.map(tr.changes);
+  },
+  provide: (f) => EditorView.decorations.from(f),
+});
+
+const flashTimers = new WeakMap<EditorView, ReturnType<typeof setTimeout>>();
+
+/** Marks the line starting at `from` for FLASH_MS: a fading highlight, or under reduced motion a static one. */
+export function flashLine(view: EditorView, from: number) {
+  clearTimeout(flashTimers.get(view));
+  const calm = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+  view.dispatch({ effects: flashEffect.of({ from, calm }) });
+  flashTimers.set(
+    view,
+    setTimeout(() => view.dispatch({ effects: flashEffect.of(null) }), FLASH_MS),
+  );
 }
 
 /** Where the markers are now, after the edits since they were set. */
@@ -273,6 +306,7 @@ export function latexExtensions(): Extension[] {
     syntaxHighlighting(highlight),
     theme,
     markerField,
+    flashField,
     ctrlWheel,
   ];
 }

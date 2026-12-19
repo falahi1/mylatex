@@ -69,7 +69,7 @@ export interface EditorStore {
   /** Problems per path from the latest build (Task 11 fills it). */
   markers: Record<string, Marker[]>;
   /** A request to put the cursor on a line of an open file; the editor takes it and clears it. */
-  jump: { path: string; line: number } | null;
+  jump: { path: string; line: number; flash?: boolean } | null;
   drafts: { diskFull: boolean; lastStoredAt: number | null };
   /** The last open or save failure, shown under the tabs until dismissed. */
   error: string | null;
@@ -78,8 +78,8 @@ export interface EditorStore {
   leave: () => void;
   open: (path: string) => Promise<void>;
   activate: (path: string) => void;
-  /** Opens the file if needed, shows it and moves the cursor to `line` (1-based). */
-  goTo: (path: string, line: number) => Promise<void>;
+  /** Opens the file if needed, shows it and moves the cursor to `line` (1-based); `flash` marks the line for a second. */
+  goTo: (path: string, line: number, opts?: { flash?: boolean }) => Promise<void>;
   clearJump: () => void;
   close: (path: string) => void;
   setText: (path: string, text: string) => void;
@@ -259,9 +259,9 @@ export const useEditor = create<EditorStore>((set, get) => {
       set({ active: path });
     },
 
-    goTo: async (path, line) => {
+    goTo: async (path, line, opts) => {
       await get().open(path);
-      if (tabOf(path)) set({ jump: { path, line } });
+      if (tabOf(path)) set({ jump: opts?.flash ? { path, line, flash: true } : { path, line } });
     },
 
     clearJump: () => set({ jump: null }),

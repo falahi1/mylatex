@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import type { Problem } from "../../api/types";
 import { useProblemsUi } from "../../problems";
@@ -8,6 +8,9 @@ import { useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
+import { toSource } from "../../pdf/synctex";
+
+vi.mock("../../pdf/synctex", () => ({ toSource: vi.fn(async () => {}) }));
 
 /** Pages in the PDF each url names; pdf.js is replaced at the getDocument boundary. */
 const counts: Record<string, number> = {};
@@ -223,4 +226,53 @@ test("pdf pane: toolbar labels become icons below 1180 px (container query class
   const fs = (await import(/* @vite-ignore */ fsName)) as { readFileSync: (p: string, enc: string) => string };
   const css = fs.readFileSync("src/screens/editor/PdfPane.module.css", "utf8");
   expect(css).toMatch(/@container \(max-width: 1180px\)\s*\{[^}]*\[data-label\]\s*\{\s*display:\s*none/);
+});
+
+/** The PDF is shown (build b1) and its pages exist; jsdom has no layout, so every page sits at (0, 0). */
+async function showPages() {
+  await open();
+  set({ state: "built", buildId: "b1", lastGoodPdfUrl: A, finished: finished({ errors: 0 }) });
+  await waitFor(() => expect(screen.getByText("/ 10")).toBeInTheDocument());
+  vi.mocked(toSource).mockClear();
+  return screen.getByRole("region", { name: "PDF pages" });
+}
+
+test("pdf pane: Ctrl+mousedown on a page prevents the default, so no selection starts; a plain mousedown does not", async () => {
+  const pages = await showPages();
+  expect(fireEvent.mouseDown(pages, { ctrlKey: true })).toBe(false);
+  expect(fireEvent.mouseDown(pages)).toBe(true);
+});
+
+test("pdf pane: Ctrl+click calls toSource with the build id of the PDF shown and the point", async () => {
+  const pages = await showPages();
+  fireEvent.mouseDown(pages, { ctrlKey: true, clientX: 0, clientY: 0 });
+  fireEvent.click(pages, { ctrlKey: true, clientX: 0, clientY: 0 });
+  expect(toSource).toHaveBeenCalledTimes(1);
+  expect(toSource).toHaveBeenCalledWith("b1", 1, 0, 0);
+});
+
+test("pdf pane: Ctrl+click follows the PDF shown after a new build", async () => {
+  const pages = await showPages();
+  set({ buildId: "b2", lastGoodPdfUrl: B, finished: finished({ at: "2026-11-08T14:09:00", errors: 0 }) });
+  await waitFor(() => expect(useBuild.getState().finished?.pages).toBe(10));
+  fireEvent.mouseDown(pages, { ctrlKey: true });
+  fireEvent.click(pages, { ctrlKey: true });
+  expect(toSource).toHaveBeenCalledWith("b2", 1, 0, 0);
+});
+
+test("pdf pane: a Ctrl+drag of more than 4 px makes no jump, and 4 px still does", async () => {
+  const pages = await showPages();
+  fireEvent.mouseDown(pages, { ctrlKey: true, clientX: 0, clientY: 0 });
+  fireEvent.click(pages, { ctrlKey: true, clientX: 5, clientY: 0 });
+  expect(toSource).not.toHaveBeenCalled();
+  fireEvent.mouseDown(pages, { ctrlKey: true, clientX: 0, clientY: 0 });
+  fireEvent.click(pages, { ctrlKey: true, clientX: 0, clientY: 0 });
+  expect(toSource).toHaveBeenCalledTimes(1);
+});
+
+test("pdf pane: a plain click makes no jump", async () => {
+  const pages = await showPages();
+  fireEvent.mouseDown(pages);
+  fireEvent.click(pages);
+  expect(toSource).not.toHaveBeenCalled();
 });

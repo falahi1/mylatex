@@ -3,6 +3,7 @@ import { useEffect, useReducer, useRef, useState } from "react";
 import { api } from "../../api/client";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
+import { toSource } from "../../pdf/synctex";
 import { createViewer, type Viewer, type Zoom } from "../../pdf/viewer";
 import { currentResolve, goToProblem, nextProblem } from "../../problems";
 import { useBuild } from "../../stores/build";
@@ -14,6 +15,8 @@ import styles from "./PdfPane.module.css";
 const STEPS = [25, 50, 75, 100, 125, 150, 200, 300, 400];
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 const buildIdOf = (url: string | null) => /\/builds\/([^/]+)\/pdf/.exec(url ?? "")?.[1] ?? null;
+/** A Ctrl+click that moved more than this many px since the mouse went down was a drag, not a jump. */
+const CLICK_SLOP_PX = 4;
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
 
 function parseZoom(v: unknown): Zoom {
@@ -45,6 +48,8 @@ export function PdfPane({ rootName }: PdfPaneProps) {
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const v = viewer.current;
+  const urlRef = useRef(url);
+  urlRef.current = url;
 
   useEffect(() => {
     const el = box.current as HTMLDivElement;
@@ -59,8 +64,26 @@ export function PdfPane({ rootName }: PdfPaneProps) {
       touchedZoom.current = true;
     };
     el.addEventListener("wheel", wheel, { passive: false });
+    // Ctrl+click on a page opens the source line it comes from. Only a Ctrl+mousedown is stopped, so text selection still works.
+    let down: { x: number; y: number } | null = null;
+    const mousedown = (e: MouseEvent) => {
+      down = e.ctrlKey ? { x: e.clientX, y: e.clientY } : null;
+      if (e.ctrlKey) e.preventDefault();
+    };
+    const click = (e: MouseEvent) => {
+      const from = down;
+      down = null;
+      if (!e.ctrlKey || !from || Math.hypot(e.clientX - from.x, e.clientY - from.y) > CLICK_SLOP_PX) return;
+      const id = buildIdOf(urlRef.current);
+      const at = made.pointAt(e.clientX, e.clientY);
+      if (id && at) toSource(id, at.page, at.x, at.y).catch((err) => setNotice(messageOf(err)));
+    };
+    el.addEventListener("mousedown", mousedown);
+    el.addEventListener("click", click);
     return () => {
       el.removeEventListener("wheel", wheel);
+      el.removeEventListener("mousedown", mousedown);
+      el.removeEventListener("click", click);
       stop();
       made.destroy();
       viewer.current = null;

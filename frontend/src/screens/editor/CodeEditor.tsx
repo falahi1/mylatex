@@ -5,7 +5,7 @@ import { agentMarks, syncAgentBlocks } from "../../agent/marks";
 import { useAgent } from "../../agent/store";
 import { useEditor, type Marker, type Tab } from "../../stores/editor";
 import { useSettings } from "../../stores/settings";
-import { latexExtensions, lineWrap, setMarkers, syncWrap } from "./latex";
+import { flashLine, latexExtensions, lineWrap, setMarkers, syncWrap } from "./latex";
 import styles from "./EditorScreen.module.css";
 
 const TAB_HELP_ID = "editor-tab-help";
@@ -124,6 +124,7 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
     useEditor.getState().clearJump();
     const line = v.state.doc.line(Math.min(Math.max(1, jump.line), v.state.doc.lines));
     v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
+    if (jump.flash) flashLine(v, line.from);
     v.focus();
   }
 

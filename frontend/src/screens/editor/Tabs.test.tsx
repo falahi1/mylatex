@@ -219,3 +219,36 @@ test("tabs: a file changed outside the app has a tooltip on its warning icon", a
   expect(within(tab).getByTitle("Changed outside the app")).toBeInTheDocument();
   expect(within(tab).getByText("changed outside the app")).toBeInTheDocument();
 });
+
+const flashed = () => document.querySelectorAll(".cm-line.cm-flashLine");
+
+async function jumpTo(flash: boolean) {
+  renderEditor({ routes: { "GET /projects/p1/file?path=main.tex": file("main.tex", "a\nb\nc\n", "h1") } });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(() => useEditor.getState().goTo("main.tex", 2, flash ? { flash: true } : undefined));
+}
+
+test("editor: a jump with flash marks the line for about 1 s, with a fade", async () => {
+  await jumpTo(true);
+  expect([...flashed()].map((l) => l.textContent)).toEqual(["b"]);
+  expect(flashed()[0]).toHaveClass("cm-flashLine-fade");
+  await act(() => vi.advanceTimersByTimeAsync(900));
+  expect(flashed()).toHaveLength(1);
+  await act(() => vi.advanceTimersByTimeAsync(200));
+  expect(flashed()).toHaveLength(0);
+});
+
+test("editor: under reduced motion the flash is a static highlight, then gone", async () => {
+  vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("reduce"), media: q, addEventListener() {}, removeEventListener() {} }));
+  await jumpTo(true);
+  expect(flashed()).toHaveLength(1);
+  expect(flashed()[0]).not.toHaveClass("cm-flashLine-fade");
+  await act(() => vi.advanceTimersByTimeAsync(1100));
+  expect(flashed()).toHaveLength(0);
+});
+
+test("editor: a jump without flash (a problem) marks nothing", async () => {
+  await jumpTo(false);
+  expect(editorView().state.selection.main.head).toBe(2);
+  expect(flashed()).toHaveLength(0);
+});

@@ -520,3 +520,15 @@ test("editor: a save OneDrive can't complete says so once", async () => {
     "Couldn't save chap.tex: it's only in OneDrive and couldn't be downloaded. Start OneDrive or check your connection, then try again. Your text is kept as drafts.",
   );
 });
+
+test("editor: goTo sets a jump that flashes only when asked to", async () => {
+  mockApi({
+    "GET /projects/p1/file?path=main.tex": file("main.tex", "a\nb\n", "h1"),
+  });
+  const ed = useEditor.getState();
+  ed.enter("p1");
+  await ed.goTo("main.tex", 2);
+  expect(useEditor.getState().jump).toEqual({ path: "main.tex", line: 2 });
+  await ed.goTo("main.tex", 2, { flash: true });
+  expect(useEditor.getState().jump).toEqual({ path: "main.tex", line: 2, flash: true });
+});
