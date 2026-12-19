@@ -202,6 +202,8 @@ API_ROUTES = [
     ("POST", "/api/v1/projects/{id}/reveal"),
     ("POST", "/api/v1/builds/{id}/open-pdf"),
     ("POST", "/api/v1/builds/{id}/save-pdf"),
+    ("POST", "/api/v1/builds/{id}/synctex/forward"),
+    ("POST", "/api/v1/builds/{id}/synctex/reverse"),
     ("GET", "/api/v1/tex/status"),
     ("POST", "/api/v1/tex/packages/install"),
     ("POST", "/api/v1/tex/packages/refresh-database"),

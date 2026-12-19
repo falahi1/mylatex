@@ -128,6 +128,14 @@ class NoPdf(StudioError):
     code, status = "no_pdf", 404
 
 
+class NoSynctex(StudioError):
+    code, status = "no_synctex", 404
+
+
+class NotInPdf(StudioError):
+    code, status = "not_in_pdf", 404
+
+
 class PackageInstallFailed(StudioError):
     code, status = "package_install_failed", 502
 

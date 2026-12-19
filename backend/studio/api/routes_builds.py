@@ -4,11 +4,12 @@ Routes are plain `def` so they run in the thread pool: tex_status takes seconds 
 refresh operations up to 300 s, and none of them may block the event loop or the WebSocket.
 """
 import os
+import re
 import sqlite3
 from dataclasses import asdict
 from datetime import datetime, timezone
 from pathlib import Path, PurePosixPath
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import Depends, Query, Request
 from pydantic import BaseModel
@@ -19,10 +20,11 @@ from studio.api.security import api_router, get_conn
 from studio.build import cache
 from studio.build.outputs import clean_project_output, output_dir_for
 from studio.config import usable_build_folder
-from studio.build.store import BuildRow, get_build, get_problems, list_builds
+from studio.build.store import BuildRow, get_build, get_problems, list_builds, synctex_path_for
+from studio.build.synctex import SyncTex, SyncTexUnreadable
 from studio import dialogs
-from studio.errors import (BuildNotFound, FileLocked, FileOperationFailed, NoPdf, NotFound, OutputNotOwned,
-                           PackageFileNotAllowed)
+from studio.errors import (BuildNotFound, FileLocked, FileOperationFailed, NoPdf, NoSynctex, NotFound, NotInPdf,
+                           OutputNotOwned, PackageFileNotAllowed, PathOutsideProject)
 from studio.files.atomic import atomic_write_bytes
 from studio.projects.registry import Project, get_project
 from studio.projects.settings import resolve_settings
@@ -39,6 +41,7 @@ _SANDBOX_HEADERS = {
     "Content-Security-Policy": "sandbox; default-src 'none'",
 }
 _PDF_HEADERS = {**_SANDBOX_HEADERS, "Cache-Control": "private, max-age=31536000, immutable"}
+_NOT_RELATIVE = re.compile(r"^(?:[A-Za-z]:|/)")  # a drive, a root or a share, once \\ is /
 
 
 class BuildBody(BaseModel):
@@ -48,6 +51,36 @@ class BuildBody(BaseModel):
 
 class InstallBody(BaseModel):
     file: str
+
+
+class ForwardBody(BaseModel):
+    file: str  # project-relative
+    line: int  # 1-based
+
+
+class ReverseBody(BaseModel):
+    page: int  # 1-based
+    x: float  # PDF points from the page's top-left
+    y: float
+
+
+class BoxOut(BaseModel):
+    x: float
+    y: float
+    w: float
+    h: float
+
+
+class ForwardOut(BaseModel):
+    page: int
+    boxes: list[BoxOut]
+
+
+class ReverseOut(BaseModel):
+    file: str  # project-relative when in_project, else the file name only
+    line: int
+    in_project: bool
+    kind: Literal["project", "generated", "outside"]
 
 
 class BuildOut(BaseModel):
@@ -80,17 +113,20 @@ def _open_folder(path: Path) -> None:
     os.startfile(path)  # Windows only; tests replace this
 
 
+def _in_previews(request: Request, p: Path) -> bool:
+    """Whether p is a file that really lies in the previews folder."""
+    try:
+        return p.is_file() and p.resolve().is_relative_to(request.app.state.paths.previews.resolve())
+    except OSError:
+        return False
+
+
 def _preview(request: Request, build: BuildRow) -> Path | None:
     """The build's stored PDF copy, or None. Never a path outside the previews folder."""
     if not build.pdf_preview_path:
         return None
     p = Path(build.pdf_preview_path)
-    try:
-        if p.is_file() and p.resolve().is_relative_to(request.app.state.paths.previews.resolve()):
-            return p
-    except OSError:
-        pass
-    return None
+    return p if _in_previews(request, p) else None
 
 
 def _build_out(request: Request, build: BuildRow) -> BuildOut:
@@ -266,6 +302,51 @@ def save_pdf(id: str, request: Request, conn=Depends(get_conn)) -> dict:
         raise FileLocked(f"Nothing was saved: {target.name} is open in another program. Close it, then Save PDF again.",
                          {"path": str(target)}) from e
     return {"saved": str(target)}
+
+
+def _synctex(conn: sqlite3.Connection, request: Request, b: BuildRow) -> SyncTex:
+    """The build's SyncTeX data, parsed once and then answered from memory (app.state.synctex). NoSynctex when the
+    build stored none, its preview was trimmed, or the file is damaged. The file is looked for on every jump, so
+    a trimmed build is refused even while its parsed data is still held."""
+    preview = _preview(request, b)
+    path = None if preview is None else synctex_path_for(preview)
+    if path is None or not _in_previews(request, path):
+        raise NoSynctex("Compile again to jump between the source and the PDF", {"build_id": b.id})
+
+    def load() -> SyncTex:
+        project = get_project(conn, b.project_id)
+        links = request.app.state.paths.links
+        link = None if links is None else links / project.id  # the build's link, if it went through one
+        return SyncTex.load(path, project_root=Path(project.path), link=link,
+                            out_dir=_output_dir(conn, request, project, b.root))
+
+    try:
+        return request.app.state.synctex.get(b.id, load)
+    except SyncTexUnreadable as e:
+        raise NoSynctex("Compile again to jump between the source and the PDF", {"build_id": b.id}) from e
+
+
+@router.post("/builds/{id}/synctex/forward")
+def synctex_forward(id: str, body: ForwardBody, request: Request, conn=Depends(get_conn)) -> ForwardOut:
+    """Where a source line is in the build's PDF (spec 5.3)."""
+    b = _find_build(conn, id)
+    norm = body.file.replace("\\", "/")
+    if _NOT_RELATIVE.match(norm) or ".." in norm.split("/"):
+        raise PathOutsideProject("The file is not in the project", {"file": body.file[:255]})
+    found = _synctex(conn, request, b).forward(norm, body.line)
+    if found is None:
+        raise NotInPdf("Nothing in the PDF for this place", {"build_id": id})
+    page, boxes = found
+    return ForwardOut(page=page, boxes=[BoxOut(**asdict(box)) for box in boxes])
+
+
+@router.post("/builds/{id}/synctex/reverse")
+def synctex_reverse(id: str, body: ReverseBody, request: Request, conn=Depends(get_conn)) -> ReverseOut:
+    """The source line under a point of the build's PDF (spec 5.3)."""
+    source = _synctex(conn, request, _find_build(conn, id)).reverse(body.page, body.x, body.y)
+    if source is None:
+        raise NotInPdf("Nothing in the PDF for this place", {"build_id": id})
+    return ReverseOut(file=source.file, line=source.line, in_project=source.kind == "project", kind=source.kind)
 
 
 def _tex_out(app) -> dict:

@@ -1,7 +1,10 @@
+import gzip
 import os
+import shutil
 import subprocess
 import threading
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,7 +12,7 @@ from fastapi.testclient import TestClient
 from studio.api.app import create_app
 from studio.build.outputs import MARKER
 from studio.build.runner import RunOutcome
-from studio.build.store import create_build, set_status
+from studio.build.store import create_build, get_build, set_status, synctex_path_for
 from studio.db import connect, migrate
 
 from conftest import insert_project
@@ -817,3 +820,147 @@ def test_install_name_longer_than_255_is_refused_through_the_route(client, pid, 
     seed_problem(paths, b["id"], "missing_package", name)
     r = client.post("/api/v1/tex/packages/install", json={"file": name})
     assert r.status_code == 400 and r.json()["code"] == "package_file_not_allowed"
+
+
+# ---- SyncTeX jumps (Phase 2a) -----------------------------------------------------------------
+
+SYNCTEX_FIXTURE = Path(__file__).parent / "fixtures" / "synctex" / "two-file"
+FIXTURE_ROOT = "C:\\fixture\\two-file"
+TWO_TEX_INPUT = "C:\\fixture\\two-file\\ch\\two.tex"
+
+
+def fixture_synctex(project, two_tex=None):
+    """The Task 2 fixture's SyncTeX data with its Input paths moved into `project` (and ch/two.tex to `two_tex`)."""
+    text = gzip.decompress((SYNCTEX_FIXTURE / "main.synctex.gz").read_bytes()).decode()
+    if two_tex is not None:
+        text = text.replace(TWO_TEX_INPUT, str(two_tex))
+    return gzip.compress(text.replace(FIXTURE_ROOT, str(project)).encode())
+
+
+def stored_synctex(paths, build_id):
+    c = connect(paths.db_file)
+    try:
+        return synctex_path_for(Path(get_build(c, build_id).pdf_preview_path))
+    finally:
+        c.close()
+
+
+@pytest.fixture
+def jump(client, project, fake_build, paths):
+    """A finished build of the fixture project, its stored SyncTeX data the fixture's: (project id, build id)."""
+    shutil.copyfile(SYNCTEX_FIXTURE / "main.tex", project / "main.tex")
+    (project / "ch").mkdir()
+    shutil.copyfile(SYNCTEX_FIXTURE / "ch" / "two.tex", project / "ch" / "two.tex")
+    pid = client.post("/api/v1/projects/open", json={"path": str(project)}).json()["id"]
+    bid = finished_build(client, pid)["id"]
+    stored_synctex(paths, bid).write_bytes(fixture_synctex(project))
+    return pid, bid
+
+
+def reverse(client, bid, page=1, x=200, y=250):
+    return client.post(f"/api/v1/builds/{bid}/synctex/reverse", json={"page": page, "x": x, "y": y})
+
+
+def forward(client, bid, file="ch/two.tex", line=1):
+    return client.post(f"/api/v1/builds/{bid}/synctex/forward", json={"file": file, "line": line})
+
+
+def code(r, status):
+    assert r.status_code == status, r.text
+    return r.json()["code"]
+
+
+def test_reverse_answers_project_relative(client, jump):
+    _, bid = jump
+    r = reverse(client, bid)
+    assert r.status_code == 200 and r.json() == {"file": "ch/two.tex", "line": 1, "in_project": True, "kind": "project"}
+    assert reverse(client, bid, x=150, y=135).json()["file"] == "main.tex"
+
+
+def test_reverse_outside_sends_only_the_file_name(client, jump, project, paths, tmp_path):
+    _, bid = jump
+    stored_synctex(paths, bid).write_bytes(fixture_synctex(project, two_tex=tmp_path / "elsewhere" / "two.tex"))
+    body = reverse(client, bid).json()
+    assert body == {"file": "two.tex", "line": 1, "in_project": False, "kind": "outside"}
+    assert "\\" not in body["file"] and ":" not in body["file"]
+
+
+def test_reverse_on_an_empty_page_is_not_in_pdf(client, jump):
+    _, bid = jump
+    assert code(reverse(client, bid, page=2), 404) == "not_in_pdf"
+    assert reverse(client, bid, page=2).json()["message"] == "Nothing in the PDF for this place"
+
+
+def test_forward_answers_page_and_boxes(client, jump):
+    _, bid = jump
+    r = forward(client, bid)
+    assert r.status_code == 200
+    body = r.json()
+    assert body["page"] == 1
+    tool = (133.768356, 170.477890 - 8.855677, 343.711060, 8.855677)  # synctex view, see test_synctex.py
+    assert any((b["x"], b["y"], b["w"], b["h"]) == pytest.approx(tool, abs=1e-4) for b in body["boxes"])
+    assert forward(client, bid, file="CH\\two.tex").json()["page"] == 1
+
+
+def test_forward_for_a_file_the_build_never_read_is_not_in_pdf(client, jump):
+    _, bid = jump
+    assert code(forward(client, bid, file="refs.bib"), 404) == "not_in_pdf"
+    assert code(forward(client, bid, file="main.tex", line=50), 404) == "not_in_pdf"
+
+
+def test_forward_refuses_a_path_leaving_the_project(client, jump):
+    _, bid = jump
+    for file in ("../x.tex", "ch/../../x.tex", "C:/x.tex", "C:x.tex", "/x.tex", "\\\\server\\share\\x.tex"):
+        assert code(forward(client, bid, file=file), 400) == "path_outside_project", file
+
+
+def test_jumps_of_an_unknown_build_are_build_not_found(client):
+    assert code(reverse(client, "nope"), 404) == "build_not_found"
+    assert code(forward(client, "nope"), 404) == "build_not_found"
+
+
+def test_no_synctex_file_is_no_synctex(client, jump, fake_build, paths):
+    pid, bid = jump
+    stored_synctex(paths, bid).unlink()
+    assert code(reverse(client, bid), 404) == "no_synctex"
+    r = forward(client, bid)
+    assert code(r, 404) == "no_synctex"
+    assert r.json()["message"] == "Compile again to jump between the source and the PDF"
+    fake_build.log = ERROR_LOG  # a failed build has no preview, so no SyncTeX data either
+    failed = finished_build(client, pid)
+    assert failed["has_pdf"] is False
+    assert code(reverse(client, failed["id"]), 404) == "no_synctex"
+    assert code(forward(client, failed["id"]), 404) == "no_synctex"
+
+
+def test_synctex_beside_a_preview_outside_the_previews_is_not_read(client, jump, project, paths, tmp_path):
+    _, bid = jump
+    outside = tmp_path / "elsewhere" / "x.pdf"
+    outside.parent.mkdir()
+    outside.write_bytes(b"%PDF outside")
+    synctex_path_for(outside).write_bytes(fixture_synctex(project))
+    c = connect(paths.db_file)
+    c.execute("UPDATE builds SET pdf_preview_path = ? WHERE id = ?", (str(outside), bid))
+    c.close()
+    assert code(reverse(client, bid), 404) == "no_synctex"
+
+
+def test_a_damaged_synctex_file_is_no_synctex(client, jump, project, paths):
+    _, bid = jump
+    path = stored_synctex(paths, bid)
+    path.write_bytes(b"garbage, not gzip")
+    assert code(reverse(client, bid), 404) == "no_synctex"
+    good = fixture_synctex(project)
+    path.write_bytes(good[: len(good) // 2])  # a truncated gzip
+    assert code(forward(client, bid), 404) == "no_synctex"
+    path.write_bytes(good)  # nothing unreadable was kept: the repaired file is read
+    assert reverse(client, bid).status_code == 200
+
+
+def test_after_the_preview_is_trimmed_the_route_says_no_synctex(client, jump, paths):
+    pid, bid = jump
+    assert reverse(client, bid).status_code == 200  # parsed and held in memory
+    newer = finished_build(client, pid)  # pruning keeps only the newest preview
+    assert not stored_synctex(paths, newer["id"]).exists()  # the fake engine writes no SyncTeX data
+    assert code(reverse(client, bid), 404) == "no_synctex"
+    assert code(forward(client, bid), 404) == "no_synctex"

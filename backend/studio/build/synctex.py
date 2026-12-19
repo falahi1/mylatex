@@ -8,7 +8,10 @@ Answers are in PDF points from the page's top-left, the units MiKTeX's `synctex`
 import gzip
 import os
 import re
+import threading
 import zlib
+from collections import OrderedDict
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Literal
@@ -20,6 +23,7 @@ DEFAULT_UNIT = 8192  # synctex_parser.c's values when the preamble gives none
 DEFAULT_MAGNIFICATION = 1000
 DEFAULT_OFFSET = 578  # TeX's 1 in origin, in units of 8192 sp
 FOLLOWING_LINES = 5  # how many lines on forward looks for a line that made something in the PDF
+CACHE_BUILDS = 8  # parsed builds kept in memory (SyncTexCache)
 _ABSOLUTE = re.compile(r"^(?:[A-Za-z]:/|/)")
 _RECORD = re.compile(rb"(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+|=)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?")
 _BOXES = "[(hv"
@@ -75,6 +79,10 @@ class _Rec:
         dx = max(min(self.x, self.x + self.w) - x, 0.0, x - max(self.x, self.x + self.w))
         dy = max(self.y - self.ht - y, 0.0, y - self.y - self.dp)
         return (dx * dx + dy * dy) ** 0.5
+
+    def start(self) -> float:
+        """Where the record starts: a kern's h is where it ends [T]."""
+        return min(self.x, self.x - self.w) if self.kind == "k" else self.x
 
     def rect(self) -> Box:
         return Box(min(self.x, self.x + self.w), self.y - self.ht, abs(self.w), self.ht + self.dp)
@@ -213,11 +221,14 @@ class SyncTex:
 
     def reverse(self, page: int, x: float, y: float) -> Source | None:
         """The source under a point of a page: the innermost hbox containing the point, or else the nearest hbox,
-        then its last child at or left of the point, else its first child. A line's hbox, the `x` record at a
-        line's start and the kern closing a paragraph carry the line that ended the paragraph, not that of the
+        then its last child starting at or left of the point, else its first child. A line's hbox, the `x` record
+        at a line's start and the kern closing a paragraph carry the line that ended the paragraph, not that of the
         text [T]; skipping `x` records and taking the child to the left gives the tool's answer on every point
-        of a text line of the fixture [T]. A point off text (a margin, the space below the last line) takes the
-        nearest line's hbox, where `synctex edit` gives answers such as the \\documentclass line [T]."""
+        of a text line of the fixture [T]. In a line with glue, only glue and boxes are used: LuaTeX gives its
+        font kerns and math records a place far from the words (the \\include that ended the page) [T]. A line
+        without glue keeps its kerns: XeTeX writes the spaces between words as kerns [T]. A point off text (a
+        margin, the space below the last line) takes the nearest line's hbox, where `synctex edit` gives answers
+        such as the \\documentclass line [T]."""
         recs = self._pages.get(page)
         if not recs:
             return None
@@ -230,19 +241,53 @@ class SyncTex:
         else:
             box = min(hboxes, key=lambda r: (r.distance(x, y), -r.depth))
         children = [r for r in box.children if r.kind != "x"] or box.children
+        if any(r.kind == "g" for r in children):
+            children = [r for r in children if r.kind == "g" or r.is_box()]
         if children:
-            left = [r for r in children if r.x <= x]
-            box = left[-1] if left else min(children, key=lambda r: r.x)
+            left = [r for r in children if r.start() <= x]
+            box = left[-1] if left else min(children, key=lambda r: r.start())
         return self._source(box)
 
     def forward(self, file: str, line: int) -> tuple[int, list[Box]] | None:
         """The page and boxes of a project file's line (any case), or of the next line that has some, at most
-        FOLLOWING_LINES on. The lowest page wins; the boxes are the hboxes around that line's records there."""
+        FOLLOWING_LINES on. The lowest page wins; the boxes are the hboxes around that line's records there. A line's
+        hboxes and `x` records count only when it has no others: they carry the line that ended the paragraph [T],
+        so a blank line after a paragraph would otherwise take every line of it; it takes the closing glue's."""
         want = file.replace("\\", "/").lower()
         tags = [t for t, (p, kind) in self._inputs.items() if kind == "project" and p.lower() == want]
         for n in range(line, line + FOLLOWING_LINES + 1):
             recs = [r for t in tags for r in self._by_line.get((t, n), ())]
+            recs = [r for r in recs if r.kind not in "(x"] or recs
             if recs:
                 first = min(r.page for r in recs)
                 return first, list(dict.fromkeys(r.box.rect() for r in recs if r.page == first))
         return None
+
+
+class SyncTexCache:
+    """The parsed SyncTeX data of the CACHE_BUILDS builds used last, by key (a build id). Safe across threads:
+    routes run in the thread pool. A load runs outside the lock, so one slow parse does not hold up the jumps
+    of other builds; two threads that miss the same key at once may both parse it, and one result is kept."""
+
+    def __init__(self, size: int = CACHE_BUILDS):
+        self._size = size
+        self._lock = threading.Lock()
+        self._items: OrderedDict[Hashable, SyncTex] = OrderedDict()
+
+    def get(self, key: Hashable, load: Callable[[], SyncTex]) -> SyncTex:
+        """The held value for `key`, else `load()`, held unless it raises."""
+        with self._lock:
+            if key in self._items:
+                self._items.move_to_end(key)
+                return self._items[key]
+        value = load()
+        with self._lock:
+            self._items[key] = value
+            self._items.move_to_end(key)
+            while len(self._items) > self._size:
+                self._items.popitem(last=False)
+        return value
+
+    def __len__(self) -> int:
+        with self._lock:
+            return len(self._items)

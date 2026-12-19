@@ -39,6 +39,7 @@ from studio.build import cache
 from studio.build.links import sweep_links
 from studio.build.manager import BuildManager
 from studio.build.store import mark_interrupted
+from studio.build.synctex import SyncTexCache
 from studio.config import (AppPaths, ensure_dirs, legacy_output_folders, links_in_app_data, load_agent_key,
                            load_session_key)
 from studio.db import connect, migrate
@@ -271,6 +272,7 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
     app.state.hub = hub
     app.state.watch = watch
     app.state.builds = builds
+    app.state.synctex = SyncTexCache()  # parsed SyncTeX data of the builds jumped in last
     app.state.cleanup = run_cleanup
     app.state.tex_status = None  # TexStatus once the first check has run
     app.state.tex_checked_at = None  # ISO time the last check finished
