@@ -21,7 +21,7 @@ from studio.build.command import ENGINES
 from studio.build.manager import BuildManager
 from studio.build.outputs import output_dir_for
 from studio.build.runner import run_build
-from studio.build.store import get_build, get_problems
+from studio.build.store import get_build, get_problems, synctex_path_for
 from studio.db import connect
 from studio.errors import RootNameUnsupported
 from studio.projects.registry import open_project, update_project
@@ -464,6 +464,18 @@ def test_clean_build_succeeds_at_the_memory_floor(build, project_with, engine):
     """The setting's floor must leave room for the engine's own start-up commit (XeLaTeX about 393 MiB)."""
     r, ps = build(project_with(), engine=engine, memory_mb=1024)
     assert r.status == "succeeded" and r.failure_code is None, (r.status, r.failure_code)
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+def test_a_successful_build_keeps_its_synctex_beside_the_preview(build, project_with, engine, conn, paths):
+    r, ps = build(project_with(include=True), engine=engine)
+    preview = Path(get_build(conn, r.id).pdf_preview_path)
+    assert synctex_path_for(preview).is_file()
+
+
+def test_a_failed_build_stores_no_synctex(build, project_with, paths):
+    r, ps = build(project_with(error_in="main.tex", line=4))
+    assert r.status == "failed" and not list(paths.previews.rglob("*.synctex.gz"))
 
 
 @pytest.mark.parametrize("engine", ENGINES)

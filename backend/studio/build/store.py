@@ -113,6 +113,11 @@ def mark_interrupted(conn: sqlite3.Connection) -> int:
     return cur.rowcount
 
 
+def synctex_path_for(preview: Path) -> Path:
+    """The SyncTeX data stored beside a preview PDF: same folder and stem, `.synctex.gz`."""
+    return preview.with_suffix(".synctex.gz")
+
+
 def _delete_preview(paths: AppPaths, path: str | None) -> None:
     if not path:
         return
@@ -120,6 +125,7 @@ def _delete_preview(paths: AppPaths, path: str | None) -> None:
     try:  # never delete outside the previews folder, whatever the row says
         if p.resolve().is_relative_to(paths.previews.resolve()):
             p.unlink(missing_ok=True)
+            synctex_path_for(p).unlink(missing_ok=True)
     except OSError:
         pass
 

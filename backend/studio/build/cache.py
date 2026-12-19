@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 from studio.build.outputs import remove_project_output
+from studio.build.store import synctex_path_for
 from studio.config import AppPaths, legacy_output_folders, usable_build_folder
 from studio.errors import BuildFolderUnset, Conflict, StudioError
 from studio.projects.overlap import norm, overlaps
@@ -63,7 +64,7 @@ def _trim_previews(conn, paths: AppPaths, pid: str) -> None:
     """Delete the project's preview copies except the last good one (the newest build's that still exists)."""
     folder = paths.previews / pid
     previews_root = norm(paths.previews)
-    keep: tuple[str, Path] | None = None
+    keep: tuple[str, Path] | None = None  # its SyncTeX copy is kept too
     for r in conn.execute("SELECT id, pdf_preview_path FROM builds WHERE project_id = ? AND pdf_preview_path "
                           "IS NOT NULL ORDER BY created_at DESC, rowid DESC", (pid,)):
         p = Path(r["pdf_preview_path"])
@@ -75,7 +76,7 @@ def _trim_previews(conn, paths: AppPaths, pid: str) -> None:
     except OSError:
         files = []
     for f in files:
-        if keep is None or norm(f) != keep[1]:
+        if keep is None or norm(f) not in (keep[1], norm(synctex_path_for(keep[1]))):
             try:
                 f.unlink()
             except OSError:  # held open by a viewer: the next pass finds it again

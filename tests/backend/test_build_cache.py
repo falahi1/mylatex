@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from studio.build.cache import clean, size
+from studio.build.cache import _trim_previews, clean, size
 from studio.build.outputs import MARKER
 from studio.build.store import create_build, get_build, set_status
 from studio.config import BUILD_ROOT_MIGRATED
@@ -211,6 +211,15 @@ def test_a_cleared_project_keeps_a_preview_of_its_last_good_build(conn, paths):
     _opened(conn, "p", 400)
     _clean(conn, paths)
     assert [f.name for f in (paths.previews / "p").iterdir()] == ["p-1.pdf"] and get_build(conn, "p-1").pdf_preview_path
+
+
+def test_trim_previews_keeps_the_kept_previews_synctex_copy(conn, paths):
+    insert_project(conn, "p")
+    folder = _previews(conn, paths, "p", ["a", "b"])  # b is the newest build's
+    for n in ("a", "b"):
+        (folder / f"p-{n}.synctex.gz").write_bytes(b"sync")
+    _trim_previews(conn, paths, "p")
+    assert {f.name for f in folder.iterdir()} == {"p-b.pdf", "p-b.synctex.gz"}
 
 
 def test_cache_routes(client, paths):

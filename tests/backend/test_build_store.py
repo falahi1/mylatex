@@ -2,7 +2,7 @@ import pytest
 
 from studio.build.store import (
     create_build, get_build, get_problems, list_builds, mark_interrupted, prune_builds, save_problems,
-    set_status,
+    set_status, synctex_path_for,
 )
 from studio.diagnostics.problems import Problem
 
@@ -57,6 +57,19 @@ def test_prune_keeps_latest_and_last_good_preview(conn, paths):
     set_status(conn, "b3", "succeeded", pdf_preview_path=str(d / "b3.pdf"))
     prune_builds(conn, paths, "p")
     assert [f.stem for f in d.iterdir()] == ["b3"]
+
+
+def test_pruning_a_preview_deletes_its_synctex_copy(conn, paths):
+    insert_project(conn, "p")
+    d = paths.previews / "p"; d.mkdir(parents=True)
+    for i in range(2):
+        create_build(conn, f"b{i}", "p", "main.tex", "pdflatex")
+        (d / f"b{i}.pdf").write_bytes(b"%PDF")
+        synctex_path_for(d / f"b{i}.pdf").write_bytes(b"sync")
+        set_status(conn, f"b{i}", "succeeded", pdf_preview_path=str(d / f"b{i}.pdf"))
+    prune_builds(conn, paths, "p", keep_previews=1)
+    assert synctex_path_for(d / "b0.pdf").name == "b0.synctex.gz"
+    assert not synctex_path_for(d / "b0.pdf").exists() and synctex_path_for(d / "b1.pdf").exists()
 
 
 def test_prune_never_deletes_outside_the_previews_folder(conn, paths, tmp_path):

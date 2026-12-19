@@ -22,7 +22,7 @@ from studio.build.links import make_link, remove_link
 from studio.build.outputs import check_path_limits, output_dir_for, prepare_output, remove_bibliography_leftovers
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
-    create_build, get_build, prune_builds, save_problems, set_status,
+    create_build, get_build, prune_builds, save_problems, set_status, synctex_path_for,
 )
 from studio.config import AppPaths, links_in_app_data, usable_build_folder
 from studio.db import connect
@@ -813,8 +813,15 @@ class BuildManager:
                 except Exception:
                     log.exception("could not save the problems of build %s", build_id)
                 raise
+            synctex = cmd.out_dir / f"{cmd.job_name}.synctex.gz"
+            if synctex.is_file():  # the jump between source and PDF needs it; the build does not
+                try:
+                    shutil.copyfile(synctex, synctex_path_for(dest))
+                except OSError:
+                    log.warning("could not store the SyncTeX data of build %s", build_id, exc_info=True)
             if self._is_forgotten(project_id):  # forgotten while the PDF was being copied
                 dest.unlink(missing_ok=True)
+                synctex_path_for(dest).unlink(missing_ok=True)
                 try:
                     dest.parent.rmdir()
                 except OSError:
