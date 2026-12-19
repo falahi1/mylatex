@@ -1,0 +1,33 @@
+/* Takes the toolbar's spare width; the toolbar wraps it to its own row when there is too little. */
+.search {
+  display: flex;
+  align-items: center;
+  flex: 1 1 18rem;
+  min-width: 14rem;
+  max-width: 36rem;
+  gap: var(--space-1);
+}
+
+.input {
+  flex: 1 1 8rem;
+  min-width: 6rem;
+  height: var(--h-button-md);
+  padding: 0 var(--space-2);
+  border: 1px solid var(--border-control);
+  border-radius: var(--radius-button);
+  background: var(--bg-editor);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: 12px;
+  touch-action: manipulation;
+}
+
+.count {
+  flex: none;
+  color: var(--text-secondary);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.icon { width: var(--h-button-md); padding: 0; }

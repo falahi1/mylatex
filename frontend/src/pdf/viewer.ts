@@ -1,5 +1,6 @@
 import { getDocument, GlobalWorkerOptions, TextLayer, type PDFDocumentLoadingTask, type PDFDocumentProxy, type PDFPageProxy, type RenderTask } from "pdfjs-dist";
 import type { SyncBox } from "../api/types";
+import type { Match } from "./search";
 import "./textLayer.css";
 
 // The worker is a Vite asset served from our own origin (CSP: worker-src 'self').
@@ -21,6 +22,11 @@ export interface Viewer {
   pointAt(clientX: number, clientY: number): { page: number; x: number; y: number } | null;
   /** Scrolls the first box to the middle of the view and outlines the boxes for 2 s (kept across re-renders). */
   showBoxes(page: number, boxes: SyncBox[]): void;
+  /** The text of every page, item by item (an item followed by a line break ends in "\n"); read once per loaded PDF. */
+  pageTexts(): Promise<string[][]>;
+  /** Highlights the matches on the pages drawn now and later, `current` more strongly, and scrolls it into view. */
+  setMatches(matches: Match[], current: number): void;
+  clearMatches(): void;
   /** Called when page, pages or zoom change. Returns the function that stops it. */
   subscribe(cb: () => void): () => void;
   destroy(): void;
@@ -35,11 +41,21 @@ const MARGIN_PX = 600;
 const EVICT_VIEWPORTS = 3;
 /** How long Show in PDF boxes stay. */
 const BOX_MS = 2000;
+/** A current search match this close (px) to the view's top or bottom edge is scrolled to the middle. */
+const EDGE_PX = 32;
+/** The names of the search highlights (CSS Custom Highlight API; styled in textLayer.css). */
+const HIT = "pdf-search";
+const CURRENT_HIT = "pdf-search-current";
+
+/** The page's highlight registry, or null where the Custom Highlight API is missing (then matches are not drawn). */
+function highlightRegistry(): HighlightRegistry | null {
+  return typeof Highlight === "function" && typeof CSS !== "undefined" && CSS.highlights ? CSS.highlights : null;
+}
 
 /**
  * A continuous, single-scroll view of the PDF in `container`: one placeholder per page, a canvas rendered
  * for the pages near the visible area, with a transparent text layer over it so the text can be selected and
- * copied. Searching the text is not offered.
+ * copied. Search matches are highlighted over that text layer's own text nodes.
  */
 export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-width"): Viewer {
   let doc: PDFDocumentProxy | null = null;
@@ -65,6 +81,11 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
   /** The boxes being shown, and the timer that removes them. */
   let shown: { page: number; boxes: SyncBox[]; at: number } | null = null;
   let shownTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The PDF's text, read once per load (pageTexts), and each item's middle in points from its page's top. */
+  let reading: Promise<string[][]> | null = null;
+  let itemMiddles: number[][] = [];
+  /** The search matches shown, and which one is current. */
+  let found: { matches: Match[]; current: number } | null = null;
 
   container.style.position = "relative";
   container.style.overflowY = "auto";
@@ -115,6 +136,58 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     els.forEach((el) => el.querySelectorAll(".syncBox").forEach((b) => b.remove()));
   }
 
+  /** The range of a match on a page whose text layer is finished, or null. */
+  function rangeOf(m: Match): Range | null {
+    const layer = texts.get(m.page);
+    const layerEl = els[m.page - 1]?.querySelector<HTMLDivElement>(".textLayer");
+    if (!layer || !layerEl || !ends.has(layerEl)) return null;
+    // pdf.js keeps one span per text item in textDivs, in getTextContent's order (an empty item's span is not in the
+    // page, but no match starts or ends in one); each span's text node holds the item's string.
+    const a = layer.textDivs[m.start.item]?.firstChild;
+    const b = layer.textDivs[m.end.item]?.firstChild;
+    if (!(a instanceof Text) || !(b instanceof Text)) return null;
+    const range = document.createRange();
+    range.setStart(a, Math.min(m.start.offset, a.length));
+    range.setEnd(b, Math.min(m.end.offset, b.length));
+    return range;
+  }
+
+  /** Puts the search highlights on the pages whose text layers are finished; the DOM itself is not changed. */
+  function drawMatches() {
+    const registry = highlightRegistry();
+    if (!registry) return;
+    if (!found) {
+      registry.delete(HIT);
+      registry.delete(CURRENT_HIT);
+      return;
+    }
+    const hits = new Highlight();
+    const current = new Highlight();
+    found.matches.forEach((m, i) => {
+      const range = rangeOf(m);
+      if (range) (i === found!.current ? current : hits).add(range);
+    });
+    registry.set(HIT, hits);
+    registry.set(CURRENT_HIT, current);
+  }
+
+  /** Draws the highlights again when page n changed, if it has any matches. */
+  function redrawMatchesOn(n: number) {
+    if (found?.matches.some((m) => m.page === n)) drawMatches();
+  }
+
+  /** Sets the page number to the page at the top edge of the view, as the scroll handler does, and tells subscribers. */
+  function followTop() {
+    let at = 1;
+    els.forEach((e, i) => {
+      if (e.offsetTop - GAP_PX <= container.scrollTop + GAP_PX) at = i + 1;
+    });
+    if (at !== page) {
+      page = at;
+      notify();
+    }
+  }
+
   function clearRendered() {
     generation++;
     tasks.forEach((t) => t.cancel());
@@ -127,6 +200,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     rendered = new Set();
     els.forEach((el) => el.replaceChildren());
     drawBoxes();
+    drawMatches();
   }
 
   async function renderPage(n: number) {
@@ -158,7 +232,10 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       el.replaceChildren(canvas);
       drawBoxes();
       await addTextLayer(n, p, el, s, gen);
-      if (gen === generation) drawBoxes();
+      if (gen === generation) {
+        drawBoxes();
+        redrawMatchesOn(n);
+      }
     } catch {
       // A cancelled render rejects; a page that fails to draw stays blank and is tried again on the next pass.
       if (gen === generation) rendered.delete(n);
@@ -209,6 +286,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     held.delete(n);
     els[n - 1]?.replaceChildren();
     drawBoxes();
+    redrawMatchesOn(n);
   }
 
   function renderVisible() {
@@ -253,15 +331,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
     renderVisible();
     if (!els.length || Math.abs(container.scrollTop - programmaticTop) < 2) return;
     programmaticTop = -1;
-    // The page at the top edge of the view.
-    let at = 1;
-    els.forEach((el, i) => {
-      if (el.offsetTop - GAP_PX <= container.scrollTop + GAP_PX) at = i + 1;
-    });
-    if (at !== page) {
-      page = at;
-      notify();
-    }
+    followTop();
   });
 
   // A fit zoom follows the pane's size.
@@ -386,6 +456,9 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
         void task.destroy();
         return;
       }
+      found = null;
+      reading = null;
+      itemMiddles = [];
       clearRendered();
       clearBoxes();
       void docTask?.destroy();
@@ -446,15 +519,54 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       container.scrollTop = Math.max(0, el.offsetTop + mid - container.clientHeight / 2);
       programmaticTop = container.scrollTop;
       renderVisible();
-      let at = 1; // the page at the top edge, as the scroll handler finds it (it skips programmatic scrolls)
-      els.forEach((e, i) => {
-        if (e.offsetTop - GAP_PX <= container.scrollTop + GAP_PX) at = i + 1;
-      });
-      if (at !== page) {
-        page = at;
-        notify();
-      }
+      followTop(); // the scroll handler skips programmatic scrolls
       shownTimer = setTimeout(clearBoxes, BOX_MS);
+    },
+    pageTexts() {
+      if (!doc) return Promise.resolve([]);
+      if (!reading) {
+        const d = doc;
+        const read = Promise.all(
+          Array.from({ length: d.numPages }, async (_, i) => {
+            const p = await d.getPage(i + 1);
+            const v = p.getViewport({ scale: 1 });
+            const strs: string[] = [];
+            const middles: number[] = [];
+            for (const it of (await p.getTextContent()).items) {
+              if (!("str" in it)) continue; // marked content: pdf.js's text layer makes no span for it either
+              strs.push(it.hasEOL ? `${it.str}\n` : it.str);
+              const [, baseline] = v.convertToViewportPoint(it.transform[4], it.transform[5]) as number[];
+              middles.push(baseline - Math.hypot(it.transform[2], it.transform[3]) / 2);
+            }
+            return { strs, middles };
+          }),
+        ).then((all) => {
+          if (doc === d) itemMiddles = all.map((a) => a.middles);
+          return all.map((a) => a.strs);
+        });
+        reading = read;
+        read.catch(() => {
+          if (reading === read) reading = null; // tried again on the next call
+        });
+      }
+      return reading;
+    },
+    setMatches(matches, current) {
+      found = { matches, current };
+      drawMatches();
+      const m = matches[current];
+      const el = m && els[m.page - 1];
+      if (!el) return;
+      const at = el.offsetTop + (itemMiddles[m.page - 1]?.[m.start.item] ?? 0) * scale();
+      if (at >= container.scrollTop + EDGE_PX && at <= container.scrollTop + container.clientHeight - EDGE_PX) return;
+      container.scrollTop = Math.max(0, at - container.clientHeight / 2);
+      programmaticTop = container.scrollTop;
+      renderVisible();
+      followTop();
+    },
+    clearMatches() {
+      found = null;
+      drawMatches();
     },
     subscribe(cb) {
       listeners.add(cb);
@@ -465,6 +577,7 @@ export function createViewer(container: HTMLElement, initialZoom: Zoom = "fit-wi
       ro?.disconnect();
       listening.abort();
       clearBoxes();
+      found = null;
       clearRendered();
       void docTask?.destroy();
       docTask = null;

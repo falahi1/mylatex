@@ -13,17 +13,23 @@ import { toPdf, toSource } from "../../pdf/synctex";
 
 vi.mock("../../pdf/synctex", () => ({ toSource: vi.fn(async () => {}), toPdf: vi.fn(async () => {}) }));
 
-/** Pages in the PDF each url names; pdf.js is replaced at the getDocument boundary. */
+/** Pages in the PDF each url names, and the text of each page; pdf.js is replaced at the getDocument boundary. */
 const counts: Record<string, number> = {};
+const words: Record<string, string[]> = {};
 vi.mock("pdfjs-dist", () => ({
   GlobalWorkerOptions: {},
   getDocument: ({ url }: { url: string }) => ({
     destroy: async () => {},
     promise: Promise.resolve({
       numPages: counts[url] ?? 1,
-      getPage: async () => ({
-        getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+      getPage: async (n: number) => ({
+        getViewport: ({ scale }: { scale: number }) => ({
+          width: 612 * scale,
+          height: 792 * scale,
+          convertToViewportPoint: (x: number, y: number) => [x * scale, (792 - y) * scale],
+        }),
         render: () => ({ promise: Promise.resolve(), cancel() {} }),
+        getTextContent: async () => ({ items: [{ str: words[url]?.[n - 1] ?? "", hasEOL: false, transform: [10, 0, 0, 10, 72, 700] }], styles: {} }),
         cleanup: () => true,
       }),
       destroy: async () => {},
@@ -53,6 +59,8 @@ beforeEach(() => {
   useBuild.getState().leave();
   counts[A] = 10;
   counts[B] = 10;
+  delete words[A];
+  delete words[B];
 });
 afterEach(() => {
   useBuild.getState().leave();
@@ -304,4 +312,49 @@ test("pdf pane: with no PDF shown there is no Show in PDF button, and a request 
   act(() => requestShowInPdf("main.tex", 3));
   expect(toPdf).not.toHaveBeenCalled();
   expect(useNotices.getState().items).toEqual([]);
+});
+
+const searchField = () => screen.queryByRole("textbox", { name: "Search the PDF" }) as HTMLInputElement | null;
+
+test("pdf pane: Ctrl+F with focus in the PDF pane opens the field; in the editor it does not", async () => {
+  const pages = await showPages();
+  fireEvent.keyDown(screen.getByRole("region", { name: "Editor" }), { key: "f", ctrlKey: true });
+  expect(searchField()).toBeNull();
+  pages.focus();
+  expect(fireEvent.keyDown(pages, { key: "f", ctrlKey: true })).toBe(false); // the browser's own find does not open
+  await waitFor(() => expect(searchField()).toHaveFocus());
+  // Again from the toolbar while open: the field is focused and its text selected.
+  fireEvent.change(searchField()!, { target: { value: "cat" } });
+  const save = screen.getByRole("button", { name: "Save PDF" });
+  save.focus();
+  fireEvent.keyDown(save, { key: "F", ctrlKey: true });
+  expect(searchField()).toHaveFocus();
+  expect(searchField()!.selectionStart).toBe(0);
+  expect(searchField()!.selectionEnd).toBe(3);
+});
+
+test("pdf pane: the search button opens the field; it follows the toolbar's wide/icon rule; Esc closes it", async () => {
+  await showPages();
+  const button = screen.getByRole("button", { name: "Search the PDF" });
+  expect(button).toHaveAttribute("title", "Search the PDF (Ctrl+F)");
+  expect(button.className).toBe(screen.getByRole("button", { name: "Open in reader" }).className);
+  expect(button.querySelector("[data-label]")?.textContent).toBe("Search");
+  fireEvent.click(button);
+  expect(searchField()).toHaveFocus();
+  fireEvent.keyDown(searchField()!, { key: "Escape" });
+  expect(searchField()).toBeNull();
+  expect(screen.getByRole("region", { name: "PDF pages" })).toHaveFocus();
+});
+
+test("pdf pane: after a rebuild the search field stays open and searches the new PDF", async () => {
+  words[A] = ["a cat", "no", "cat"];
+  words[B] = ["cat", "cat", "cat", "cat"];
+  await showPages();
+  fireEvent.click(screen.getByRole("button", { name: "Search the PDF" }));
+  fireEvent.change(searchField()!, { target: { value: "cat" } });
+  fireEvent.keyDown(searchField()!, { key: "Enter" });
+  await waitFor(() => expect(screen.getByText("1 of 2")).toBeInTheDocument());
+  set({ buildId: "b2", lastGoodPdfUrl: B, finished: finished({ at: "2026-11-08T14:09:00", errors: 0 }) });
+  await waitFor(() => expect(screen.getByText("1 of 4")).toBeInTheDocument());
+  expect(searchField()!.value).toBe("cat");
 });

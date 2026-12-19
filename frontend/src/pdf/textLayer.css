@@ -1,7 +1,8 @@
 /*
  * The text-layer rules of pdfjs-dist web/pdf_viewer.css (version 6.5.438, Apache-2.0), with the nesting
- * flattened and the .highlight rules left out (PDF search is not built). The layer holds transparent text over
- * the canvas so it can be selected and copied. It needs --total-scale-factor on the page element.
+ * flattened and the .highlight rules left out (PDF search uses the Custom Highlight API, at the end). The layer
+ * holds transparent text over the canvas so it can be selected and copied. It needs --total-scale-factor on the
+ * page element.
  */
 .textLayer {
   color-scheme: only light;
@@ -127,4 +128,12 @@
 @keyframes syncBoxFade {
   0%, 60% { opacity: 1; }
   100% { opacity: 0; }
+}
+
+/* PDF search: highlights over the text layer's text nodes (CSS Custom Highlight API), the current match stronger. */
+::highlight(pdf-search) {
+  background-color: rgba(255, 213, 0, 0.4);
+}
+::highlight(pdf-search-current) {
+  background-color: rgba(255, 140, 0, 0.6);
 }

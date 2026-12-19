@@ -1,5 +1,5 @@
-import { ChevronDown, ChevronUp, Crosshair, ExternalLink, LoaderCircle, Maximize, MoveHorizontal, Save, ZoomIn, ZoomOut } from "lucide-react";
-import { useEffect, useReducer, useRef, useState } from "react";
+import { ChevronDown, ChevronUp, Crosshair, ExternalLink, LoaderCircle, Maximize, MoveHorizontal, Save, Search, ZoomIn, ZoomOut } from "lucide-react";
+import { useEffect, useReducer, useRef, useState, type KeyboardEvent } from "react";
 import { api } from "../../api/client";
 import { Banner } from "../../components/Banner";
 import { Button } from "../../components/Button";
@@ -12,6 +12,7 @@ import { effectiveValues, useSettings } from "../../stores/settings";
 import { notify } from "../Notices";
 import { SHORTCUTS } from "./keys";
 import styles from "./PdfPane.module.css";
+import { PdfSearch } from "./PdfSearch";
 
 const STEPS = [25, 50, 75, 100, 125, 150, 200, 300, 400];
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -48,6 +49,10 @@ export function PdfPane({ rootName }: PdfPaneProps) {
   const [, redraw] = useReducer((n: number) => n + 1, 0);
   const [draft, setDraft] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [searching, setSearching] = useState(false);
+  /** Goes up each time a PDF is shown, so an open search runs again on it. */
+  const [loads, setLoads] = useState(0);
+  const searchField = useRef<HTMLInputElement>(null);
   const v = viewer.current;
   const urlRef = useRef(url);
   urlRef.current = url;
@@ -115,6 +120,7 @@ export function PdfPane({ rootName }: PdfPaneProps) {
       .then(() => {
         if (!live) return;
         setNotice(null);
+        setLoads((n) => n + 1);
         useBuild.getState().setPages(made.pages);
       })
       .catch((e) => live && setNotice(`The PDF could not be shown. ${messageOf(e)}`));
@@ -191,6 +197,23 @@ export function PdfPane({ rootName }: PdfPaneProps) {
     if (id && made) toPdf(id, path, line, made).catch((e) => setNotice(messageOf(e)));
   }
 
+  /** Opens the search field, or focuses it (its text selected) when it is open. */
+  function openSearch() {
+    if (!searching) setSearching(true); // the field focuses itself when it opens
+    searchField.current?.focus();
+    searchField.current?.select();
+  }
+  function closeSearch() {
+    setSearching(false);
+    box.current?.focus();
+  }
+  // Ctrl+F searches the PDF only while focus is in this pane; in the editor it stays the editor's own search.
+  function onPaneKey(e: KeyboardEvent) {
+    if (!hasPdf || !e.ctrlKey || e.altKey || e.shiftKey || e.key.toLowerCase() !== "f") return;
+    e.preventDefault();
+    openSearch();
+  }
+
   const goToError = () => {
     const p = firstError();
     if (p) goToProblem(p);
@@ -222,7 +245,7 @@ export function PdfPane({ rootName }: PdfPaneProps) {
   const failedAt = finished ? clock(finished.at) : "";
 
   return (
-    <div className={styles.pane}>
+    <div className={styles.pane} onKeyDown={onPaneKey}>
       {hasPdf && (
         <div role="toolbar" aria-label="PDF controls" className={styles.toolbar}>
           <Button variant="ghost" className={styles.icon} aria-label="Previous page" title="Previous page" disabled={page <= 1} onClick={() => v?.setPage(page - 1)}>
@@ -282,6 +305,11 @@ export function PdfPane({ rootName }: PdfPaneProps) {
             <Crosshair size={16} aria-hidden="true" />
             <span data-label>Show in PDF</span>
           </Button>
+          <Button className={styles.wide} aria-label="Search the PDF" title="Search the PDF (Ctrl+F)" aria-expanded={searching} onClick={openSearch}>
+            <Search size={16} aria-hidden="true" />
+            <span data-label>Search</span>
+          </Button>
+          {searching && v && <PdfSearch viewer={v} loads={loads} onClose={closeSearch} inputRef={searchField} />}
           <span className={styles.spacer} />
           {SaveButton}
           <Button className={styles.wide} aria-label="Open in reader" title="Open in reader" onClick={() => void openInReader()}>

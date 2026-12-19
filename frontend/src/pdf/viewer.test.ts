@@ -22,23 +22,40 @@ class FakeTextLayer {
     await textRenderImpl();
   }
 }
+/** The text items of each page (by page number) of every PDF, as pdf.js's getTextContent gives them. */
+let pageItems: Record<number, object[]> = {};
+const textReads = vi.fn();
+const textContent = (n: number) => ({ items: pageItems[n] ?? [], styles: { f1: { fontFamily: "serif", ascent: 0.8, descent: -0.2, vertical: false } }, lang: "en" });
 const getDocument = vi.fn((opts: { url: string }) => {
   const numPages = counts[opts.url] ?? 1;
   const doc = {
     numPages,
-    getPage: async () => ({
-      getViewport: ({ scale }: { scale: number }) => ({ width: 612 * scale, height: 792 * scale }),
+    getPage: async (n: number) => ({
+      getViewport: ({ scale }: { scale: number }) => ({
+        width: 612 * scale,
+        height: 792 * scale,
+        scale,
+        rotation: 0,
+        rawDims: { pageWidth: 612, pageHeight: 792, pageX: 0, pageY: 0 },
+        convertToViewportPoint: (x: number, y: number) => [x * scale, (792 - y) * scale],
+      }),
       render: () => renderImpl(),
-      getTextContent: async () => ({ items: [], styles: {} }),
-      streamTextContent: () => ({}),
+      getTextContent: async () => {
+        textReads(n);
+        return textContent(n);
+      },
+      streamTextContent: () => textContent(n),
       cleanup,
     }),
     destroy: vi.fn(async () => {}),
   };
   return { promise: Promise.resolve(doc), destroy: vi.fn(async () => {}) };
 });
-vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {}, get TextLayer() { return FakeTextLayer; } }));
+/** The TextLayer the viewer gets: the fake, or pdf.js's own for the tests of how highlights map onto it. */
+let TextLayerImpl: unknown = FakeTextLayer;
+vi.mock("pdfjs-dist", () => ({ getDocument: (o: { url: string }) => getDocument(o), GlobalWorkerOptions: {}, get TextLayer() { return TextLayerImpl; } }));
 
+import { findMatches } from "./search";
 import { createViewer } from "./viewer";
 
 afterEach(() => {
@@ -57,6 +74,9 @@ beforeEach(() => {
   textLayers.length = 0;
   textRenderImpl = () => Promise.resolve();
   textThrows = false;
+  pageItems = {};
+  textReads.mockClear();
+  TextLayerImpl = FakeTextLayer;
 });
 
 test("pdf viewer keeps page and zoom across reloads", async () => {
@@ -468,4 +488,133 @@ test("a redraw carries the fade on from the time already elapsed", async () => {
   } finally {
     vi.useRealTimers();
   }
+});
+
+/** A text item as pdf.js gives it, 10 pt high, its baseline `y` points above the page's bottom. */
+const item = (str: string, y: number, hasEOL = false) => ({ str, dir: "ltr", width: str.length * 5, height: 10, transform: [10, 0, 0, 10, 72, y], fontName: "f1", hasEOL });
+
+/** pdf.js's own TextLayer, which builds the spans the highlights must land on (jsdom lacks a canvas: measuring is stubbed). */
+async function useRealTextLayer() {
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation((() => ({
+    font: "",
+    measureText: (t: string) => ({ width: t.length * 5, fontBoundingBoxAscent: 8, fontBoundingBoxDescent: 2 }),
+  })) as never);
+  const quiet = vi.spyOn(console, "warn").mockImplementation(() => {}); // "use the legacy build in Node.js"
+  const real = await vi.importActual<typeof import("pdfjs-dist")>("pdfjs-dist");
+  quiet.mockRestore();
+  TextLayerImpl = real.TextLayer;
+}
+
+/** The Custom Highlight API, which jsdom lacks: a highlight is a set of ranges in a registry. */
+function stubHighlights() {
+  const registry = new Map<string, Set<Range>>();
+  vi.stubGlobal("Highlight", class extends Set<Range> {});
+  vi.stubGlobal("CSS", { highlights: registry });
+  return (name: string) => [...(registry.get(name) ?? [])].map((r) => r.toString());
+}
+
+/** Page n at (n - 1) * 1000 px, 900 px tall; an 800 px view. */
+function stubTallPages() {
+  vi.spyOn(HTMLElement.prototype, "offsetTop", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? (Number(this.dataset.page) - 1) * 1000 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "offsetHeight", "get").mockImplementation(function (this: HTMLElement) {
+    return this.dataset.page ? 900 : 0;
+  });
+  vi.spyOn(HTMLElement.prototype, "clientHeight", "get").mockImplementation(() => 800);
+}
+
+test("pageTexts reads each page's text once per loaded PDF, a line break ending its item", async () => {
+  pageItems = { 1: [item("Hello ", 700), item("", 0, true), item("world", 680, true)], 3: [item("three", 700)] };
+  counts["short.pdf"] = 3;
+  const v = createViewer(document.createElement("div"), 100);
+  await v.load("short.pdf");
+  expect(await v.pageTexts()).toEqual([["Hello ", "\n", "world\n"], [], ["three"]]);
+  await v.pageTexts();
+  expect(textReads).toHaveBeenCalledTimes(3);
+  await v.load("short.pdf");
+  await v.pageTexts();
+  expect(textReads).toHaveBeenCalledTimes(6);
+});
+
+test("highlights are drawn on a page rendered after setMatches, and text selection still works over them", async () => {
+  await useRealTextLayer();
+  const marked = stubHighlights();
+  counts["long.pdf"] = 100;
+  stubTallPages();
+  // As pdf.js gives them: an empty item that only ends a line, and a line break after "PDF text".
+  pageItems = { 49: [item("A PDF here", 700)], 50: [item("Search the ", 700), item("", 0, true), item("PDF text", 680, true), item("more", 660)] };
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const v = createViewer(box, 100);
+  await v.load("long.pdf");
+  await vi.waitFor(() => expect(box.querySelector('[data-page="1"] .textLayer .endOfContent')).not.toBeNull());
+  const matches = findMatches(await v.pageTexts(), "the pdf");
+  expect(matches).toEqual([{ page: 50, start: { item: 0, offset: 7 }, end: { item: 2, offset: 3 } }]);
+  const all = [{ page: 49, start: { item: 0, offset: 2 }, end: { item: 0, offset: 5 } }, ...matches];
+
+  v.setMatches(all, 1);
+  // Pages 49 and 50 are not drawn yet; the view moved so the current match (its item's middle, 87 pt down the
+  // page) is in the middle.
+  expect(marked("pdf-search")).toEqual([]);
+  expect(marked("pdf-search-current")).toEqual([]);
+  expect(box.scrollTop).toBeCloseTo(49000 + 87 * (96 / 72) - 400);
+  expect(v.page).toBe(49);
+  await vi.waitFor(() => expect(marked("pdf-search-current")).toEqual(["the PDF"]));
+  await vi.waitFor(() => expect(marked("pdf-search")).toEqual(["PDF"]));
+
+  // The ranges sit on pdf.js's own spans, which are left as they were: selection still works over them.
+  const layer = box.querySelector<HTMLElement>('[data-page="50"] .textLayer')!;
+  expect([...layer.children].map((c) => c.tagName)).toEqual(["SPAN", "BR", "SPAN", "BR", "SPAN", "DIV"]);
+  const [range] = (globalThis as unknown as { CSS: { highlights: Map<string, Set<Range>> } }).CSS.highlights.get("pdf-search-current")!;
+  expect(range.startContainer.parentElement).toBe(layer.children[0]);
+  expect(range.endContainer.parentElement).toBe(layer.children[2]);
+  const selection = document.getSelection()!;
+  selection.selectAllChildren(layer);
+  expect(selection.toString()).toContain("Search the PDF text");
+  layer.dispatchEvent(new MouseEvent("mousedown", { bubbles: true }));
+  expect(layer.classList.contains("selecting")).toBe(true);
+  selection.removeAllRanges();
+
+  // Moving to the other match swaps which one is stronger.
+  v.setMatches(all, 0);
+  expect(marked("pdf-search-current")).toEqual(["PDF"]);
+  expect(marked("pdf-search")).toEqual(["the PDF"]);
+  v.destroy();
+  box.remove();
+});
+
+test("highlights come back when their page is drawn again, and clearMatches or a new PDF removes them", async () => {
+  await useRealTextLayer();
+  const marked = stubHighlights();
+  pageItems = { 1: [item("one cat", 700)] };
+  const box = document.createElement("div");
+  document.body.appendChild(box);
+  const v = createViewer(box, 100);
+  await v.load("a.pdf");
+  const matches = findMatches(await v.pageTexts(), "cat");
+  v.setMatches(matches, 0);
+  await vi.waitFor(() => expect(marked("pdf-search-current")).toEqual(["cat"]));
+  v.setZoom(200); // the page's text layer is made again
+  expect(marked("pdf-search-current")).toEqual([]);
+  await vi.waitFor(() => expect(marked("pdf-search-current")).toEqual(["cat"]));
+  v.clearMatches();
+  expect(marked("pdf-search-current")).toEqual([]);
+  v.setMatches(matches, 0);
+  await v.load("b.pdf");
+  expect(marked("pdf-search-current")).toEqual([]);
+  expect(marked("pdf-search")).toEqual([]);
+  v.destroy();
+  box.remove();
+});
+
+test("without the Highlight API setMatches still scrolls to the current match", async () => {
+  counts["long.pdf"] = 100;
+  stubTallPages();
+  pageItems = { 20: [item("cat", 700)] };
+  const box = document.createElement("div");
+  const v = createViewer(box, 100);
+  await v.load("long.pdf");
+  v.setMatches(findMatches(await v.pageTexts(), "cat"), 0);
+  expect(box.scrollTop).toBeCloseTo(19000 + 87 * (96 / 72) - 400);
 });
