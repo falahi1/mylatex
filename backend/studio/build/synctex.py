@@ -22,8 +22,8 @@ DEFAULT_OFFSET = 578  # TeX's 1 in origin, in units of 8192 sp
 FOLLOWING_LINES = 5  # how many lines on forward looks for a line that made something in the PDF
 _ABSOLUTE = re.compile(r"^(?:[A-Za-z]:/|/)")
 _RECORD = re.compile(rb"(\d+),(\d+)(?:,-?\d+)?:(-?\d+),(-?\d+|=)(?::(-?\d+)(?:,(-?\d+),(-?\d+))?)?")
-_BOXES = b"[(hv"
-_POINTS = b"kg$xr"
+_BOXES = "[(hv"
+_POINTS = "kg$xr"
 
 
 class SyncTexUnreadable(Exception):
@@ -63,7 +63,7 @@ class _Rec:
     box: "_Rec | None" = None  # the record itself for an hbox, else the innermost hbox around it
 
     def is_box(self) -> bool:
-        return self.kind in "[(hv"
+        return self.kind in _BOXES
 
     def contains(self, x: float, y: float) -> bool:
         return (min(self.x, self.x + self.w) <= x <= max(self.x, self.x + self.w)
@@ -88,7 +88,13 @@ def map_input(raw: str, *, project_root: Path, link: Path | None, out_dir: Path)
     """An `Input:` path as (project-relative path, "project"), or (file name, "generated") for a file in the
     build's output folder, or (file name, "outside"). A path through the build's link is the same path in the
     project; the link need not exist any more."""
-    path = raw.removeprefix("\\\\?\\").replace("\\", "/")
+    path = raw.replace("\\", "/")
+    if path[:8].lower() == "//?/unc/":
+        path = "/" + path[7:]  # \\?\UNC\server\share is \\server\share
+    path = path.removeprefix("//?/")
+    if path.startswith("//") and not str(project_root).replace("\\", "/").startswith("//"):
+        # A share path can't be in a project on a drive; resolving it would wait on the network [T: about 10 s].
+        return path.rstrip("/").rsplit("/", 1)[-1], "outside"
     if link is not None and _ABSOLUTE.match(path):
         full, base = _real(path), _real(str(link)).rstrip("/") + "/"
         if full.lower().startswith(base.lower()):
@@ -126,6 +132,8 @@ def _parse(data: bytes) -> tuple[dict[int, str], dict[int, list[_Rec]]]:
                 pre[key] = int(value)
             elif line == b"Content:":
                 content = True
+                if pre[b"Unit"] <= 0 or pre[b"Magnification"] <= 0:
+                    raise ValueError("a unit or magnification that is not positive")
                 unit = pre[b"Unit"] * pre[b"Magnification"] / 1000 / SP_PER_BP
                 x_off = pre[b"X Offset"] * pre[b"Unit"] / SP_PER_BP
                 y_off = pre[b"Y Offset"] * pre[b"Unit"] / SP_PER_BP
@@ -147,13 +155,12 @@ def _parse(data: bytes) -> tuple[dict[int, str], dict[int, list[_Rec]]]:
             if not stack or stack[-1].kind != ("[" if line[:1] == b"]" else "("):
                 raise ValueError("a box closed that was not open")
             stack.pop()
-        elif line[:1] in _BOXES or line[:1] in _POINTS:
+        elif (kind := chr(line[0])) in _BOXES or kind in _POINTS:
             m = _RECORD.fullmatch(line, 1)
-            if m is None or page is None or (line[:1] in _BOXES and m[7] is None):
+            if m is None or page is None or (kind in _BOXES and m[7] is None):
                 raise ValueError(f"a damaged record: {line[:40]!r}")
             v = last_v if m[4] == b"=" else int(m[4])
             last_v = v
-            kind = chr(line[0])
             rec = _Rec(kind, int(m[1]), int(m[2]), page, len(stack), int(m[3]) * unit + x_off, v * unit + y_off)
             if m[5] is not None:
                 rec.w = int(m[5]) * unit
@@ -209,7 +216,8 @@ class SyncTex:
         then its last child at or left of the point, else its first child. A line's hbox, the `x` record at a
         line's start and the kern closing a paragraph carry the line that ended the paragraph, not that of the
         text [T]; skipping `x` records and taking the child to the left gives the tool's answer on every point
-        of a text line of the fixture [T]."""
+        of a text line of the fixture [T]. A point off text (a margin, the space below the last line) takes the
+        nearest line's hbox, where `synctex edit` gives answers such as the \\documentclass line [T]."""
         recs = self._pages.get(page)
         if not recs:
             return None

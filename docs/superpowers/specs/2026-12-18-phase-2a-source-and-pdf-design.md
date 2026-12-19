@@ -80,7 +80,7 @@ The PDF the window shows is the build's stored preview copy (`previews/<project 
 
 A new backend module (for example `studio/build/synctex.py`, the builder's call) parses a `.synctex.gz` into, per page, the boxes with their input tag, line and rectangle in PDF points measured from the page's top-left (the units the `synctex` tool reports: its `Unit`, `Magnification` and offsets applied). It answers:
 
-- `reverse(page, x, y) -> (input tag, line)`: the record under or nearest to the point, as the `synctex edit` algorithm chooses it.
+- `reverse(page, x, y) -> (input tag, line)`: a point on a line of text lands where `synctex edit` puts it; a point off text (a margin, the space below the last line) takes the nearest line's hbox, since the tool's answers there (such as the `\documentclass` line) are worse for users.
 - `forward(input tags, line) -> (page, boxes)`: the boxes for that line; if the line has none, the nearest following line in the same file that has some, at most five lines on; otherwise "not in the PDF".
 
 The parsed result is cached in memory for the newest build of each open project and dropped when a newer build of that project arrives.

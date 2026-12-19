@@ -38,6 +38,11 @@ def test_reverse_takes_the_record_left_of_the_point_as_the_tool_does():
     assert load().reverse(1, 140, 155) == Source("main.tex", 4, "project")
 
 
+def test_reverse_off_text_takes_the_nearest_line():
+    # Left margin beside the ch/two.tex line: the tool says main.tex 1 (\documentclass); the nearest line is better.
+    assert load().reverse(1, 60, 162) == Source("ch/two.tex", 1, "project")
+
+
 def test_reverse_on_a_page_without_records_is_none():
     assert load().reverse(2, 100, 100) is None
 
@@ -66,6 +71,21 @@ def test_forward_moves_to_a_following_line_at_most_five_on_and_no_further():
     assert load().forward("refs.bib", 1) is None
 
 
+def _synthetic(path: Path, preamble: str = "Magnification:1000\nUnit:1\nX Offset:0\nY Offset:0\n") -> Path:
+    """A one-page SyncTeX file whose only text is main.tex line 7."""
+    text = ("SyncTeX Version:1\nInput:1:C:\\fixture\\two-file\\main.tex\nOutput:pdf\n" + preamble +
+            "Content:\n{1\n[1,7:4736286,46220574:26673152,41484288,0\n(1,7:8799518,10000000:22609920,455111,127431\n"
+            "g1,7:9000000,10000000\n)\n]\n}1\nPostamble:\nCount:3\nPost scriptum:\n")
+    path.write_bytes(gzip.compress(text.encode()))
+    return path
+
+
+def test_forward_looks_exactly_five_lines_on(tmp_path):
+    s = SyncTex.load(_synthetic(tmp_path / "s.synctex.gz"), project_root=ROOT, link=None, out_dir=Path(r"C:\out"))
+    assert s.forward("main.tex", 2)[0] == 1  # line 7 is five on
+    assert s.forward("main.tex", 1) is None  # six on: too far
+
+
 def test_map_input_cases(tmp_path):
     project = tmp_path / "Long Project Folder"
     (project / "ch").mkdir(parents=True)
@@ -86,6 +106,8 @@ def test_map_input_cases(tmp_path):
     assert map_input(r"C:\MiKTeX\tex\latex\base\article.cls", **kw) == ("article.cls", "outside")
     assert map_input(f"{project}\\..\\elsewhere.tex", **kw) == ("elsewhere.tex", "outside")
     assert map_input(r"..\up.tex", **kw) == ("up.tex", "outside")
+    assert map_input(r"\\?\UNC\fileserver\share\secret\x.tex", **kw) == ("x.tex", "outside")
+    assert map_input(r"\\fileserver\share\secret\x.tex", **kw) == ("x.tex", "outside")
 
 
 def _gz(path: Path, data: bytes) -> Path:
@@ -104,6 +126,9 @@ def test_damaged_and_truncated_files_raise_unreadable(tmp_path):
         "cut text": _gz(tmp_path / "cuttext.synctex.gz", text[: len(text) // 2]),
         "bad record": _gz(tmp_path / "bad.synctex.gz", text.replace(b"x5,1:10255874,11086905", b"x5,1:oops")),
         "unbalanced": _gz(tmp_path / "unbal.synctex.gz", text.replace(b"\n]\n!1980", b"\n]\n]\n]\n!1980")),
+        "unit 0": _synthetic(tmp_path / "u0.synctex.gz", "Magnification:1000\nUnit:0\n"),
+        "magnification 0": _synthetic(tmp_path / "m0.synctex.gz", "Magnification:0\nUnit:1\n"),
+        "unit not a number": _synthetic(tmp_path / "un.synctex.gz", "Magnification:1000\nUnit:one\n"),
     }
     cases["not gzip"].write_bytes(b"not a gzip file")
     cases["cut gzip"].write_bytes(good[: len(good) // 2])
