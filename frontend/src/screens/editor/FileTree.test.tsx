@@ -4,7 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import { events } from "../../api/events";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
-import { project } from "../../test/fixtures";
+import { mainFile, profile, project } from "../../test/fixtures";
 
 afterEach(() => {
   events.disconnect();
@@ -260,8 +260,29 @@ test("unused files: marks refresh on build.finished and on tree changes", async 
   await waitFor(() => expect(screen.queryByRole("treeitem", { name: /unused/ })).not.toBeInTheDocument());
 });
 
-test("unused files: no marks when the dependencies cannot be read (no main file)", async () => {
+test("unused files: an empty unused list marks nothing", async () => {
   renderEditor({ routes: { [DEPS]: deps({ last_builds: [] }) } });
   await item(/^refs\.bib/);
   expect(screen.queryByText("unused")).not.toBeInTheDocument();
+});
+
+test("unused files: no marks when the dependencies request fails", async () => {
+  const { api } = renderEditor({ routes: { [DEPS]: () => { throw new Error("x"); } } });
+  await item(/^refs\.bib/);
+  await waitFor(() => expect(api.keys()).toContain(DEPS));
+  expect(screen.queryByText("unused")).not.toBeInTheDocument();
+});
+
+test("unused files: marks refresh when a main file is added", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let p = project();
+  const { api } = renderEditor({ routes: { [DEPS]: deps(), "GET /projects/p1": () => p } });
+  await item(/^main\.tex/);
+  events.connect();
+  const count = () => api.keys().filter((k) => k === DEPS).length;
+  await waitFor(() => expect(count()).toBeGreaterThan(0));
+  const before = count();
+  p = project({ main_files: [mainFile(), mainFile({ id: "r2", rel_path: "slides.tex", profiles: [profile({ id: "pr2" })] })] });
+  act(() => FakeSocket.last.onmessage!({ data: JSON.stringify({ type: "projects.changed", ts: "", seq: 1, project_id: "p1", kind: "main_files" }) }));
+  await waitFor(() => expect(count()).toBe(before + 1));
 });

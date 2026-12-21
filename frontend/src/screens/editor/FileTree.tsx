@@ -1,5 +1,6 @@
 import {
   BookOpen,
+  Check,
   CircleAlert,
   ChevronDown,
   ChevronRight,
@@ -100,7 +101,11 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   const [deps, setDeps] = useState<DependenciesOut | null>(null);
   const [hideUnused, setHideUnused] = useState(false);
 
-  // Which files no main file uses: read again when the tree changes, a build finishes or the main file changes.
+  // Which files no main file uses: read again when the tree changes, a build finishes or the main files change.
+  const mainFilesKey = project.main_files.map((m) => `${m.id}:${m.rel_path}:${m.profiles.map((p) => p.id).join(",")}`).join(";");
+  useEffect(() => {
+    setDeps(null);
+  }, [project.id]);
   useEffect(() => {
     let current = true;
     let request = 0;
@@ -117,7 +122,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
       current = false;
       off();
     };
-  }, [project.id, project.default_root, tree]);
+  }, [project.id, project.default_root, mainFilesKey, tree]);
 
   const unusedFiles = new Set(deps?.unused ?? []);
   const isUnused = (node: TreeNode) => {
@@ -455,7 +460,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         </Button>
         <Menu
           label="File tree options"
-          items={[{ label: "Hide unused", hint: hideUnused ? "on" : undefined, onSelect: () => setHideUnused((v) => !v) }]}
+          items={[{ label: "Hide unused", icon: hideUnused ? Check : undefined, onSelect: () => setHideUnused((v) => !v) }]}
         />
       </header>
       {error && (
