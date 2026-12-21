@@ -55,4 +55,8 @@ UPDATE builds
 SET root_id = (SELECT r.id FROM root_files r
                WHERE r.project_id = builds.project_id AND r.rel_path = builds.root);
 
+UPDATE builds
+SET profile_id = (SELECT profile_id FROM root_files WHERE id = builds.root_id)
+WHERE root_id IS NOT NULL;
+
 CREATE INDEX idx_build_profiles_root ON build_profiles (root_id);

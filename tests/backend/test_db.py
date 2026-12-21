@@ -141,5 +141,9 @@ def test_0004_migrates_a_0_2_0_database(tmp_path):
         jobs = dict(conn.execute("SELECT id, job_name FROM builds").fetchall())
         assert jobs == {"b1": "slides", "b2": "Deep.name"}
         assert conn.execute("SELECT root_id FROM builds WHERE id='b1'").fetchone()[0] == "a-slides"
+        slides = next(m for m in a if m.id == "a-slides")
+        assert conn.execute("SELECT profile_id, profile_snapshot FROM builds WHERE id='b1'").fetchone()[:] == (
+            slides.profiles[0].id, None)  # the PDF pane pairs a build by (root_id, profile_id)
+        assert conn.execute("SELECT root_id, profile_id FROM builds WHERE id='b2'").fetchone()[:] == (None, None)
     finally:
         conn.close()
