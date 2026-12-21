@@ -180,10 +180,11 @@ def build_command(project_root: Path, root_rel: str, engine: str, trust: str, ou
         raise ValueError(f"Unknown bibliography mode: {bib_mode}")
     if bad := [a for a in extra_args if not _ENGINE_ARG.fullmatch(a)]:
         raise ValueError(f"Not an engine option: {bad[0]!r}")
-    if job_name is not None and not valid_job_name(job_name):
-        raise ValueError(f"Not a valid job name: {job_name!r}")
     project_root = Path(project_root)
     rel = PurePosixPath(canonical_rel(project_root, root_rel))
+    # Ruling 16: only a job name the profile sets is checked; the main file's own name is not (Ruling 14).
+    if job_name is not None and job_name != rel.stem and not valid_job_name(job_name):
+        raise ValueError(f"Not a valid job name: {job_name!r}")
     if (why := unsupported_root_name(rel.as_posix())) is not None:
         raise RootNameUnsupported(why, {"root": rel.as_posix()})
     cwd = project_root.joinpath(*rel.parent.parts)
