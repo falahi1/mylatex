@@ -1,6 +1,5 @@
 """Main files (root_files rows) and their build profiles (spec 3.1, 5.1)."""
 import json
-import re
 import sqlite3
 import uuid
 from contextlib import contextmanager
@@ -8,7 +7,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Literal
 
-from studio.build.command import unsupported_root_name
+from studio.build.command import valid_job_name
 from studio.build.profile import check_extra_args
 from studio.errors import InvalidRequest, InvalidSetting, NotFound
 
@@ -21,7 +20,6 @@ _TIMEOUT_S = (10, 3600)      # same bounds as the compile.timeout_s setting
 _MEMORY_MB = (1024, 65536)   # same bounds as the compile.memory_mb setting
 _MAX_EXTRA_ARGS = 16
 _NAME_MAX = 40
-_JOB_NAME_BAD = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|&^!%$~]')
 _FIELDS = ("name", "engine", "bib_mode", "extra_args", "job_name", "timeout_s", "memory_mb")
 
 
@@ -121,10 +119,9 @@ def _validate(conn: sqlite3.Connection, root_id: str, own_id: str | None, f: dic
             value = json.dumps(list(value))
         elif field == "job_name":
             if value is not None:
-                if (not isinstance(value, str) or not 1 <= len(value) <= 64 or value.startswith("-")
-                        or _JOB_NAME_BAD.search(value) or unsupported_root_name(value) is not None):
-                    raise _bad(field, "A job name is 1 to 64 characters, with no folder separators "
-                                      "and no special characters, and does not start with '-'")
+                if not valid_job_name(value):
+                    raise _bad(field, "A job name may use letters, digits and . _ + - (up to 64), "
+                                      "and can't be a Windows device name.")
                 clash = conn.execute("SELECT 1 FROM build_profiles WHERE root_id = ? AND job_name = ? "
                                      "COLLATE NOCASE AND id IS NOT ?", (root_id, value, own_id)).fetchone()
                 if clash:

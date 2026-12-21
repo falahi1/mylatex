@@ -225,6 +225,19 @@ def test_job_name_passed(tmp_path, bindir):
     assert c.argv[-1] == "main.tex"  # the main file is still the one built
 
 
+@pytest.mark.parametrize("bad", ["Thesis handout", "a(b)", "con", "nul.x", "x.", ".x", "-x"])
+def test_job_name_checked_again(tmp_path, bindir, bad):
+    """Defence in depth for Ruling 14: the job name goes into latexmk's command line."""
+    with pytest.raises(ValueError):
+        build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out", job_name=bad)
+
+
+@pytest.mark.parametrize("good", ["handout", "thesis-draft", "v1.2", "a_b+c"])
+def test_job_name_accepted(tmp_path, bindir, good):
+    c = build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out", job_name=good)
+    assert f"-jobname={good}" in c.argv
+
+
 def test_extra_args_only_inside_engine_command(tmp_path, bindir):
     plain = cmd(tmp_path)
     c = build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out",

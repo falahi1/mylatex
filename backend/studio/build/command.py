@@ -155,6 +155,16 @@ def _perl_command(path: str, args: str) -> str:
 _BIB_SWITCH = {"auto": (), "bibtex": ("-bibtex",), "biber": ("-bibtex",), "none": ("-bibtex-",)}
 # What profile.check_extra_args lets through, checked again here: an argument goes into Perl and cmd.exe.
 _ENGINE_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]*(=[A-Za-z0-9._,:+-]*)?")
+# Ruling 14: a job name names the output files and goes into latexmk's command line, so only a conservative set.
+_JOB_NAME = re.compile(r"[A-Za-z0-9._+-]{1,64}")
+_DEVICE_NAMES = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10)), *(f"LPT{i}" for i in range(1, 10))}
+
+
+def valid_job_name(name: str) -> bool:
+    """Letters, digits and . _ + - (1 to 64); not starting with - or ., not ending with ., and its stem (before
+    the first .) not a Windows device name."""
+    return (isinstance(name, str) and _JOB_NAME.fullmatch(name) is not None and name[0] not in "-."
+            and not name.endswith(".") and name.split(".", 1)[0].upper() not in _DEVICE_NAMES)
 
 
 def build_command(project_root: Path, root_rel: str, engine: str, trust: str, out_dir: Path,
@@ -170,6 +180,8 @@ def build_command(project_root: Path, root_rel: str, engine: str, trust: str, ou
         raise ValueError(f"Unknown bibliography mode: {bib_mode}")
     if bad := [a for a in extra_args if not _ENGINE_ARG.fullmatch(a)]:
         raise ValueError(f"Not an engine option: {bad[0]!r}")
+    if job_name is not None and not valid_job_name(job_name):
+        raise ValueError(f"Not a valid job name: {job_name!r}")
     project_root = Path(project_root)
     rel = PurePosixPath(canonical_rel(project_root, root_rel))
     if (why := unsupported_root_name(rel.as_posix())) is not None:

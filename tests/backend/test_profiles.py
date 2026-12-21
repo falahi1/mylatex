@@ -62,6 +62,28 @@ def test_job_name_rules(conn, pid):
     assert update_profile(conn, p.id, job_name=None).job_name is None
 
 
+JOB_NAMES_REFUSED = ("Thesis handout", "a(b)", "con", "nul.x", "x.", ".x", "-x", "COM1", "lpt9.tex", "a'b", "a;b",
+                     "a=b")
+JOB_NAMES_ACCEPTED = ("handout", "thesis-draft", "v1.2", "a_b+c", "console", "com10", "x" * 64)
+
+
+@pytest.mark.parametrize("bad", JOB_NAMES_REFUSED)
+def test_job_name_conservative_rule_refuses(conn, pid, bad):
+    """Ruling 14: letters, digits and . _ + - only; no leading - or ., no trailing ., no Windows device name."""
+    a = add_main_file(conn, pid, "a.tex")
+    with pytest.raises(InvalidSetting) as e:
+        create_profile(conn, a.id, name="P", job_name=bad)
+    assert e.value.detail == {"field": "job_name"}
+    assert e.value.message == ("A job name may use letters, digits and . _ + - (up to 64), "
+                               "and can't be a Windows device name.")
+
+
+@pytest.mark.parametrize("good", JOB_NAMES_ACCEPTED)
+def test_job_name_conservative_rule_accepts(conn, pid, good):
+    a = add_main_file(conn, pid, "a.tex")
+    assert create_profile(conn, a.id, name="P", job_name=good).job_name == good
+
+
 def test_timeout_and_memory_bounds(conn, pid):
     a = add_main_file(conn, pid, "a.tex")
     for field, bad in (("timeout_s", 9), ("timeout_s", 3601), ("memory_mb", 1023), ("memory_mb", 65537),
