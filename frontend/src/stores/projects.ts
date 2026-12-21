@@ -1,4 +1,4 @@
-import { useCallback, useMemo } from "react";
+import { useMemo } from "react";
 import { create } from "zustand";
 import { api, ApiError } from "../api/client";
 import { events } from "../api/events";
@@ -252,14 +252,10 @@ export function selectionOf(p: ProjectOut | undefined): { mainFile: MainFileOut 
   return { mainFile, profile };
 }
 
-/** The project's selected main file and profile, and select(profileId), which also selects the profile's main file. */
+/** The project's selected main file and profile. */
 export function useSelection(projectId: string) {
   const p = useProjects((s) => s.projects.find((x) => x.id === projectId));
-  const select = useCallback(
-    (profileId: string) => useProjects.getState().patchProject(projectId, { selected_profile_id: profileId }),
-    [projectId],
-  );
-  return { ...useMemo(() => selectionOf(p), [p]), select };
+  return useMemo(() => selectionOf(p), [p]);
 }
 
 /** "slides.tex", or "slides.tex (Handout)" when the main file has more than one profile; null when unknown. */
