@@ -5,7 +5,7 @@ Branch `worktree-phase-2c-builds-and-errors`, base `0e775c8`.
 
 Phase 2c adds four things. A project can have several main files, each with named build profiles (engine, bibliography mode, extra engine arguments, job name, time and memory limits), picked in one click from the top bar's **Main file › Profile** control and edited in a profiles dialog; each build runs from a snapshot of its profile in its own output folder. A pdfLaTeX build that fails because the document loads `fontspec` (or `unicode-math`) offers **Use XeLaTeX** and **Use LuaLaTeX**, which fix the profile's engine, compile and offer Undo. 20 common errors get a plain-language explanation under the problem. The file tree marks the files no main file uses ("unused", with Hide unused).
 
-Status: built and reviewed task by task (10 tasks; a clean review for every task, after one fix round for Tasks 2, 6, 8 and 9). The whole-branch review is pending. Not merged. Counts on the tree of Task 10: fast set 2010 passed, 2 skipped, 243 deselected (7 min 54 s); `-m tex tests/backend/test_build_integration.py tests/backend/test_explain_real.py` 113 passed, 2 skipped (unicode-math; 7 min 50 s); frontend 569 passed (56 files, about 83 s); browser 39 passed, 1 deselected (the opt-in J3) in 11 min 54 s (J1 to J8, the window sizes with 8 new cases, the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s); build clean.
+Status: built and reviewed task by task (10 tasks; a clean review for every task, after one fix round for Tasks 2, 6, 8 and 9). The whole-branch review asked for three important and five minor fixes; all but M2 (recorded as a deviation) were fixed in one wave (Final review, below). Not merged. Counts on the tree of Task 10: fast set 2010 passed, 2 skipped, 243 deselected (7 min 54 s); `-m tex tests/backend/test_build_integration.py tests/backend/test_explain_real.py` 113 passed, 2 skipped (unicode-math; 7 min 50 s); frontend 569 passed (56 files, about 83 s); browser 39 passed, 1 deselected (the opt-in J3) in 11 min 54 s (J1 to J8, the window sizes with 8 new cases, the kill and restore tests; typing lost when killed: browser 4.8 s, both 4.8 s, backend 0.0 s, limit 6.0 s); build clean.
 
 ## What was built
 
@@ -19,7 +19,7 @@ Status: built and reviewed task by task (10 tasks; a clean review for every task
 - Task 6: `backend/studio/diagnostics/explain.py`: 20 explanations (each checked against a real MiKTeX build in `tests/backend/test_explain_real.py`), and the actions a problem offers: `use_engine` (XeLaTeX, LuaLaTeX) for `engine_unsupported` on a pdfLaTeX build, `allow_shell` for a blocked shell command when the project is not trusted with shell. The log parser has a new category `engine_unsupported` (`fontspec` or `unicode-math` needs XeTeX or LuaTeX). `ProblemOut` gains `explanation` and `actions`.
 - Task 7: the **Main file › Profile** control (`MainFileMenu.tsx`): each main file (a click selects its last profile), its profiles indented with a summary ("XeLaTeX · Biber"), a check on the selected one, a missing main file with Remove, up to 8 "Other documents found" (read when the menu opens), Edit profiles… and Add main file…. Below 1180 px the main-file part hides and only the profile name shows. `ProfilesDialog.tsx`: the profile list (New, Duplicate, Rename, Delete; the last profile cannot be deleted) and its form (Name, Engine, Bibliography with the Ruling 5 note, Extra arguments, Job name, Time limit, Memory limit), field errors under their field, Remove from main files. Compile builds the selected profile; the Engine menu is gone (the status bar shows the profile's resolved engine). Settings label `compile.default_engine` "Engine for Automatic profiles".
 - Task 8: the build store keeps one view per (main file, profile): the PDF pane, Problems and the Build log follow the selection; a never-built selection says "Compile slides.tex to see it." (with the profile's name when the main file has several). One preview per project: a new PDF clears the others. A running build stays project-level (Ruling 13): Stop always reaches it and the top bar says "Building slides.tex (Handout)…" when it is another pair's. Problems show the explanation under the message and the backend's actions: Use XeLaTeX or LuaLaTeX patches the engine of the profile the build used, compiles, and shows "The Default profile now uses XeLaTeX." with Undo (restores the previous value, does not compile); "Allow shell commands for this project" opens the trust dialog. The profiles dialog asks before dropping unsaved edits (Ruling 12).
-- Task 9: the file tree marks unused files (dimmed, an "unused" tag, a tooltip with the newest build time per main file or "estimated: X has not been built yet"), and a folder whose files are all unused; File tree options › Hide unused hides them. The marks refresh on a tree change, a finished build and a main-file change. Rule: a folder holding unused files and a generated file (a leftover) is not marked, because the leftover is not counted as unused.
+- Task 9: the file tree marks unused files (dimmed, an "unused" tag, a tooltip with the newest build time per main file or "estimated: X has not been built yet"), and a folder whose files are all unused; File tree options › Hide unused hides them. The marks refresh on a tree change, a finished build and a main-file change. Folder rule: a folder is marked unused only when every file in it is unused; a folder holding unused files plus a generated file (a leftover) is neither marked nor hidden, because the generated file is never counted as unused.
 - Task 10: journey J8 in real Edge, the layout checks of the new control with long names, the window-size test's menu names brought up to date (the Engine menu and "Main file: …" trigger were replaced in Task 7, so the existing walk failed on them), the status and this ledger.
 
 ## Bibliography switches and their limit (Ruling 5, to raise with the user)
@@ -56,6 +56,12 @@ Made by the controller before and during the work, with the cost if wrong:
 11. Explanation id 19 (`unicode_char`) is tested on pdfLaTeX only: XeLaTeX and LuaLaTeX read the character and raise nothing. Cost: none.
 12. Carried into Task 8: the profiles dialog asks ("Discard changes to {name}?") before switching profile, New, Duplicate or Delete drops unsaved form edits.
 13. Task 8's fix may edit the top bar and status bar: "a build is running" stays project-level (Stop always reaches it, the text names the other pair); only the PDF, Problems and the log follow the selection. The backend's one-build-per-project rule makes hiding a running build lose work.
+14. Job names (final review I3) follow a conservative rule instead of the spec's "the characters a main-file name may have": a job name matches `^[A-Za-z0-9._+-]{1,64}$`, does not start with `-` or `.`, does not end with `.`, and its stem (before the first `.`) is not a Windows device name (CON, PRN, AUX, NUL, COM1 to COM9, LPT1 to LPT9, any case). The message under the field: "A job name may use letters, digits and . _ + - (up to 64), and can't be a Windows device name." `build_command` checks it again (ValueError, like `_ENGINE_ARG`). Spaces, brackets, quotes, `;`, `=`, trailing dots and device names were never tried on a real build. Cost: a user who wanted a space in a job name types `-` or `_`.
+15. A build request naming a profile that no longer exists, with no `root`, builds the selected main file with its last profile (final review M1, following Ruling 2). With a `root` given, or with no main file selected, it stays 404 `not_found`; another project's profile stays 404 too. Cost: a stale window builds the selected pair once, which the menu shows.
+
+## Deviations
+
+- `root_files.profile_id` (the last-used profile) has no foreign key (final review M2): SQLite cannot add one with `ALTER TABLE`, and rebuilding `root_files` in 0004 was not worth it. It stays consistent in the app: `delete_profile` re-points it to the oldest remaining profile, `remove_main_file` deletes the row, and a stale id (a profile deleted outside the app) falls back (Ruling 2).
 
 ## Checks made
 
@@ -80,7 +86,7 @@ Task 1
 
 Task 2
 - `engine_override` and `profile.engine` are not validated.
-- `Snapshot.from_json` raises TypeError on unknown keys (no version field).
+- `Snapshot.from_json` raises TypeError on unknown keys (no version field). Fixed in the final review (M5).
 - `_trust_of` raises TypeError on a missing root.
 - No separate RED run.
 
@@ -92,10 +98,10 @@ Task 3
 - `project_info` duplicates the fallback.
 - `manager.py` grew by 177 lines (the resolution helpers could move).
 - Style nits.
-- A job name with a space is untested on a real build.
+- A job name with a space is untested on a real build. Settled in the final review: refused (Ruling 14).
 - The agent timeout test uses a negative margin.
 - Bibliography mode None deletes an old `.bbl` from an earlier Automatic run (unspecified).
-- `root_files.profile_id` has no foreign key (a profile deleted outside the app leaves a stale id; handled).
+- `root_files.profile_id` has no foreign key (a profile deleted outside the app leaves a stale id; handled). Recorded as a deviation (above).
 
 Task 4
 - `project_out` re-reads magic comments per profile.
@@ -121,7 +127,7 @@ Task 6
 Task 7
 - Delete then a failed refresh leaves a stale list.
 - `readFound` responses are not ordered (a slow answer can overwrite a newer one).
-- `useSelection().select` is unused.
+- `useSelection().select` is unused. Removed in the final review (M4).
 - The menu's profile rows do not summarise extra arguments or limits.
 - A missing main file's row is a menu item that does nothing.
 - The narrow layout was checked only by a stylesheet regex (J8's window sizes now cover the control at 1024 and 1366 px).
@@ -131,7 +137,7 @@ Task 8
 - The ProblemsPanel agent-build test uses a store state the app can't reach.
 - The per-pair views and lookups grow during a session.
 - Switching to a pair whose last build failed can open Problems.
-- Builds from before 2c give "Compile X to see it" rather than "No PDF yet".
+- Builds from before 2c give "Compile X to see it" rather than "No PDF yet". Addressed in the final review (I2): 0004 now back-fills `builds.profile_id`, so an old build pairs with its main file and Default profile.
 - The explanation's indent was not checked visually (J8 shows it but asserts only the text).
 - Build events carry no pair, so the store looks up each build it didn't start (`GET /builds/{id}`).
 - The `useRunning` selector reads the project id through `getState` (harmless).
@@ -141,11 +147,26 @@ Task 9
 
 ## Open follow-ups
 
-- The whole-branch review.
 - Raise with the user: the bibliography-mode limit (Ruling 5) and unicode-math not installed (Ruling 10).
 - The release check (`scripts/release_check.py`) and the release follow `docs/releasing.md`, after the user approves the merge.
 - Merging and every push are the user's.
 
 ## Final review
 
-To be filled after the whole-branch review.
+Verdict: ready to merge after I1 to I3. All findings below were fixed in one wave on top of `570b55a`, except M2 (a deviation, above).
+
+Important:
+- I1. Renaming a main file or its folder left every window's menu stale (the main file showed as missing, and its Remove deleted the profiles the rename kept). Fixed: `follow_rename` returns how many main files moved, and `POST /file/rename` publishes `projects.changed` (kind `main_files`) when any did; `POST /file/trash` does the same when a trashed path is a main file or a folder holding one (`touches_main_file`), so `missing` refreshes. Route tests for both.
+- I2. After upgrading, every existing project's PDF pane and Problems stayed blank until a recompile: 0004 back-filled `builds.root_id` but not `builds.profile_id`, and the frontend pairs a build by both. Fixed: 0004 sets `builds.profile_id` from the main file's (Default) profile; `profile_snapshot` stays NULL, so the old output folder is still read. `test_0004_migrates_a_0_2_0_database` asserts it.
+- I3. Job names accepted spaces, brackets, quotes, `;`, `=`, trailing dots and Windows device names, none tried on a real build. Fixed by Ruling 14, checked in `profiles._validate` and again in `build_command` (`valid_job_name` in `build/command.py`). Tests: "Thesis handout", "a(b)", "con", "nul.x", "x.", ".x", "-x" (and more) refused; "handout", "thesis-draft", "v1.2", "a_b+c" accepted.
+
+Minor:
+- M1. A build request with a profile that no longer exists was a 404, against Ruling 2. Fixed by Ruling 15 in `manager._main_and_profile`.
+- M2. `root_files.profile_id` has no foreign key: recorded as a deviation (above), not changed.
+- M3. The missing-package explanation also lands on the preflight's "Bibliography style not found" (.bst). Fixed: "A package, class or style file this document needs isn't installed. Install it with the button, then compile again." (id `missing_package` kept).
+- M4. `useSelection().select` was unused: removed (`useSelection` returns the main file and profile).
+- M5. `Snapshot.from_json` raised TypeError on a key it did not know: it now keeps only the dataclass's fields.
+
+Triage: everything else in the review and in "Deferred minor findings" stays deferred.
+
+Checks after the fixes: fast set 2045 passed, 2 skipped, 243 deselected (5 min 48 s); `-m tex` `test_build_integration.py -k job_name` 1 passed and `test_explain_real.py -k missing_package` 3 passed; frontend 569 passed; build clean. The browser suite was not rerun (no markup changed).
