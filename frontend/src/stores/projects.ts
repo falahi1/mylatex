@@ -261,3 +261,11 @@ export function useSelection(projectId: string) {
   );
   return { ...useMemo(() => selectionOf(p), [p]), select };
 }
+
+/** "slides.tex", or "slides.tex (Handout)" when the main file has more than one profile; null when unknown. */
+export function pairName(p: ProjectOut | undefined, rootId: string, profileId: string): string | null {
+  const main = p?.main_files.find((m) => m.id === rootId);
+  const profile = main?.profiles.find((x) => x.id === profileId);
+  if (!main || !profile) return null;
+  return main.profiles.length > 1 ? `${main.rel_path} (${profile.name})` : main.rel_path;
+}

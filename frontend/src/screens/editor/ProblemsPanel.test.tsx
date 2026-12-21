@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import type { Problem } from "../../api/types";
@@ -10,7 +10,6 @@ import { openFile, useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
 import { mainFile, profile, project } from "../../test/fixtures";
 import { Notices, useNotices } from "../Notices";
-import { render } from "@testing-library/react";
 import { markersOf } from "./latex";
 
 const file = (path: string, content: string, hash = "h") => ({ path, content, hash, encoding: "utf-8", eol: "lf", warnings: [] });

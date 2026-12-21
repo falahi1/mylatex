@@ -5,7 +5,7 @@ import { Button } from "../../components/Button";
 import { Kbd } from "../../components/Kbd";
 import { Menu, type MenuItem } from "../../components/Menu";
 import { ThemeToggle } from "../../components/ThemeToggle";
-import { useBuild } from "../../stores/build";
+import { useBuild, useRunning } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useProjects } from "../../stores/projects";
 import type { SettingsTarget } from "../settings/SettingsScreen";
@@ -63,8 +63,10 @@ export function TopBar({
   onOpenSettings,
 }: TopBarProps) {
   const projects = useProjects((s) => s.projects);
-  const building = useBuild((s) => s.state === "building");
-  const pass = useBuild((s) => s.pass);
+  // The project's running build, of whichever main file and profile: a Compile would cancel it.
+  const { running, elsewhere } = useRunning();
+  const building = running !== null;
+  const pass = running?.pass ?? null;
   const down = useConnection((s) => s.state === "down");
   const [problem, setProblem] = useState<string | null>(null);
 
@@ -133,7 +135,7 @@ export function TopBar({
             <Kbd className={styles.hint}>{SHORTCUTS.stop}</Kbd>
           </Button>
           <span className={styles.pass} role="status">
-            {pass && passTool ? `${passTool} · pass ${pass.n}` : "Starting…"}
+            {elsewhere ? `Building ${elsewhere}…` : pass && passTool ? `${passTool} · pass ${pass.n}` : "Starting…"}
           </span>
         </>
       ) : (

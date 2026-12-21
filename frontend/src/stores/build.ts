@@ -4,7 +4,7 @@ import { events } from "../api/events";
 import type { EventOf, Problem } from "../api/types";
 import { useConnection } from "./connection";
 import { needsDecision, useEditor } from "./editor";
-import { selectionOf, useProjects } from "./projects";
+import { pairName, selectionOf, useProjects } from "./projects";
 import { nameOf } from "./editorShared";
 
 export type BuildState = "never" | "building" | "built" | "failed";
@@ -32,6 +32,12 @@ export interface BuildStore {
   buildId: string | null;
   /** The pair of the build shown; null when none is. */
   pair: Pair | null;
+  /**
+   * The project's running build, whichever main file and profile it is of (one runs at a time per project, and a
+   * Compile cancels it): Stop, the progress bar and "Building…" follow it, not the selection. `pair` is null until
+   * it is known whose build it is.
+   */
+  running: Running | null;
   /** The project has a finished build, of any main file or profile. */
   projectBuilt: boolean;
   /** The backend sends the pass number and the tool, not a total. */
@@ -54,6 +60,14 @@ export interface BuildStore {
   clean: () => Promise<void>;
   setPages: (pages: number) => void;
   dismissNotice: () => void;
+}
+
+export interface Running {
+  buildId: string;
+  pair: Pair | null;
+  pass: { tool: string; n: number } | null;
+  /** Date.now() when the build was first seen. */
+  startedAt: number;
 }
 
 /** backend BuildOut (GET /projects/{id}/builds, GET /builds/{id}) */
@@ -105,7 +119,7 @@ interface View {
   lastGoodAt: string | null;
   log: string;
   problems: Problem[];
-  /** The stored log and problems have been fetched. */
+  /** The stored log and problems have arrived. */
   loaded: boolean;
 }
 
@@ -141,6 +155,8 @@ export const useBuild = create<BuildStore>((set, get) => {
   /** Counts project entries, so an answer for the project left behind is dropped. */
   let generation = 0;
   let shownKey: string | null = null;
+  /** Builds whose stored log and problems are being fetched. */
+  let fetching = new Set<string>();
 
   const mine = (projectId: string) => get().projectId === projectId;
   /** A running build is shown for the selected pair, and while it is not yet known whose it is. */
@@ -148,6 +164,9 @@ export const useBuild = create<BuildStore>((set, get) => {
 
   /** Puts the selected pair's builds in the store's fields. */
   function show() {
+    const running = active
+      ? { buildId: active.buildId, pair: pairs.get(active.buildId) ?? null, pass: active.pass, startedAt: active.startedAt }
+      : null;
     const sel = keyOf(selectedPair(get().projectId));
     shownKey = sel;
     const v = sel ? views.get(sel) : undefined;
@@ -174,11 +193,12 @@ export const useBuild = create<BuildStore>((set, get) => {
         log: active.log,
         problems: [],
         projectBuilt: built,
+        running,
       });
       return;
     }
-    set({ ...base, pass: null, startedAt: null, projectBuilt: built });
-    if (v && !v.loaded) void settle(v);
+    set({ ...base, pass: null, startedAt: null, projectBuilt: built, running });
+    if (v && !v.loaded && !fetching.has(v.buildId)) void settle(v);
   }
 
   /** Learns whose build it is (the events don't say), then shows again. */
@@ -209,16 +229,23 @@ export const useBuild = create<BuildStore>((set, get) => {
 
   /** The stored log and problems of a finished build. */
   async function settle(v: View) {
-    v.loaded = true;
+    const { buildId } = v;
+    const key = keyOf(v.pair)!;
+    fetching.add(buildId);
     const gen = generation;
     const [log, problems] = await Promise.all([
-      api.getText(`/builds/${v.buildId}/log`).catch(() => null),
-      api.get<Problem[]>(`/builds/${v.buildId}/problems`).catch(() => null),
+      api.getText(`/builds/${buildId}/log`).catch(() => null),
+      api.get<Problem[]>(`/builds/${buildId}/problems`).catch(() => null),
     ]);
-    if (gen !== generation || views.get(keyOf(v.pair)!) !== v) return;
-    if (log !== null) v.log = log;
-    if (problems) v.problems = problems;
-    if (keyOf(v.pair) === shownKey && !activeShown(shownKey)) set({ log: v.log, problems: v.problems });
+    if (gen !== generation) return;
+    fetching.delete(buildId);
+    // The view may have been made again meanwhile (a reload after a reconnect): the answer goes to the current one.
+    const cur = views.get(key);
+    if (cur?.buildId !== buildId) return;
+    if (log !== null) cur.log = log;
+    if (problems) cur.problems = problems;
+    cur.loaded = true;
+    if (key === shownKey && !activeShown(shownKey)) set({ log: cur.log, problems: cur.problems });
   }
 
   async function load(projectId: string) {
@@ -322,6 +349,8 @@ export const useBuild = create<BuildStore>((set, get) => {
   events.subscribe("build.pass", (e) => {
     if (!active || e.build_id !== active.buildId) return;
     active.pass = { tool: e.tool, n: e.pass };
+    const running = get().running;
+    if (running?.buildId === e.build_id) set({ running: { ...running, pass: active.pass } });
     if (get().buildId === e.build_id && get().state === "building") set({ pass: active.pass });
   });
   events.subscribe("build.output", (e) => {
@@ -352,6 +381,7 @@ export const useBuild = create<BuildStore>((set, get) => {
     views = new Map();
     pairs = new Map();
     lookups = new Map();
+    fetching = new Set();
     active = null;
     built = false;
     shownKey = null;
@@ -361,16 +391,17 @@ export const useBuild = create<BuildStore>((set, get) => {
     projectId: null,
     ...EMPTY,
     projectBuilt: false,
+    running: null,
     notice: null,
     enter: async (projectId) => {
       reset();
-      set({ projectId, ...EMPTY, projectBuilt: false, notice: null });
+      set({ projectId, ...EMPTY, projectBuilt: false, running: null, notice: null });
       shownKey = keyOf(selectedPair(projectId));
       await load(projectId);
     },
     leave: () => {
       reset();
-      set({ projectId: null, ...EMPTY, projectBuilt: false, notice: null });
+      set({ projectId: null, ...EMPTY, projectBuilt: false, running: null, notice: null });
     },
     compile: async (profileId) => {
       const projectId = get().projectId;
@@ -401,8 +432,9 @@ export const useBuild = create<BuildStore>((set, get) => {
       }
     },
     stop: async () => {
-      const { buildId, state } = get();
-      if (state !== "building" || !buildId) return;
+      // The project's running build, whichever main file and profile is selected.
+      const buildId = get().running?.buildId;
+      if (!buildId) return;
       try {
         await api.post(`/builds/${buildId}/cancel`);
       } catch (e) {
@@ -410,9 +442,9 @@ export const useBuild = create<BuildStore>((set, get) => {
       }
     },
     clean: async () => {
-      const { projectId, state } = get();
+      const { projectId, running } = get();
       if (!projectId) return;
-      if (state === "building") throw new Error(CLEAN_REFUSAL);
+      if (running) throw new Error(CLEAN_REFUSAL);
       try {
         await api.post(`/projects/${projectId}/clean`);
       } catch (e) {
@@ -430,6 +462,22 @@ export const useBuild = create<BuildStore>((set, get) => {
     dismissNotice: () => set({ notice: null }),
   };
 });
+
+/**
+ * The project's running build, and the name of its main file and profile ("slides.tex (Handout)") when it is not
+ * the selected pair's, so the top bar and status bar can say whose build Stop would stop.
+ */
+export function useRunning() {
+  const running = useBuild((s) => s.running);
+  const project = useProjects((s) => s.projects.find((p) => p.id === useBuild.getState().projectId));
+  const { mainFile, profile } = selectionOf(project);
+  const pair = running?.pair;
+  const elsewhere =
+    pair && (pair.rootId !== mainFile?.id || pair.profileId !== profile?.id)
+      ? (pairName(project, pair.rootId, pair.profileId) ?? "another main file")
+      : null;
+  return { running, elsewhere };
+}
 
 /** The commands the editor screen's keys, menus and palette call. */
 export function compileProject() {

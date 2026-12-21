@@ -36,7 +36,8 @@ test("build ui: states never, building, built, failed show the 6.5 copy in top b
   expect(screen.getByRole("button", { name: COMPILE })).toBeInTheDocument();
   expect(statusBar()).toHaveTextContent("Not built yet");
 
-  set({ state: "building", buildId: "b1", startedAt: Date.now(), pass: { tool: "pdflatex", n: 2 } });
+  const pass = { tool: "pdflatex", n: 2 };
+  set({ state: "building", buildId: "b1", startedAt: Date.now(), pass, running: { buildId: "b1", pair: null, pass, startedAt: Date.now() } });
   expect(screen.getAllByRole("button", { name: /^Stop/ })[0]).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: COMPILE })).not.toBeInTheDocument();
   expect(screen.getByText("pdfLaTeX · pass 2")).toBeInTheDocument();
@@ -44,7 +45,7 @@ test("build ui: states never, building, built, failed show the 6.5 copy in top b
   expect(document.querySelector("[data-progress]")).not.toBeNull();
 
   const at = "2026-11-08T14:09:00";
-  set({ state: "built", pass: null, startedAt: null, finished: finished({ at, pages: 42 }) });
+  set({ state: "built", pass: null, startedAt: null, running: null, finished: finished({ at, pages: 42 }) });
   expect(document.querySelector("[data-progress]")).toBeNull();
   expect(statusBar()).toHaveTextContent(`Built at ${clock(at)} in 3.1 s · 42 pages`);
 
@@ -56,7 +57,7 @@ test("build ui: states never, building, built, failed show the 6.5 copy in top b
 test("build ui: Stop sends cancel; Ctrl+Shift+. does too", async () => {
   const user = userEvent.setup();
   const { api } = await open({ routes: { "POST /builds/b1/cancel": undefined } });
-  set({ state: "building", buildId: "b1", startedAt: Date.now() });
+  set({ state: "building", buildId: "b1", startedAt: Date.now(), running: { buildId: "b1", pair: null, pass: null, startedAt: Date.now() } });
   const cancels = () => api.keys().filter((k) => k === "POST /builds/b1/cancel").length;
   await user.click(screen.getAllByRole("button", { name: /^Stop/ })[0]);
   await waitFor(() => expect(cancels()).toBe(1));
@@ -75,7 +76,7 @@ test("build ui: Clean build calls clean, and reports a refusal while building", 
   await waitFor(() => expect(api.keys()).toContain("POST /projects/p1/clean"));
 
   // While a build runs the Compile button is gone; the store still refuses with the spec copy.
-  set({ state: "building", buildId: "b1" });
+  set({ state: "building", buildId: "b1", running: { buildId: "b1", pair: null, pass: null, startedAt: Date.now() } });
   await expect(useBuild.getState().clean()).rejects.toThrow("Stop the build first, then clean.");
 });
 
@@ -164,4 +165,23 @@ test("top bar: Compile builds the selected profile", async () => {
   await waitFor(() =>
     expect(api.calls.find((c) => c.key === "POST /projects/p1/builds")?.body).toEqual({ profile_id: "pr1" }),
   );
+});
+
+test("build ui: a build of another main file or profile shows as building, with its name, and Stop cancels it", async () => {
+  const user = userEvent.setup();
+  const p = project({
+    main_files: [
+      mainFile(),
+      mainFile({ id: "r2", rel_path: "slides.tex", profile_id: "pa", profiles: [profile({ id: "pa", name: "Default" }), profile({ id: "pb", name: "Handout" })] }),
+    ],
+  });
+  const { api } = await open({ project: p, routes: { "POST /builds/b7/cancel": undefined } });
+  const pass = { tool: "pdflatex", n: 1 };
+  set({ running: { buildId: "b7", pair: { rootId: "r2", profileId: "pb" }, pass, startedAt: Date.now() } });
+  expect(screen.queryByRole("button", { name: COMPILE })).not.toBeInTheDocument();
+  expect(screen.getByText("Building slides.tex (Handout)…")).toBeInTheDocument();
+  expect(statusBar()).toHaveTextContent(/Building slides\.tex \(Handout\) · pdfLaTeX pass 1 · \d+ s · Stop/);
+  expect(document.querySelector("[data-progress]")).not.toBeNull();
+  await user.click(screen.getAllByRole("button", { name: /^Stop/ })[0]);
+  await waitFor(() => expect(api.keys()).toContain("POST /builds/b7/cancel"));
 });

@@ -325,3 +325,48 @@ test("build store: Compile builds the selected profile, and its build shows at o
   await useBuild.getState().compile("pF");
   expect(api.calls.filter((c) => c.key === "POST /projects/p1/builds").at(-1)?.body).toEqual({ profile_id: "pF" });
 });
+
+test("build store: a running build stays the project's after switching away: Stop cancels it and Clean refuses", async () => {
+  select("rT", "pF");
+  const api = await enter({ "GET /builds/b5": buildRow("b5", "running", "rT", "pF"), "POST /builds/b5/cancel": undefined });
+  queued("b5");
+  emit("build.pass", { build_id: "b5", tool: "pdflatex", pass: 1 });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "building", running: { buildId: "b5", pair: { rootId: "rT", profileId: "pF" } } });
+
+  select("rS", "pS");
+  expect(useBuild.getState()).toMatchObject({ state: "never", running: { buildId: "b5", pass: { tool: "pdflatex", n: 1 } } });
+  await useBuild.getState().stop();
+  expect(api.keys()).toContain("POST /builds/b5/cancel");
+  await expect(useBuild.getState().clean()).rejects.toThrow("Stop the build first, then clean.");
+
+  finished("b5", "cancelled");
+  expect(useBuild.getState().running).toBeNull();
+});
+
+test("build store: a reload while a build's problems are on their way keeps them", async () => {
+  const problem = { severity: "error", category: "latex_error", file: "s.tex", line: 2, message: "x", raw_excerpt: "", detail: null };
+  let release: () => void = () => {};
+  const gate = new Promise<void>((r) => (release = r));
+  let asked = 0;
+  select("rS", "pS");
+  await enter({
+    "GET /projects/p1/builds?limit=20": [buildRow("b2", "failed", "rS", "pS", { error_count: 1 })],
+    "GET /builds/b2/log": text("slides log"),
+    "GET /builds/b2/problems": async () => {
+      asked++;
+      await gate;
+      return [problem];
+    },
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(asked).toBe(1);
+  // A reconnect reloads the builds while the first answer is still on its way.
+  useConnection.setState({ state: "reconnecting" });
+  useConnection.setState({ state: "connected" });
+  await vi.advanceTimersByTimeAsync(0);
+  release();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "failed", buildId: "b2", problems: [problem], log: "slides log" });
+  expect(asked).toBe(1);
+});

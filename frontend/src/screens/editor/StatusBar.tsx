@@ -1,6 +1,6 @@
 import { CircleAlert, CircleCheck, LoaderCircle, WifiOff } from "lucide-react";
 import { useEffect, useState } from "react";
-import { stopBuild, useBuild, type Finished } from "../../stores/build";
+import { stopBuild, useBuild, useRunning } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useProjects } from "../../stores/projects";
 import { ENGINES, type EngineId } from "./useEngine";
@@ -32,24 +32,26 @@ function useElapsed(since: number | null) {
 /** The build result of spec 6.5. */
 function BuildResult() {
   const state = useBuild((s) => s.state);
-  const pass = useBuild((s) => s.pass);
-  const startedAt = useBuild((s) => s.startedAt);
   const finished = useBuild((s) => s.finished);
-  const elapsed = useElapsed(state === "building" ? startedAt : null);
-  if (state === "never") return <span className={styles.build}>Not built yet</span>;
-  if (state === "building") {
+  // The project's running build, of whichever main file and profile; the result below is the selected one's.
+  const { running, elsewhere } = useRunning();
+  const pass = running?.pass ?? null;
+  const elapsed = useElapsed(running?.startedAt ?? null);
+  if (running) {
     const tool = pass ? (ENGINES.find((e) => e.id === pass.tool.toLowerCase())?.label ?? pass.tool) : null;
     return (
       <span className={styles.build}>
         <LoaderCircle size={14} aria-hidden="true" className={styles.spin} />
-        Building{tool && pass ? ` · ${tool} pass ${pass.n}` : ""} · {elapsed} s ·{" "}
+        Building{elsewhere ? ` ${elsewhere}` : ""}
+        {tool && pass ? ` · ${tool} pass ${pass.n}` : ""} · {elapsed} s ·{" "}
         <button type="button" className={styles.stop} onClick={stopBuild}>
           Stop
         </button>
       </span>
     );
   }
-  const f = finished as Finished;
+  if (state === "never" || !finished) return <span className={styles.build}>Not built yet</span>;
+  const f = finished;
   if (state === "built") {
     return (
       <span className={styles.build}>
