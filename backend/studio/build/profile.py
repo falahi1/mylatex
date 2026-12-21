@@ -1,7 +1,7 @@
 """Build profiles at build time: extra-argument checks and the snapshot a build runs with (spec 3.2, 5.4)."""
 import json
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, fields
 from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING
 
@@ -94,6 +94,8 @@ class Snapshot:
     @classmethod
     def from_json(cls, s: str) -> "Snapshot":
         d = json.loads(s)
+        known = {f.name for f in fields(cls)}  # a key this version doesn't know is ignored
+        d = {k: v for k, v in d.items() if k in known}
         d["extra_args"] = tuple(d["extra_args"])
         return cls(**d)
 

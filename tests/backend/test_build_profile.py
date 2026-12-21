@@ -101,6 +101,14 @@ def test_snapshot_round_trip(tmp_path):
     assert Snapshot.from_json(n.to_json()) == n
 
 
+def test_snapshot_ignores_keys_it_does_not_know(tmp_path):
+    """A snapshot written by a later version, with a field this one lacks, still reads (final review M5)."""
+    import json
+    s = resolve(_profile(job_name="handout"), "thesis.tex", _root(tmp_path), _settings())
+    later = json.dumps({**json.loads(s.to_json()), "pdf_viewer": "external"})
+    assert Snapshot.from_json(later) == s
+
+
 @pytest.mark.parametrize("arg", ["-halt-on-error\n", "-halt-on-error\n-shell-escape", "\n-8bit"])
 def test_trailing_newline_refused_at_every_trust(arg):
     for trust in TRUSTS:
