@@ -201,7 +201,7 @@ def build_command(project_root: Path, root_rel: str, engine: str, trust: str, ou
     # -g: always build. Without it latexmk skips an up-to-date run, so a Retry builds nothing and a log or
     # .blg from an earlier build would stand in for this build's result.
     argv += ["-f", "-g", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", f"-outdir={out_dir}"]
-    if job_name:
+    if job_name and job_name != rel.stem:  # Ruling 17: the main file's own name is never passed, as before 2c
         argv.append(f"-jobname={job_name}")  # latexmk passes it on to the engine and names its own files by it
     argv += _BIB_SWITCH[bib_mode]
     # -e $pdflatex=... does what -pdflatex=... does (latexmk.pl sets the same variable), but in Perl code,

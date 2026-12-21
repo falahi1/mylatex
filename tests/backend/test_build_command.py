@@ -238,13 +238,16 @@ def test_job_name_accepted(tmp_path, bindir, good):
     assert f"-jobname={good}" in c.argv
 
 
-@pytest.mark.parametrize("root", ["my report.tex", "a(b).tex", "x=y.tex"])  # con.tex: pathguard refuses it
-def test_default_job_name_is_not_checked(tmp_path, bindir, root):
-    """Ruling 16: Ruling 14 is for a job name the profile sets; the main file's own name (what the manager passes
-    when the profile sets none) builds as before."""
+@pytest.mark.parametrize("root", ["main.tex", "my report.tex", "a(b).tex", "x=y.tex", "a&b.tex"])  # con.tex: pathguard refuses it
+def test_default_job_name_is_not_checked_or_passed(tmp_path, bindir, root):
+    """Rulings 16 and 17: Ruling 14 is for a job name the profile sets; the main file's own name (what the manager
+    passes when the profile sets none) is neither checked nor given as -jobname, as before 2c."""
     for job_name in (None, root[:-4]):
         c = build_command(tmp_path / "proj", root, "pdflatex", "restricted", tmp_path / "out", job_name=job_name)
         assert c.job_name == root[:-4] and c.argv[-1] == root
+        assert not any(a.startswith("-jobname") for a in c.argv)
+    c = build_command(tmp_path / "proj", root, "pdflatex", "restricted", tmp_path / "out", job_name="handout")
+    assert "-jobname=handout" in c.argv and c.job_name == "handout"
 
 
 def test_extra_args_only_inside_engine_command(tmp_path, bindir):
