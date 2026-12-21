@@ -62,8 +62,10 @@ export function OpenFolderFlow({ onClose, onOpened, initialPath }: Props) {
     setError(null);
     try {
       const project = await api.post<ProjectOut>("/projects/open", { path, confirm_no_tex: confirmNoTex });
-      if (project.roots.length > 1 && project.default_root === null) {
-        const found = await api.get<RootCandidate[]>(`/projects/${project.id}/analysis/roots`);
+      // With several candidates the backend makes no main file (spec 5.1), so the candidates come from the analysis.
+      if (project.default_root === null) {
+        // The project is open either way: without the analysis it opens with no main file, chosen later in the top bar.
+        const found = await api.get<RootCandidate[]>(`/projects/${project.id}/analysis/roots`).catch(() => [] as RootCandidate[]);
         const candidates = [...found].sort((a, b) => b.score - a.score);
         if (candidates.length > 1) {
           setChosen(candidates[0].rel_path);

@@ -10,7 +10,14 @@ export const compileSection: Section = {
   title: "Compile",
   items: [
     // This project scope shows the engine under This project, with its `% !TEX program` note.
-    settingItem({ setting: "compile.default_engine", label: "Default engine", format: engineLabel, control: engineSelect, scope: "all" }),
+    settingItem({
+      setting: "compile.default_engine",
+      label: "Engine for Automatic profiles",
+      help: "A build profile whose engine is Automatic uses this, unless the main file has a % !TEX program line.",
+      format: engineLabel,
+      control: engineSelect,
+      scope: "all",
+    }),
     settingItem({
       setting: "compile.timeout_s",
       label: "Time limit",

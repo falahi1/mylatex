@@ -5,6 +5,7 @@ import { compileProject, stopBuild, useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useSession } from "../../stores/session";
 import { renderEditor } from "../../test/editor";
+import { mainFile, profile, project } from "../../test/fixtures";
 
 const wired = { onCompile: compileProject, onStop: stopBuild };
 const COMPILE = /^Compile(?! options)/;
@@ -142,4 +143,25 @@ test("build ui: a compile failure shows its message in a banner", async () => {
   await open();
   set({ notice: "The file is locked by another program." });
   expect(within(screen.getByRole("alert")).getByText("The file is locked by another program.")).toBeInTheDocument();
+});
+
+test("top bar: one Main file › Profile control and no Engine menu; the status bar shows the profile's engine", async () => {
+  const p = project({
+    main_files: [mainFile({ profiles: [profile({ id: "pr1", name: "Final", engine: "auto", resolved_engine: "lualatex" })] })],
+  });
+  await open({ project: p });
+  expect(screen.getByRole("button", { name: "Main file and profile: main.tex › Final" })).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Engine/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: /^Main file:/ })).not.toBeInTheDocument();
+  expect(statusBar()).toHaveTextContent("LuaLaTeX");
+});
+
+test("top bar: Compile builds the selected profile", async () => {
+  const user = userEvent.setup();
+  const p = project({ selected: { root_id: "r1", profile_id: "pr1" } });
+  const { api } = await open({ project: p, routes: { "POST /projects/p1/builds": { build_id: "b9" } } });
+  await user.click(screen.getByRole("button", { name: COMPILE }));
+  await waitFor(() =>
+    expect(api.calls.find((c) => c.key === "POST /projects/p1/builds")?.body).toEqual({ profile_id: "pr1" }),
+  );
 });

@@ -64,4 +64,7 @@
 .itemLabel { flex: 1; }
 .hint { color: var(--text-secondary); font-size: 11px; }
 .danger { color: var(--error); }
+.indent { padding-left: var(--space-4); }
+.iconRoom { flex: none; width: 14px; }
+.heading { padding: var(--space-1) var(--space-2) 2px; color: var(--text-secondary); font-size: 11px; font-weight: 600; white-space: nowrap; }
 .separator { height: 1px; margin: var(--space-1) 0; background: var(--border-subtle); }

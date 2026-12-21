@@ -1,7 +1,6 @@
 import { Brush, Check, ChevronDown, House, PanelLeft, Play, Settings, Shield, SlidersHorizontal, Square } from "lucide-react";
-import { useEffect, useState } from "react";
-import { api } from "../../api/client";
-import type { ProjectOut, RootCandidate } from "../../api/types";
+import { useState } from "react";
+import type { ProjectOut } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Kbd } from "../../components/Kbd";
 import { Menu, type MenuItem } from "../../components/Menu";
@@ -11,15 +10,16 @@ import { useConnection } from "../../stores/connection";
 import { useProjects } from "../../stores/projects";
 import type { SettingsTarget } from "../settings/SettingsScreen";
 import { SHORTCUTS } from "./keys";
-import { ENGINES, type EngineId } from "./useEngine";
+import { MainFileMenu } from "./MainFileMenu";
+import { ENGINES } from "./useEngine";
 import styles from "./TopBar.module.css";
 
 interface TopBarProps {
   project: ProjectOut;
   unsavedCount: number;
   filesVisible: boolean;
-  engine: EngineId;
-  onChooseEngine: (id: EngineId) => void;
+  /** Project-relative paths of every file in the tree, for Add main file…. */
+  files: string[];
   onToggleFiles: () => void;
   onCompile: () => void;
   onStop: () => void;
@@ -55,8 +55,7 @@ export function TopBar({
   project,
   unsavedCount,
   filesVisible,
-  engine,
-  onChooseEngine,
+  files,
   onToggleFiles,
   onCompile,
   onStop,
@@ -67,19 +66,7 @@ export function TopBar({
   const building = useBuild((s) => s.state === "building");
   const pass = useBuild((s) => s.pass);
   const down = useConnection((s) => s.state === "down");
-  const [roots, setRoots] = useState<RootCandidate[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
-
-  useEffect(() => {
-    let live = true;
-    api
-      .get<RootCandidate[]>(`/projects/${project.id}/analysis/roots`)
-      .then((r) => live && setRoots(r))
-      .catch(() => {});
-    return () => {
-      live = false;
-    };
-  }, [project.id]);
 
   function attempt(work: Promise<unknown>) {
     setProblem(null);
@@ -99,25 +86,6 @@ export function TopBar({
     "separator",
     { label: "All projects", icon: House, onSelect: () => useProjects.getState().closeProject() },
   ];
-
-  const mainFile = project.default_root ?? roots[0]?.rel_path ?? "none";
-  const candidates = roots.some((r) => r.rel_path === project.default_root) || !project.default_root
-    ? roots.map((r) => r.rel_path)
-    : [project.default_root, ...roots.map((r) => r.rel_path)];
-  const mainItems: MenuItem[] = candidates.length
-    ? candidates.map((path) => ({
-        label: path,
-        icon: path === project.default_root ? Check : undefined,
-        onSelect: () => attempt(useProjects.getState().patchProject(project.id, { default_root: path })),
-      }))
-    : [{ label: "No main file found", onSelect: () => {} }];
-
-  const engineLabel = ENGINES.find((e) => e.id === engine)?.label ?? engine;
-  const engineItems: MenuItem[] = ENGINES.map((e) => ({
-    label: e.label,
-    icon: e.id === engine ? Check : undefined,
-    onSelect: () => onChooseEngine(e.id),
-  }));
 
   const cleanItems: MenuItem[] = [
     { label: "Clean build", icon: Brush, onSelect: () => attempt(useBuild.getState().clean()) },
@@ -156,29 +124,7 @@ export function TopBar({
         }
       />
       <span className={styles.divider} aria-hidden="true" />
-      <Menu
-        label={`Main file: ${mainFile}`}
-        align="start"
-        items={mainItems}
-        triggerContent={
-          <>
-            <span className={styles.meta}>Main</span>
-            <span className={`${styles.truncate} ${styles.mono}`}>{mainFile}</span>
-            <ChevronDown size={14} aria-hidden="true" />
-          </>
-        }
-      />
-      <Menu
-        label={`Engine: ${engineLabel}`}
-        align="start"
-        items={engineItems}
-        triggerContent={
-          <>
-            <span>{engineLabel}</span>
-            <ChevronDown size={14} aria-hidden="true" />
-          </>
-        }
-      />
+      <MainFileMenu project={project} files={files} onAttempt={attempt} />
       {building ? (
         <>
           <Button variant="danger" className={styles.compile} title={`Stop (${SHORTCUTS.stop})`} onClick={onStop}>

@@ -4,6 +4,7 @@ import { events } from "../api/events";
 import type { Problem } from "../api/types";
 import { useConnection } from "./connection";
 import { needsDecision, useEditor } from "./editor";
+import { selectionOf, useProjects } from "./projects";
 import { nameOf } from "./editorShared";
 
 export type BuildState = "never" | "building" | "built" | "failed";
@@ -219,7 +220,9 @@ export const useBuild = create<BuildStore>((set, get) => {
           }
           return;
         }
-        await api.post(`/projects/${projectId}/builds`);
+        // The selected profile, as the menu shows it; with none, the backend builds its selected pair.
+        const { profile } = selectionOf(useProjects.getState().projects.find((p) => p.id === projectId));
+        await api.post(`/projects/${projectId}/builds`, profile ? { profile_id: profile.id } : undefined);
       } catch (e) {
         if (mine(projectId)) set({ notice: messageOf(e) });
       }

@@ -38,7 +38,8 @@ export type StudioEvent =
   | (Envelope<"settings.changed"> & { project_id: string | null })
   | (Envelope<"projects.changed"> & {
       project_id: string;
-      kind: "renamed" | "duplicated" | "removed" | "deleted" | "relinked" | "updated";
+      /** main_files: a main file, profile or the selection changed (routes_projects.py _main_files_changed). */
+      kind: "renamed" | "duplicated" | "removed" | "deleted" | "relinked" | "updated" | "main_files";
     })
   // AI agents (backend/studio/agent/changes.py, live.py): requests name the windows asked; the asked windows answer.
   | (Envelope<"agent.connected"> & { project_id: string; session_id: string; label: string; colour: string })
@@ -146,7 +147,40 @@ export interface ProjectOut {
   created_at: string;
   last_opened_at: string;
   missing: boolean;
+  /** The main files' paths. */
   roots: string[];
+  main_files: MainFileOut[];
+  /** The selected main file and its last profile; null when the project has no main file selected. */
+  selected: { root_id: string; profile_id: string | null } | null;
+}
+
+/** backend/studio/api/routes_projects.py ProfileOut: a build profile of one main file. */
+export interface ProfileOut {
+  id: string;
+  name: string;
+  /** "auto": the main file's % !TEX program comment, else compile.default_engine. */
+  engine: "auto" | "pdflatex" | "xelatex" | "lualatex";
+  bib_mode: "auto" | "bibtex" | "biber" | "none";
+  extra_args: string[];
+  /** null: the main file's name. */
+  job_name: string | null;
+  /** null: inherited from the settings. */
+  timeout_s: number | null;
+  memory_mb: number | null;
+  /** The engine a build would use now (Automatic applied). */
+  resolved_engine: string;
+}
+
+/** backend/studio/api/routes_projects.py MainFileOut */
+export interface MainFileOut {
+  id: string;
+  rel_path: string;
+  detected: string;
+  /** The file is gone from the folder. */
+  missing: boolean;
+  /** The last-used profile. */
+  profile_id: string | null;
+  profiles: ProfileOut[];
 }
 
 /** backend/studio/tex/env.py TexStatus (as returned by GET /tex/status and the tex.status event) */

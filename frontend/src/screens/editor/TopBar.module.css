@@ -18,6 +18,9 @@
 .truncate { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .mono { font-family: var(--font-code); }
 .meta { color: var(--text-secondary); font-size: 11px; }
+/* Main file › Profile: the main file part gives way first. */
+.mainFile { max-width: 320px; }
+.mainPart { display: inline-flex; align-items: center; gap: var(--space-1); min-width: 0; }
 
 .divider { flex: none; width: 1px; height: 20px; margin: 0 var(--space-1); background: var(--border-subtle); }
 
@@ -80,6 +83,8 @@
 
 @container (max-width: 1180px) {
   .hint { display: none; }
+  /* Only the profile name stays; the trigger's tooltip names the main file. */
+  [data-main-part] { display: none; }
 }
 @container (max-width: 1080px) {
   .draftKept { display: none; }

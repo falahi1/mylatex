@@ -94,7 +94,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
   const centre = useRef<HTMLDivElement>(null);
   const pdf = useRef<HTMLElement>(null);
   const { tree, error: treeError, reload } = useTree(projectId);
-  const { engine, choose } = useEngine(projectId);
+  const { engine } = useEngine(projectId);
   // A string, so typing (which changes the tabs on every key) doesn't re-render the whole shell.
   // Closed tabs with unsaved edits count too: their text is kept and Compile saves it.
   const unsavedKey = useEditor((s) => [...s.tabs.filter((t) => t.unsaved).map((t) => t.path), ...s.closedUnsaved].join("\n"));
@@ -321,8 +321,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
         project={project}
         unsavedCount={unsavedPaths.size}
         filesVisible={treeVisible}
-        engine={engine}
-        onChooseEngine={(id) => void choose(id).catch(() => {})}
+        files={files}
         onToggleFiles={toggleFiles}
         onCompile={commands.onCompile}
         onStop={commands.onStop}

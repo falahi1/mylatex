@@ -6,7 +6,7 @@ import { useSession } from "../../stores/session";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
 import { useProjects } from "../../stores/projects";
-import { project } from "../../test/fixtures";
+import { mainFile, profile, project } from "../../test/fixtures";
 import { renderEditor } from "../../test/editor";
 
 afterEach(() => {
@@ -228,24 +228,25 @@ test("top bar: no Restricted badge or bar for a trusted project", async () => {
   expect(screen.queryByText(/Restricted project/)).not.toBeInTheDocument();
 });
 
-test("top bar: main file and engine dropdowns patch the project; the trust dialog warns about shell escape", async () => {
+test("top bar: a detected document becomes the main file; the trust dialog warns about shell escape", async () => {
   const user = userEvent.setup();
+  const intro = mainFile({ id: "r2", rel_path: "chapters/intro.tex", profile_id: "pr2", profiles: [profile({ id: "pr2" })] });
   const { api } = renderEditor({
     project: project({ trust: "restricted" }),
     routes: {
-      "PATCH /projects/p1": (b: unknown) => project({ trust: "restricted", ...(b as object) }),
-      "PATCH /projects/p1/settings": { "compile.default_engine": { value: "xelatex", source: "project" } },
+      "PATCH /projects/p1": (b: unknown) =>
+        project({
+          trust: "restricted",
+          ...(b as object),
+          main_files: [intro, mainFile()],
+          selected: { root_id: "r2", profile_id: "pr2" },
+        }),
     },
   });
-  await user.click(await screen.findByRole("button", { name: /Main file: main\.tex/ }));
+  await user.click(await screen.findByRole("button", { name: "Main file and profile: main.tex › Default" }));
   await user.click(await screen.findByRole("menuitem", { name: /chapters\/intro\.tex/ }));
   expect(api.calls.find((c) => c.key === "PATCH /projects/p1")?.body).toEqual({ default_root: "chapters/intro.tex" });
-  expect(await screen.findByRole("button", { name: /Main file: chapters\/intro\.tex/ })).toBeInTheDocument();
-
-  await user.click(screen.getByRole("button", { name: /Engine: pdfLaTeX/ }));
-  await user.click(await screen.findByRole("menuitem", { name: "XeLaTeX" }));
-  expect(api.calls.find((c) => c.key === "PATCH /projects/p1/settings")?.body).toEqual({ "compile.default_engine": "xelatex" });
-  expect(await screen.findByRole("button", { name: /Engine: XeLaTeX/ })).toBeInTheDocument();
+  expect(await screen.findByRole("button", { name: "Main file and profile: chapters/intro.tex › Default" })).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Restricted" }));
   const dialog = screen.getByRole("dialog", { name: "Trust this project?" });

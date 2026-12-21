@@ -5,7 +5,10 @@ import { Kbd } from "./Kbd";
 import styles from "./Menu.module.css";
 
 export type MenuItem =
-  | { label: string; icon?: LucideIcon; onSelect: () => void; danger?: boolean; hint?: string; kbd?: string }
+  /** indent: a row under a heading or a parent row; it keeps an icon's room, so checked and unchecked rows line up. */
+  | { label: string; icon?: LucideIcon; onSelect: () => void; danger?: boolean; hint?: string; kbd?: string; indent?: boolean }
+  /** A label over the rows that follow; it can't be chosen. */
+  | { heading: string }
   | "separator";
 
 interface MenuProps {
@@ -22,6 +25,8 @@ interface MenuProps {
   /** The trigger can't be opened; triggerTitle says why. */
   disabled?: boolean;
   triggerTitle?: string;
+  /** Called each time the menu opens. */
+  onOpen?: () => void;
 }
 
 /** The CSS zoom in force on el (1 where the browser doesn't report it, as in tests). */
@@ -29,7 +34,7 @@ function zoomOf(el: HTMLElement): number {
   return el.currentCSSZoom || 1;
 }
 
-export function Menu({ items, label, triggerContent, triggerClassName, align = "end", triggerTabIndex, disabled, triggerTitle }: MenuProps) {
+export function Menu({ items, label, triggerContent, triggerClassName, align = "end", triggerTabIndex, disabled, triggerTitle, onOpen }: MenuProps) {
   const [open, setOpen] = useState(false);
   const [pos, setPos] = useState<{ top: number; right?: number; left?: number; maxHeight?: number }>({ top: 0, right: 0 });
   const trigger = useRef<HTMLButtonElement>(null);
@@ -45,6 +50,7 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
       setPos({ maxHeight: (window.innerHeight - 8) / z, top: (r.bottom + 2) / z, ...(align === "start" ? { left: r.left / z } : { right: (window.innerWidth - r.right) / z }) });
     }
     setOpen(true);
+    onOpen?.();
   }
 
   // Keep the menu inside the window: a trigger near the left edge would push a right-aligned menu off-screen, and
@@ -137,19 +143,23 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
             {items.map((item, i) =>
               item === "separator" ? (
                 <div key={i} className={styles.separator} role="separator" />
+              ) : "heading" in item ? (
+                <div key={i} className={styles.heading} role="presentation">
+                  {item.heading}
+                </div>
               ) : (
                 <button
                   key={i}
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
-                  className={`${styles.item} ${item.danger ? styles.danger : ""}`}
+                  className={[styles.item, item.danger && styles.danger, item.indent && styles.indent].filter(Boolean).join(" ")}
                   onClick={() => {
                     close(true);
                     item.onSelect();
                   }}
                 >
-                  {item.icon && <item.icon size={14} aria-hidden="true" />}
+                  {item.icon ? <item.icon size={14} aria-hidden="true" /> : item.indent && <span className={styles.iconRoom} aria-hidden="true" />}
                   <span className={styles.itemLabel}>{item.label}</span>
                   {item.hint && <span className={styles.hint}>{item.hint}</span>}
                   {item.kbd && <Kbd>{item.kbd}</Kbd>}

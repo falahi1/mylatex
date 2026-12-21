@@ -122,7 +122,7 @@ export const projectSection: Section = {
     { label: "Main file", terms: "% !TEX root", scope: "project", render: () => <MainFile /> },
     settingItem({
       setting: "compile.default_engine",
-      label: "Engine",
+      label: "Engine for Automatic profiles",
       help: "A % !TEX program line at the top of the main file is used as the default.",
       format: engineLabel,
       control: engineSelect,

@@ -629,3 +629,11 @@ test("settings: tabbing out of an unchanged field keeps the row's store error", 
   await user.tab();
   expect(within(limit).getByRole("alert")).toHaveTextContent("Disk full");
 });
+
+test("settings: compile.default_engine is the engine for Automatic profiles", async () => {
+  mockApi(routes());
+  render(<SettingsScreen scope="all" onBack={noop} />);
+  const engine = await screen.findByRole("group", { name: "Engine for Automatic profiles" });
+  expect(engine).toHaveAttribute("data-setting", "compile.default_engine");
+  expect(screen.queryByRole("group", { name: "Default engine" })).not.toBeInTheDocument();
+});

@@ -1,4 +1,4 @@
-import type { ProjectOut, SettingValue, TexStatus, TreeNode, TreeOut } from "../api/types";
+import type { MainFileOut, ProfileOut, ProjectOut, SettingValue, TexStatus, TreeNode, TreeOut } from "../api/types";
 
 export function project(over: Partial<ProjectOut> = {}): ProjectOut {
   return {
@@ -13,8 +13,29 @@ export function project(over: Partial<ProjectOut> = {}): ProjectOut {
     last_opened_at: "2026-01-02T00:00:00Z",
     missing: false,
     roots: ["main.tex"],
+    main_files: [mainFile()],
+    selected: { root_id: "r1", profile_id: "pr1" },
     ...over,
   };
+}
+
+export function profile(over: Partial<ProfileOut> = {}): ProfileOut {
+  return {
+    id: "pr1",
+    name: "Default",
+    engine: "auto",
+    bib_mode: "auto",
+    extra_args: [],
+    job_name: null,
+    timeout_s: null,
+    memory_mb: null,
+    resolved_engine: "pdflatex",
+    ...over,
+  };
+}
+
+export function mainFile(over: Partial<MainFileOut> = {}): MainFileOut {
+  return { id: "r1", rel_path: "main.tex", detected: "auto", missing: false, profile_id: "pr1", profiles: [profile()], ...over };
 }
 
 const tool = (version: string | null) => ({ path: "C:\TeX\bin\tool.exe", version });

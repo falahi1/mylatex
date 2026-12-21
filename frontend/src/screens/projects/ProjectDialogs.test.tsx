@@ -243,6 +243,38 @@ test("open folder: overlap error names the project and offers Choose another fol
   await waitFor(() => expect(onClose).toHaveBeenCalled()); // second Windows dialog was cancelled
 });
 
+test("open folder: no main file chosen and several detected candidates ask which is the main file", async () => {
+  // Since Phase 2c the backend makes no main file when it can't choose one, so roots is empty.
+  const opened = project({ id: "m2", default_root: null, roots: [], main_files: [], selected: null });
+  stubFetch({
+    "POST /dialog/folder": () => ok({ path: "C:/Docs/thesis" }),
+    "POST /projects/open": () => ok(opened),
+    "GET /projects/m2/analysis/roots": () =>
+      ok([
+        { rel_path: "cover.tex", score: 5, reasons: ["top_level"] },
+        { rel_path: "thesis.tex", score: 9, reasons: ["top_level"] },
+      ]),
+  });
+  const onOpened = vi.fn();
+  render(<OpenFolderFlow onClose={() => {}} onOpened={onOpened} />);
+  await screen.findByRole("dialog", { name: "Which file is the main file?" });
+  expect(screen.getByRole("radio", { name: /thesis\.tex/ })).toBeChecked();
+  expect(screen.getByRole("radio", { name: /cover\.tex/ })).not.toBeChecked();
+  expect(onOpened).not.toHaveBeenCalled();
+});
+
+test("open folder: a project with a main file opens without asking", async () => {
+  const opened = project({ id: "m3" });
+  const api = stubFetch({
+    "POST /dialog/folder": () => ok({ path: "C:/Docs/thesis" }),
+    "POST /projects/open": () => ok(opened),
+  });
+  const onOpened = vi.fn();
+  render(<OpenFolderFlow onClose={() => {}} onOpened={onOpened} />);
+  await waitFor(() => expect(onOpened).toHaveBeenCalledWith(opened));
+  expect(api.calls.map((c) => c.key)).not.toContain("GET /projects/m3/analysis/roots");
+});
+
 test("open folder: several main candidates show the chooser with reasons; the choice is saved as default_root", async () => {
   const user = userEvent.setup();
   const opened = project({ id: "m1", default_root: null, roots: ["thesis.tex", "cover.tex"] });

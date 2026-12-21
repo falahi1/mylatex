@@ -1,7 +1,8 @@
+import { useCallback, useMemo } from "react";
 import { create } from "zustand";
 import { api, ApiError } from "../api/client";
 import { events } from "../api/events";
-import type { BuildSummary, DraftSummary, ProjectOut, TexStatus } from "../api/types";
+import type { BuildSummary, DraftSummary, MainFileOut, ProfileOut, ProjectOut, TexStatus } from "../api/types";
 import { enterProject } from "../restore";
 import { useAppNotices } from "./appNotices";
 import { useConnection } from "./connection";
@@ -28,8 +29,13 @@ interface ProjectsStore {
   openInWindow: (id: string, newWindow: boolean) => Promise<void>;
   /** Back to the project list in this window. */
   closeProject: () => void;
-  /** PATCH /projects/{id} with trust, default_root, name or pinned; the list takes the answer. */
-  patchProject: (id: string, changes: { trust?: string; default_root?: string }) => Promise<void>;
+  /**
+   * PATCH /projects/{id} with trust, default_root (adds that file as a main file if needed and selects it) or
+   * selected_profile_id (selects the profile and its main file); the list takes the answer.
+   */
+  patchProject: (id: string, changes: { trust?: string; default_root?: string; selected_profile_id?: string }) => Promise<void>;
+  /** GET /projects/{id}: after a main file or profile change. */
+  refresh: (id: string) => Promise<void>;
   /** POST /projects/{id}/relink, then enters the project like a restart, so its drafts are checked and restored. */
   relink: (id: string, newPath: string, sameProject: boolean) => Promise<void>;
   rename: (id: string, name: string) => Promise<ProjectOut>;
@@ -126,6 +132,11 @@ export const useProjects = create<ProjectsStore>((set) => ({
     set((s) => ({ projects: replace(s.projects, p) }));
   },
 
+  refresh: async (id) => {
+    const p = await api.get<ProjectOut>(`/projects/${id}`);
+    set((s) => ({ projects: replace(s.projects, p) }));
+  },
+
   relink: async (id, newPath, sameProject) => {
     const p = await api.post<ProjectOut>(`/projects/${id}/relink`, { new_path: newPath, same_project: sameProject });
     set((s) => ({ projects: replace(s.projects, p) }));
@@ -208,7 +219,9 @@ events.subscribe("projects.changed", (e) => {
   if (e.project_id === useProjects.getState().current && (e.kind === "removed" || e.kind === "deleted")) {
     void leaveGone(e.project_id, e.kind);
   }
-  void useProjects.getState().load().catch(() => {});
+  // A main file, profile or selection changed: only that project's menu needs the new state.
+  if (e.kind === "main_files") void useProjects.getState().refresh(e.project_id).catch(() => {});
+  else void useProjects.getState().load().catch(() => {});
 });
 
 // The "left in another window" banner belongs to the list it sent the window back to.
@@ -231,3 +244,20 @@ events.subscribe("build.finished", (e) => {
     lastBuild: { ...s.lastBuild, [e.project_id]: { status: e.status, created_at: e.ts, finished_at: e.ts } },
   }));
 });
+
+/** The selected main file and profile of a project (from its ProjectOut), or nulls. */
+export function selectionOf(p: ProjectOut | undefined): { mainFile: MainFileOut | null; profile: ProfileOut | null } {
+  const mainFile = p?.main_files.find((m) => m.id === p.selected?.root_id) ?? null;
+  const profile = mainFile?.profiles.find((x) => x.id === p?.selected?.profile_id) ?? mainFile?.profiles[0] ?? null;
+  return { mainFile, profile };
+}
+
+/** The project's selected main file and profile, and select(profileId), which also selects the profile's main file. */
+export function useSelection(projectId: string) {
+  const p = useProjects((s) => s.projects.find((x) => x.id === projectId));
+  const select = useCallback(
+    (profileId: string) => useProjects.getState().patchProject(projectId, { selected_profile_id: profileId }),
+    [projectId],
+  );
+  return { ...useMemo(() => selectionOf(p), [p]), select };
+}
