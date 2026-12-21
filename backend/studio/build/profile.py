@@ -39,8 +39,13 @@ def _bad(message: str, arg: str) -> InvalidSetting:
 
 
 def _name(arg: str) -> str | None:
-    m = _ARG_RE.match(arg)
+    m = _ARG_RE.fullmatch(arg)  # not match: "$" would let a trailing newline through
     return m.group(1).lower() if m else None
+
+
+def _names_option(name: str, options: frozenset[str]) -> bool:
+    """Whether name is one of the options or, as getopt_long accepts, an abbreviation of one."""
+    return name in options or (len(name) >= 2 and any(o.startswith(name) for o in options))
 
 
 def check_extra_args(args: list[str], trust: str) -> None:
@@ -51,9 +56,9 @@ def check_extra_args(args: list[str], trust: str) -> None:
         if name is None:
             raise _bad(f"{a!r} is not an engine option: use letters, digits and - . _ , : + only, "
                        "as in -halt-on-error or -name=value", a)
-        if name in SHELL_FLAGS:
+        if _names_option(name, SHELL_FLAGS):
             raise _bad(_SHELL_MESSAGE, a)
-        if name in REFUSED:
+        if _names_option(name, REFUSED):
             raise _bad(f"-{name} is set by the app or by another profile field and cannot be given here", a)
         if trust == "restricted" and name not in RESTRICTED_ALLOWED:
             raise _bad(f"-{name} is not allowed in a Restricted project; "

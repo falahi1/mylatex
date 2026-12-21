@@ -99,3 +99,29 @@ def test_snapshot_round_trip(tmp_path):
     assert Snapshot.from_json(s.to_json()) == s
     n = resolve(None, "thesis.tex", _root(tmp_path), _settings())
     assert Snapshot.from_json(n.to_json()) == n
+
+
+@pytest.mark.parametrize("arg", ["-halt-on-error\n", "-halt-on-error\n-shell-escape", "\n-8bit"])
+def test_trailing_newline_refused_at_every_trust(arg):
+    for trust in TRUSTS:
+        with pytest.raises(InvalidSetting):
+            check_extra_args([arg], trust)
+
+
+@pytest.mark.parametrize("arg", ["-shell-esc", "-enable-write", "--shell-e", "-restrict-w"])
+def test_abbreviated_shell_flags_refused(arg):
+    for trust in TRUSTS:
+        with pytest.raises(InvalidSetting, match="trust level"):
+            check_extra_args([arg], trust)
+
+
+@pytest.mark.parametrize("arg", ["-output-dir=x", "-jobn=x", "-aux-dir=x", "-interact=batchmode", "-synct=0"])
+def test_abbreviated_refused_options_refused(arg):
+    for trust in TRUSTS:
+        with pytest.raises(InvalidSetting):
+            check_extra_args([arg], trust)
+
+
+def test_allowed_options_still_accepted():
+    for trust in TRUSTS:
+        check_extra_args(["-halt-on-error", "-8bit", "-src-specials"], trust)
