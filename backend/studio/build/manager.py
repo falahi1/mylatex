@@ -328,17 +328,15 @@ def _magic_root(project_root: Path, rel: str) -> str | None:
         return None
 
 
-def _profile_for(conn, main: MainFile) -> Profile:
-    """The main file's last-used profile; if that is gone, its first one; a main file left with none gets a
-    Default one (spec 5.2, ruling 2: never an error)."""
+def _profile_for(main: MainFile | None) -> Profile | None:
+    """The main file's last-used profile; if that is gone, its first one; None for a main file that is not stored
+    yet or has none (the caller then creates a Default one, spec 5.2, ruling 2: never an error)."""
+    if main is None:
+        return None
     by_id = {p.id: p for p in main.profiles}
     if main.last_profile_id in by_id:
         return by_id[main.last_profile_id]
-    if main.profiles:
-        return main.profiles[0]
-    profile = create_profile(conn, main.id, name="Default")
-    conn.execute("UPDATE root_files SET profile_id = ? WHERE id = ?", (profile.id, main.id))
-    return profile
+    return main.profiles[0] if main.profiles else None
 
 
 def _check_root(project: Project, rel: str) -> tuple[str, Path]:
@@ -354,11 +352,12 @@ def _check_root(project: Project, rel: str) -> tuple[str, Path]:
 
 
 def _main_and_profile(conn, project: Project, root: str | None,
-                      profile_id: str | None) -> tuple[MainFile, Profile, Path]:
-    """What a build request builds (spec 5.2): `profile_id` is that profile and its main file (a `root` that
-    names another file is refused); else `root` is that main file with its last profile (a file that is not
-    yet a main file becomes one; a file whose `% !TEX root` names another builds that one); else the selected
-    main file with its last profile."""
+                      profile_id: str | None) -> tuple[MainFile | None, Profile | None, str, Path]:
+    """What a build request builds (spec 5.2), without writing anything: `profile_id` is that profile and its
+    main file (a `root` that names another file is refused); else `root` is that main file with its last
+    profile (a file that is not yet a main file becomes one; a file whose `% !TEX root` names another builds
+    that one); else the selected main file with its last profile. Returns (main file or None when it is not
+    stored yet, profile or None when it has none, its path, the file)."""
     mains = list_main_files(conn, project.id)
     if profile_id is not None:
         profile = get_profile(conn, profile_id)
@@ -368,18 +367,18 @@ def _main_and_profile(conn, project: Project, root: str | None,
         rel, target = _check_root(project, main.rel_path)
         if root is not None and canonical_rel(Path(project.path), root) != rel:
             raise InvalidRequest("The profile belongs to another main file", {"root": root, "profile_id": profile_id})
-        return main, profile, target
+        return main, profile, rel, target
     if root is not None:
         rel, target = _check_root(project, root)
         if (named := _magic_root(Path(project.path), rel)) is not None and named != rel:
             rel, target = _check_root(project, named)
-        main = next((m for m in mains if m.rel_path == rel), None) or add_main_file(conn, project.id, rel)
-        return main, _profile_for(conn, main), target
+        main = next((m for m in mains if m.rel_path == rel), None)
+        return main, _profile_for(main), rel, target
     main = next((m for m in mains if m.rel_path == project.default_root), None) if project.default_root else None
     if main is None:
         raise NoRootFile("This project has no root file", {"project_id": project.id})
-    _, target = _check_root(project, main.rel_path)
-    return main, _profile_for(conn, main), target
+    rel, target = _check_root(project, main.rel_path)
+    return main, _profile_for(main), rel, target
 
 
 @dataclass
@@ -470,13 +469,23 @@ class BuildManager:
             settings = resolve_settings(conn, self.paths, project_id)
             if engine is not None and engine not in ENGINES:
                 raise InvalidEngine("Unknown engine", {"engine": engine})
-            main, profile, target = _main_and_profile(conn, project, root, profile_id)
-            chosen = main.rel_path
+            main, profile, chosen, target = _main_and_profile(conn, project, root, profile_id)
+            # A Default profile resolves like a new one, so the checks run before anything is written: a refused
+            # request leaves no main file or profile behind.
             snapshot = resolve(profile, chosen, target, settings, engine)  # only a validated root is opened
             if snapshot.engine not in ENGINES:
                 raise InvalidEngine("Unknown engine", {"engine": snapshot.engine})
             engine = snapshot.engine
             require_tex(settings["tex.bin_dir"].value, engine)
+            if main is None or profile is None:
+                if main is None:
+                    main = add_main_file(conn, project_id, chosen)
+                    profile = _profile_for(main)
+                if profile is None:
+                    profile = create_profile(conn, main.id, name="Default")
+                    conn.execute("UPDATE root_files SET profile_id = ? WHERE id = ?", (profile.id, main.id))
+                snapshot = resolve(profile, chosen, target, settings, engine)
+                self._publish("projects.changed", {"project_id": project_id, "kind": "main_files"})
             build_id = uuid.uuid4().hex
             with self._lock:
                 if project_id in self._forgotten:  # the flag is set under this lock
@@ -680,6 +689,7 @@ class BuildManager:
             try:
                 check_extra_args(list(snap.extra_args), trust)
             except InvalidSetting as e:
+                extra_args = ()  # the build stops here; the command is built only for the record
                 arg = (e.detail or {}).get("arg")
                 refused = Problem("error", "profile_args_refused", None, None,
                                   f"The {snap.profile_name} profile's extra argument {arg} can't be used: {e.message}"

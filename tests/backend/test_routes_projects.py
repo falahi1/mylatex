@@ -251,3 +251,161 @@ def test_watch_unknown_project_is_404_and_registers_nothing(client, project):
     r = client.post(f"/api/v1/projects/{p['id']}/watch")
     assert r.status_code == 404 and r.json()["code"] == "not_found"
     assert client.get("/api/v1/projects").json() == []
+
+
+# ---- main files and build profiles ----------------------------------------------------------
+
+API = "/api/v1"
+
+
+@pytest.fixture
+def events(client, monkeypatch):
+    seen = []
+    real = client.app.state.hub.publish
+    monkeypatch.setattr(client.app.state.hub, "publish", lambda t, p: (seen.append((t, p)), real(t, p))[1])
+    return seen
+
+
+def _open(client, project):
+    (project / "main.tex").write_bytes(b"\\documentclass{article}\n")
+    return client.post(f"{API}/projects/open", json={"path": str(project)}).json()
+
+
+def _main_events(events, pid):
+    return [e for e in events if e == ("projects.changed", {"project_id": pid, "kind": "main_files"})]
+
+
+def test_project_json_has_main_files_selected_and_resolved_engine(client, project):
+    (project / "main.tex").write_bytes(b"% !TEX program = lualatex\n\\documentclass{article}\n")
+    p = client.post(f"{API}/projects/open", json={"path": str(project)}).json()
+    [mf] = p["main_files"]
+    assert mf["rel_path"] == "main.tex" and mf["missing"] is False and mf["detected"] in ("auto", "manual")
+    [pr] = mf["profiles"]
+    assert set(pr) == {"id", "name", "engine", "bib_mode", "extra_args", "job_name", "timeout_s", "memory_mb",
+                       "resolved_engine"}
+    assert pr["engine"] == "auto" and pr["resolved_engine"] == "lualatex"
+    assert mf["profile_id"] == pr["id"]
+    assert p["selected"] == {"root_id": mf["id"], "profile_id": pr["id"]}
+    assert p["roots"] == ["main.tex"]
+
+
+def test_selected_is_null_without_a_main_file(client, tmp_path):
+    folder = tmp_path / "blank"
+    folder.mkdir()
+    p = client.post(f"{API}/projects/open", json={"path": str(folder), "confirm_no_tex": True}).json()
+    assert p["selected"] is None and p["main_files"] == [] and p["roots"] == []
+
+
+def test_main_file_is_missing_after_the_file_is_deleted(client, project):
+    p = _open(client, project)
+    (project / "main.tex").unlink()
+    [mf] = client.get(f"{API}/projects/{p['id']}").json()["main_files"]
+    assert mf["missing"] is True
+
+
+def test_add_and_remove_main_file(client, project, events):
+    p = _open(client, project)
+    (project / "slides.tex").write_bytes(b"\\documentclass{beamer}\n")
+    r = client.post(f"{API}/projects/{p['id']}/roots", json={"rel_path": "slides.tex"})
+    assert r.status_code == 201
+    body = r.json()
+    assert body["rel_path"] == "slides.tex" and len(body["profiles"]) == 1 and body["profiles"][0]["name"] == "Default"
+    assert len(_main_events(events, p["id"])) == 1
+    assert client.get(f"{API}/projects/{p['id']}").json()["roots"] == ["main.tex", "slides.tex"]
+    assert client.delete(f"{API}/projects/{p['id']}/roots/{body['id']}").status_code == 204
+    assert len(_main_events(events, p["id"])) == 2
+    assert client.get(f"{API}/projects/{p['id']}").json()["roots"] == ["main.tex"]
+
+
+def test_add_main_file_errors(client, project):
+    p = _open(client, project)
+    (project / "sub").mkdir()
+    r = client.post(f"{API}/projects/{p['id']}/roots", json={"rel_path": "nope.tex"})
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert client.post(f"{API}/projects/{p['id']}/roots", json={"rel_path": "sub"}).json()["code"] == "not_found"
+    assert client.post(f"{API}/projects/{p['id']}/roots", json={"rel_path": "../x.tex"}).status_code in (400, 403)
+    assert client.post(f"{API}/projects/nope/roots", json={"rel_path": "main.tex"}).status_code == 404
+
+
+def test_remove_main_file_of_another_project_is_not_found(client, project, tmp_path):
+    p = _open(client, project)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "main.tex").write_bytes(b"\\documentclass{article}\n")
+    q = client.post(f"{API}/projects/open", json={"path": str(other)}).json()
+    r = client.delete(f"{API}/projects/{p['id']}/roots/{q['main_files'][0]['id']}")
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert len(client.get(f"{API}/projects/{q['id']}").json()["main_files"]) == 1
+
+
+def test_profile_create_patch_duplicate_delete(client, project, events):
+    p = _open(client, project)
+    root = p["main_files"][0]["id"]
+    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "Final", "engine": "xelatex", "bib_mode": "biber",
+                                                          "extra_args": ["-halt-on-error"], "job_name": "final",
+                                                          "timeout_s": 60, "memory_mb": 2048})
+    assert r.status_code == 201
+    pr = r.json()
+    assert (pr["name"], pr["engine"], pr["bib_mode"], pr["extra_args"], pr["job_name"], pr["timeout_s"],
+            pr["memory_mb"], pr["resolved_engine"]) == ("Final", "xelatex", "biber", ["-halt-on-error"], "final",
+                                                        60, 2048, "xelatex")
+    assert len(_main_events(events, p["id"])) == 1
+    r = client.patch(f"{API}/profiles/{pr['id']}", json={"engine": "auto", "job_name": None, "name": "Final 2"})
+    assert r.status_code == 200 and r.json()["name"] == "Final 2" and r.json()["job_name"] is None
+    assert r.json()["extra_args"] == ["-halt-on-error"]  # not sent, so unchanged
+    assert r.json()["resolved_engine"] == "pdflatex"
+    assert len(_main_events(events, p["id"])) == 2
+    r = client.post(f"{API}/profiles/{pr['id']}/duplicate")
+    assert r.status_code == 201 and r.json()["name"] == "Final 2 copy" and r.json()["id"] != pr["id"]
+    assert len(_main_events(events, p["id"])) == 3
+    assert client.delete(f"{API}/profiles/{r.json()['id']}").status_code == 204
+    assert len(_main_events(events, p["id"])) == 4
+    assert [x["name"] for x in client.get(f"{API}/projects/{p['id']}").json()["main_files"][0]["profiles"]] == [
+        "Default", "Final 2"]
+
+
+def test_profile_validation_errors_name_the_field(client, project, events):
+    p = _open(client, project)
+    root = p["main_files"][0]["id"]
+    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "A", "engine": "nope"})
+    assert r.status_code in (400, 422) and r.json()["code"] == "invalid_setting"
+    assert r.json()["detail"]["field"] == "engine"
+    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "A", "extra_args": ["-shell-escape"]})
+    assert r.json()["code"] == "invalid_setting" and r.json()["detail"]["field"] == "extra_args"
+    assert r.json()["detail"]["arg"] == "-shell-escape"
+    r = client.post(f"{API}/roots/{root}/profiles", json={"engine": "xelatex"})
+    assert r.json()["code"] == "invalid_setting" and r.json()["detail"]["field"] == "name"
+    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "Default"})  # duplicate name
+    assert r.json()["detail"]["field"] == "name"
+    pid = p["main_files"][0]["profiles"][0]["id"]
+    assert client.patch(f"{API}/profiles/{pid}", json={"timeout_s": 1}).json()["detail"]["field"] == "timeout_s"
+    assert _main_events(events, p["id"]) == []  # nothing changed, nothing published
+
+
+def test_profile_not_found_and_last_profile(client, project, events):
+    p = _open(client, project)
+    pid = p["main_files"][0]["profiles"][0]["id"]
+    assert client.post(f"{API}/roots/nope/profiles", json={"name": "x"}).json()["code"] == "not_found"
+    assert client.patch(f"{API}/profiles/nope", json={"name": "x"}).status_code == 404
+    assert client.post(f"{API}/profiles/nope/duplicate").status_code == 404
+    assert client.delete(f"{API}/profiles/nope").status_code == 404
+    r = client.delete(f"{API}/profiles/{pid}")
+    assert r.status_code == 400 and r.json()["code"] == "invalid_request"
+    assert _main_events(events, p["id"]) == []
+
+
+def test_patch_selected_profile_id(client, project, tmp_path):
+    p = _open(client, project)
+    root = p["main_files"][0]["id"]
+    second = client.post(f"{API}/roots/{root}/profiles", json={"name": "Second"}).json()
+    r = client.patch(f"{API}/projects/{p['id']}", json={"selected_profile_id": second["id"]})
+    assert r.status_code == 200
+    assert r.json()["selected"] == {"root_id": root, "profile_id": second["id"]}
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "main.tex").write_bytes(b"\\documentclass{article}\n")
+    q = client.post(f"{API}/projects/open", json={"path": str(other)}).json()
+    foreign = q["main_files"][0]["profiles"][0]["id"]
+    r = client.patch(f"{API}/projects/{p['id']}", json={"selected_profile_id": foreign})
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    assert client.get(f"{API}/projects/{p['id']}").json()["selected"]["profile_id"] == second["id"]

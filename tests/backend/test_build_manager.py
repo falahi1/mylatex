@@ -1901,3 +1901,50 @@ def test_two_profiles_build_in_separate_folders(mgr, proj, conn, fake):
     a, b = (c[0].out_dir for c in fake.calls)
     assert a != b and a.parent == b.parent
     assert {a.name, b.name} == {f"_p-{main.profiles[0].id[:8]}", f"_p-{final.id[:8]}"}
+
+
+def _main_file_count(mgr, proj):
+    c = connect(mgr.paths.db_file)
+    try:
+        return c.execute("SELECT COUNT(*) FROM root_files WHERE project_id = ?", (proj.id,)).fetchone()[0]
+    finally:
+        c.close()
+
+
+def _changed_events(mgr, proj):
+    return [p for t, p in mgr.hub.events if t == "projects.changed" and p["project_id"] == proj.id]
+
+
+def test_a_new_main_file_or_default_profile_publishes_main_files_changed(mgr, proj, conn):
+    write(proj, "other.tex", DOC)
+    before = len(_changed_events(mgr, proj))
+    wait_finished(mgr, mgr.request_build(proj.id, "other.tex", None))  # other.tex becomes a main file
+    assert _changed_events(mgr, proj)[before:] == [{"project_id": proj.id, "kind": "main_files"}]
+    wait_finished(mgr, mgr.request_build(proj.id, "other.tex", None))  # nothing new: nothing published
+    assert len(_changed_events(mgr, proj)) == before + 1
+    main = next(m for m in list_main_files(conn, proj.id) if m.rel_path == "other.tex")
+    conn.execute("DELETE FROM build_profiles WHERE root_id = ?", (main.id,))
+    wait_finished(mgr, mgr.request_build(proj.id, "other.tex", None))  # a Default profile is created again
+    assert len(_changed_events(mgr, proj)) == before + 2
+
+
+def test_a_refused_request_leaves_no_main_file_behind(mgr, proj, monkeypatch):
+    write(proj, "other.tex", DOC)
+    start, events = _main_file_count(mgr, proj), len(_changed_events(mgr, proj))
+    monkeypatch.setattr("studio.build.manager.require_tex", raise_(TexNotFound("no tex", {"missing": ["latexmk"]})))
+    with pytest.raises(TexNotFound):
+        mgr.request_build(proj.id, "other.tex", None)
+    assert _main_file_count(mgr, proj) == start
+    monkeypatch.setattr("studio.build.manager.require_tex", lambda *a, **k: None)
+    with pytest.raises(InvalidEngine):
+        mgr.request_build(proj.id, "other.tex", "nonsense")
+    assert _main_file_count(mgr, proj) == start
+    assert len(_changed_events(mgr, proj)) == events
+
+
+def test_refused_stored_args_that_fail_the_pattern_do_not_become_an_infrastructure_error(mgr, proj, conn, fake):
+    update_project(conn, proj.id, trust="trusted")
+    profile = _main(conn, proj).profiles[0]
+    conn.execute("UPDATE build_profiles SET extra_args = ? WHERE id = ?", ('["bad arg with spaces"]', profile.id))
+    r = run(mgr, proj)
+    assert r.status == "failed" and r.failure_code == "profile_args_refused" and fake.calls == []
