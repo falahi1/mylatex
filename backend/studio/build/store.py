@@ -1,7 +1,7 @@
 """Build and problem rows. Every function commits before it returns."""
 import json
 import sqlite3
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -38,7 +38,8 @@ def _now() -> str:
 
 
 def _row(r: sqlite3.Row) -> BuildRow:
-    return BuildRow(**{k: r[k] for k in r.keys()})
+    # Columns added by migration 0004 (root_id, profile_id, ...) are read by the later profile tasks.
+    return BuildRow(**{f.name: r[f.name] for f in fields(BuildRow)})
 
 
 def create_build(conn: sqlite3.Connection, id: str, project_id: str, root: str, engine: str) -> BuildRow:

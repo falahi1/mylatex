@@ -23,6 +23,7 @@ from studio.files.restore import check_drafts
 from studio.files.save import SaveItem, ensure_readable, read_text, save_all, save_text
 from studio.files.textcodec import Encoding, Eol, decode
 from studio.files import upload as uploads
+from studio.projects.profiles import follow_rename
 from studio.projects.registry import Project, get_project
 
 router = api_router("/api/v1")
@@ -159,8 +160,11 @@ def create(project: Live, body: CreateBody) -> Response:
 
 
 @router.post("/projects/{id}/file/rename")
-def rename(project: Live, body: RenameBody) -> Response:
-    rename_entry(Path(project.path), body.src, body.dst)
+def rename(project: Live, body: RenameBody, conn=Depends(get_conn)) -> Response:
+    root = Path(project.path)
+    src = canonical_rel(root, body.src)  # the stored spelling, read before the rename
+    rename_entry(root, body.src, body.dst)
+    follow_rename(conn, project.id, src, canonical_rel(root, body.dst))
     return Response(status_code=200)
 
 

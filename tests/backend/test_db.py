@@ -9,11 +9,11 @@ from studio.errors import Conflict
 def test_migrate_fresh_creates_tables(conn):
     names = {r["name"] for r in conn.execute("select name from sqlite_master where type='table'")}
     assert {"projects", "root_files", "settings", "history_entries"} <= names
-    assert conn.execute("pragma user_version").fetchone()[0] == 3
+    assert conn.execute("pragma user_version").fetchone()[0] == 4
 
 
 def test_migrate_is_idempotent(conn):
-    assert migrate(conn) == 3
+    assert migrate(conn) == 4
 
 
 def test_migrate_applies_only_newer_scripts(tmp_path):
@@ -103,3 +103,43 @@ def test_build_errors_carry_codes(name, status, code):
     import studio.errors as errors
     e = getattr(errors, name)("m")
     assert (e.status, e.code) == (status, code)
+
+
+def test_0004_migrates_a_0_2_0_database(tmp_path):
+    import shutil
+    from studio.db import MIGRATIONS_DIR
+    from studio.projects.profiles import list_main_files
+    old = tmp_path / "m"
+    old.mkdir()
+    for f in MIGRATIONS_DIR.glob("000[123]_*.sql"):
+        shutil.copy(f, old / f.name)
+    conn = connect(tmp_path / "t.db")
+    try:
+        assert migrate(conn, old) == 3
+        for pid in ("A", "B"):
+            conn.execute("INSERT INTO projects (id, path, name, output_slug, created_at, last_opened_at) "
+                         "VALUES (?, ?, ?, ?, 'x', 'x')", (pid, f"C:/p{pid}", pid, pid))
+        rows = [("a-main", "A", "main.tex", "auto"), ("a-tikz", "A", "fig/tikz.tex", "auto"),
+                ("a-slides", "A", "slides.tex", "auto"), ("a-notes", "A", "notes.tex", "manual"),
+                ("b-main", "B", "main.tex", "auto")]
+        for i, p, rel, det in rows:
+            conn.execute("INSERT INTO root_files (id, project_id, rel_path, detected) VALUES (?, ?, ?, ?)",
+                         (i, p, rel, det))
+        conn.execute("UPDATE projects SET default_root_id='a-main' WHERE id='A'")
+        conn.execute("UPDATE projects SET default_root_id='b-main' WHERE id='B'")
+        conn.execute("INSERT INTO settings VALUES ('A', 'compile.default_engine', '\"xelatex\"')")
+        conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at) "
+                     "VALUES ('b1', 'A', 'slides.tex', 'pdflatex', 'succeeded', 'x')")
+        conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at) "
+                     "VALUES ('b2', 'A', 'sub/Deep.name.tex', 'pdflatex', 'failed', 'x')")
+        assert migrate(conn) == 4
+        a, b = list_main_files(conn, "A"), list_main_files(conn, "B")
+        assert [m.rel_path for m in a] == ["main.tex", "notes.tex", "slides.tex"]
+        assert all(p.engine == "xelatex" and p.name == "Default" for m in a for p in m.profiles)
+        assert [p.engine for m in b for p in m.profiles] == ["auto"]
+        assert all(m.last_profile_id == m.profiles[0].id for m in a)
+        jobs = dict(conn.execute("SELECT id, job_name FROM builds").fetchall())
+        assert jobs == {"b1": "slides", "b2": "Deep.name"}
+        assert conn.execute("SELECT root_id FROM builds WHERE id='b1'").fetchone()[0] == "a-slides"
+    finally:
+        conn.close()

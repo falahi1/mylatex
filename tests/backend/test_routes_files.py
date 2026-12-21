@@ -440,3 +440,22 @@ def test_save_all_route_saves_and_reports_a_conflict(client, pid, project):
 def test_save_all_route_accepts_at_most_200_files(client, pid):
     b = f"/api/v1/projects/{pid}/files/save-all"
     assert client.post(b, json={"files": [_draft_body("x.tex")] * 201}).status_code == 422
+
+
+def test_renaming_a_main_file_keeps_its_profiles(client, pid, project, conn):
+    base = f"/api/v1/projects/{pid}"
+    (project / "ch").mkdir()
+    (project / "ch" / "a.tex").write_text("\\documentclass{article}")
+    from studio.projects.profiles import add_main_file, create_profile, list_main_files, select_profile
+    
+    mf = add_main_file(conn, pid, "main.tex")
+    sub = add_main_file(conn, pid, "ch/a.tex")
+    extra = create_profile(conn, mf.id, name="Draft")
+    select_profile(conn, pid, extra.id)
+    assert client.post(f"{base}/file/rename", json={"from": "main.tex", "to": "thesis.tex"}).status_code == 200
+    assert client.post(f"{base}/file/rename", json={"from": "ch", "to": "chapters"}).status_code == 200
+    got = {m.rel_path: m for m in list_main_files(conn, pid)}
+    assert set(got) == {"thesis.tex", "chapters/a.tex"}
+    assert got["thesis.tex"].id == mf.id and [p.name for p in got["thesis.tex"].profiles] == ["Default", "Draft"]
+    assert got["chapters/a.tex"].id == sub.id
+    assert client.get(f"/api/v1/projects/{pid}").json()["default_root"] == "thesis.tex"

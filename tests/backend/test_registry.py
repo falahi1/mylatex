@@ -358,3 +358,41 @@ def test_delete_removes_build_files_not_to_recycle_bin(conn, paths, project, mon
     forget_project(conn, paths, p.id)
     assert trashed == [str(project)]
     assert not out.exists()
+
+def test_register_adds_only_the_chosen_root(conn, paths, tmp_path):
+    from studio.projects.profiles import list_main_files
+    one = tmp_path / "one"; one.mkdir()
+    (one / "main.tex").write_text("\\documentclass{article}")
+    (one / "notes.txt").write_text("not a candidate")
+    p = open_project(conn, paths, one)
+    mfs = list_main_files(conn, p.id)
+    assert [m.rel_path for m in mfs] == ["main.tex"] and p.default_root == "main.tex"
+    assert [pr.name for pr in mfs[0].profiles] == ["Default"] and mfs[0].last_profile_id == mfs[0].profiles[0].id
+    two = tmp_path / "two"; two.mkdir()  # choose_root answers only for a single candidate (even with a main.tex)
+    (two / "main.tex").write_text("\\documentclass{article}")
+    (two / "a.tex").write_text("\\documentclass{article}")
+    (two / "b.tex").write_text("\\documentclass{article}")
+    q = open_project(conn, paths, two)
+    assert list_main_files(conn, q.id) == [] and q.default_root is None
+
+
+def test_relink_keeps_rows_whose_file_exists(conn, paths, project, tmp_path):
+    from studio.projects.profiles import create_profile, list_main_files
+    (project / "main.tex").write_text("\\documentclass{article}")
+    (project / "manual.tex").write_text("text"); (project / "gone.tex").write_text("text")
+    (project / "other.tex").write_text("\\documentclass{article}")
+    p = open_project(conn, paths, project)
+    update_project(conn, p.id, default_root="manual.tex")
+    update_project(conn, p.id, default_root="gone.tex")
+    update_project(conn, p.id, default_root="main.tex")
+    before = {m.rel_path: m for m in list_main_files(conn, p.id)}
+    assert set(before) == {"main.tex", "manual.tex", "gone.tex"}
+    create_profile(conn, before["manual.tex"].id, name="Draft")
+    new = tmp_path / "new"; new.mkdir()
+    for n in ("main.tex", "manual.tex", "other.tex"):
+        (new / n).write_text("\\documentclass{article}")
+    q = relink_project(conn, paths, p.id, new)
+    after = {m.rel_path: m for m in list_main_files(conn, p.id)}
+    assert set(after) == {"main.tex", "manual.tex"}  # gone.tex removed, other.tex not added
+    assert after["main.tex"] == before["main.tex"] and after["manual.tex"].profiles[1].name == "Draft"
+    assert after["manual.tex"].id == before["manual.tex"].id and q.default_root == "main.tex"

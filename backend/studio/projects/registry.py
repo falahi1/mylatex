@@ -22,6 +22,7 @@ from studio.errors import (FileLocked, HasDrafts, NoTexFiles, NotFound, ProjectP
 from studio.files.drafts import adopt_orphan_drafts, clear_all_drafts, list_drafts, record_project
 from studio.files.ops import _DRIVE_FIXED, _drive_type
 from studio.files.pathguard import canonical_rel, is_absolute_with_drive, resolve_in_project, validate_name
+from studio.projects.profiles import add_main_file, select_profile
 from studio.projects.overlap import is_drive_root, norm, overlaps
 from studio.projects.settings import resolve_settings
 
@@ -129,7 +130,7 @@ def list_projects(conn: sqlite3.Connection, query: str | None = None,
 
 
 def _register(conn: sqlite3.Connection, folder: Path, name: str, trust: str) -> Project:
-    """Insert the project and its auto-detected roots atomically."""
+    """Insert the project and its chosen root (if there is one) atomically."""
     candidates = detect_roots(folder)
     default = choose_root(candidates)
     project_id, now = uuid.uuid4().hex, _now()
@@ -142,17 +143,9 @@ def _register(conn: sqlite3.Connection, folder: Path, name: str, trust: str) -> 
             "VALUES (?, ?, ?, ?, ?, ?, ?)",
             (project_id, str(folder), name, slug, trust, now, now),
         )
-        default_id = None
-        for c in candidates:
-            root_id = uuid.uuid4().hex
-            conn.execute(
-                "INSERT INTO root_files (id, project_id, rel_path, detected) VALUES (?, ?, ?, 'auto')",
-                (root_id, project_id, c.rel_path),
-            )
-            if c.rel_path == default:
-                default_id = root_id
-        if default_id:
-            conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (default_id, project_id))
+        if default:  # only the chosen root is a main file (spec 5.1)
+            mf = add_main_file(conn, project_id, default, "auto")
+            conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (mf.id, project_id))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -227,17 +220,8 @@ def update_project(conn: sqlite3.Connection, project_id: str, *, name: str | Non
             if not target.is_file():
                 raise NotFound("A root file must be a file", {"path": default_root})
             rel = canonical_rel(Path(project.path), default_root)
-            row = conn.execute("SELECT id FROM root_files WHERE project_id = ? AND rel_path = ?",
-                               (project_id, rel)).fetchone()
-            if row:
-                root_id = row["id"]
-            else:
-                root_id = uuid.uuid4().hex
-                conn.execute(
-                    "INSERT INTO root_files (id, project_id, rel_path, detected) VALUES (?, ?, ?, 'manual')",
-                    (root_id, project_id, rel),
-                )
-            conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (root_id, project_id))
+            mf = add_main_file(conn, project_id, rel)
+            select_profile(conn, project_id, mf.last_profile_id or mf.profiles[0].id)
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
@@ -260,7 +244,7 @@ def relink_project(conn: sqlite3.Connection, paths: AppPaths, project_id: str, n
     _check_folder_allowed(conn, paths, new_path, exclude_id=project_id)
     # A different folder is a different trust decision (back to Restricted unless the user says it is the
     # same project moved), roots re-detected
-    # (manual roots survive only if the file exists there), and a dead default is dropped.
+    # (main files survive, with their profiles, only if the file exists there), and a dead default is dropped.
     old = conn.execute("SELECT r.rel_path FROM projects p JOIN root_files r ON r.id = p.default_root_id "
                        "WHERE p.id = ?", (project_id,)).fetchone()
     old_default = old["rel_path"] if old else None
@@ -270,20 +254,15 @@ def relink_project(conn: sqlite3.Connection, paths: AppPaths, project_id: str, n
         conn.execute("UPDATE projects SET path = ?, default_root_id = NULL WHERE id = ?", (str(resolved), project_id))
         if not same_project:
             conn.execute("UPDATE projects SET trust = 'restricted' WHERE id = ?", (project_id,))
-        for r in conn.execute("SELECT id, rel_path, detected FROM root_files WHERE project_id = ?",
-                              (project_id,)).fetchall():
-            if r["detected"] == "auto" or not (resolved / r["rel_path"]).is_file():
+        for r in conn.execute("SELECT id, rel_path FROM root_files WHERE project_id = ?", (project_id,)).fetchall():
+            if not (resolved / r["rel_path"]).is_file():
                 conn.execute("DELETE FROM root_files WHERE id = ?", (r["id"],))
         kept = {r["rel_path"]: r["id"] for r in conn.execute(
             "SELECT id, rel_path FROM root_files WHERE project_id = ?", (project_id,))}
-        for c in candidates:
-            if c.rel_path not in kept:
-                kept[c.rel_path] = uuid.uuid4().hex
-                conn.execute("INSERT INTO root_files (id, project_id, rel_path, detected) VALUES (?, ?, ?, 'auto')",
-                             (kept[c.rel_path], project_id, c.rel_path))
         default = old_default if old_default in kept else choose_root(candidates)
-        if default in kept:
-            conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (kept[default], project_id))
+        if default is not None:
+            default_id = kept.get(default) or add_main_file(conn, project_id, default, "auto").id
+            conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (default_id, project_id))
         conn.execute("COMMIT")
     except BaseException:
         conn.execute("ROLLBACK")
