@@ -466,3 +466,55 @@ def test_renaming_a_main_file_keeps_its_profiles(client, pid, project, conn):
     assert got["thesis.tex"].id == mf.id and [p.name for p in got["thesis.tex"].profiles] == ["Default", "Draft"]
     assert got["chapters/a.tex"].id == sub.id
     assert client.get(f"/api/v1/projects/{pid}").json()["default_root"] == "thesis.tex"
+
+
+@pytest.fixture
+def changes(app, monkeypatch):
+    seen = []
+    real = app.state.hub.publish
+
+    def publish(kind, payload):
+        real(kind, payload)
+        if kind == "projects.changed":
+            seen.append(payload)
+
+    monkeypatch.setattr(app.state.hub, "publish", publish)
+    return seen
+
+
+def test_renaming_a_main_file_or_its_folder_publishes_main_files_changed(client, pid, project, conn, changes):
+    from studio.projects.profiles import add_main_file
+    base = f"/api/v1/projects/{pid}"
+    (project / "ch").mkdir()
+    (project / "ch" / "a.tex").write_text("\\documentclass{article}")
+    (project / "notes.txt").write_text("x")
+    add_main_file(conn, pid, "main.tex")
+    add_main_file(conn, pid, "ch/a.tex")
+    assert client.post(f"{base}/file/rename", json={"from": "notes.txt", "to": "n.txt"}).status_code == 200
+    assert changes == []
+    assert client.post(f"{base}/file/rename", json={"from": "main.tex", "to": "thesis.tex"}).status_code == 200
+    assert changes == [{"project_id": pid, "kind": "main_files"}]
+    assert client.post(f"{base}/file/rename", json={"from": "ch", "to": "chapters"}).status_code == 200
+    assert changes == [{"project_id": pid, "kind": "main_files"}] * 2
+
+
+def test_trashing_a_main_file_or_its_folder_publishes_main_files_changed(client, pid, project, conn, changes,
+                                                                         monkeypatch):
+    from pathlib import Path
+    from studio.projects.profiles import add_main_file
+    monkeypatch.setattr("studio.files.ops.send2trash", lambda p: Path(p).unlink() if Path(p).is_file()
+                        else __import__("shutil").rmtree(p))
+    base = f"/api/v1/projects/{pid}"
+    (project / "ch").mkdir()
+    (project / "ch" / "a.tex").write_text("\\documentclass{article}")
+    (project / "notes.txt").write_text("x")
+    add_main_file(conn, pid, "main.tex")
+    add_main_file(conn, pid, "ch/a.tex")
+    assert client.post(f"{base}/file/trash", json={"paths": ["notes.txt"]}).status_code == 200
+    assert changes == []
+    assert client.post(f"{base}/file/trash", json={"paths": ["Main.tex"]}).status_code == 200
+    assert changes == [{"project_id": pid, "kind": "main_files"}]
+    assert client.post(f"{base}/file/trash", json={"paths": ["ch"]}).status_code == 200
+    assert changes == [{"project_id": pid, "kind": "main_files"}] * 2
+    missing = {m["rel_path"]: m["missing"] for m in client.get(base).json()["main_files"]}
+    assert missing == {"main.tex": True, "ch/a.tex": True}

@@ -248,13 +248,25 @@ def select_profile(conn: sqlite3.Connection, project_id: str, profile_id: str) -
         conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ?", (row["root_id"], project_id))
 
 
-def follow_rename(conn: sqlite3.Connection, project_id: str, src: str, dst: str) -> None:
-    """A file or folder was renamed: point the main files under it at the new path."""
+def follow_rename(conn: sqlite3.Connection, project_id: str, src: str, dst: str) -> int:
+    """A file or folder was renamed: point the main files under it at the new path. Returns how many moved."""
     src, dst = src.strip("/"), dst.strip("/")
     with _tx(conn):
-        conn.execute("UPDATE root_files SET rel_path = ? WHERE project_id = ? AND rel_path = ? COLLATE NOCASE",
-                     (dst, project_id, src))
+        n = conn.execute("UPDATE root_files SET rel_path = ? WHERE project_id = ? AND rel_path = ? COLLATE NOCASE",
+                         (dst, project_id, src)).rowcount
         # substr offset is 1-based: keep what follows "src/".
-        conn.execute("UPDATE root_files SET rel_path = ? || substr(rel_path, ?) "
-                     "WHERE project_id = ? AND substr(rel_path, 1, ?) = ? || '/' COLLATE NOCASE",
-                     (dst + "/", len(src) + 2, project_id, len(src) + 1, src))
+        n += conn.execute("UPDATE root_files SET rel_path = ? || substr(rel_path, ?) "
+                          "WHERE project_id = ? AND substr(rel_path, 1, ?) = ? || '/' COLLATE NOCASE",
+                          (dst + "/", len(src) + 2, project_id, len(src) + 1, src)).rowcount
+    return n
+
+
+def touches_main_file(conn: sqlite3.Connection, project_id: str, rel_paths: list[str]) -> bool:
+    """Whether any of these paths is a main file or a folder holding one."""
+    for rel in rel_paths:
+        rel = rel.strip("/")
+        if conn.execute("SELECT 1 FROM root_files WHERE project_id = ? AND (rel_path = ? COLLATE NOCASE "
+                        "OR substr(rel_path, 1, ?) = ? || '/' COLLATE NOCASE)",
+                        (project_id, rel, len(rel) + 1, rel)).fetchone():
+            return True
+    return False

@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response
 
-from studio.api.routes_projects import live_project
+from studio.api.routes_projects import _main_files_changed, live_project
 from studio.api.security import api_router, get_conn
 from studio.errors import FileTooLarge, NotFound
 from studio.files.cloud import conflict_copies
@@ -23,7 +23,7 @@ from studio.files.restore import check_drafts
 from studio.files.save import SaveItem, ensure_readable, read_text, save_all, save_text
 from studio.files.textcodec import Encoding, Eol, decode
 from studio.files import upload as uploads
-from studio.projects.profiles import follow_rename
+from studio.projects.profiles import follow_rename, touches_main_file
 from studio.projects.registry import Project, get_project
 
 router = api_router("/api/v1")
@@ -160,17 +160,22 @@ def create(project: Live, body: CreateBody) -> Response:
 
 
 @router.post("/projects/{id}/file/rename")
-def rename(project: Live, body: RenameBody, conn=Depends(get_conn)) -> Response:
+def rename(project: Live, body: RenameBody, request: Request, conn=Depends(get_conn)) -> Response:
     root = Path(project.path)
     src = canonical_rel(root, body.src)  # the stored spelling, read before the rename
     rename_entry(root, body.src, body.dst)
-    follow_rename(conn, project.id, src, canonical_rel(root, body.dst))
+    if follow_rename(conn, project.id, src, canonical_rel(root, body.dst)):
+        _main_files_changed(request, project.id)  # every window's main-file menu follows the new path
     return Response(status_code=200)
 
 
 @router.post("/projects/{id}/file/trash")
-def trash(project: Live, body: TrashBody) -> Response:
-    trash_entries(Path(project.path), body.paths)
+def trash(project: Live, body: TrashBody, request: Request, conn=Depends(get_conn)) -> Response:
+    root = Path(project.path)
+    mains = touches_main_file(conn, project.id, [canonical_rel(root, p) for p in body.paths])
+    trash_entries(root, body.paths)
+    if mains:
+        _main_files_changed(request, project.id)  # the menu shows the trashed main file as missing
     return Response(status_code=200)
 
 
