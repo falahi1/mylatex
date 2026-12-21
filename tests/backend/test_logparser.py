@@ -574,3 +574,21 @@ def test_the_fatal_row_is_kept_only_when_no_other_error_is_listed():
     assert [p.category for p in parse_log(warning + fatal, "pdflatex")] == ["undefined_reference", "fatal"]
     error = "(./main.tex\n./main.tex:3: Undefined control sequence.\nl.3 \\x\n\n)\n"
     assert [p.category for p in parse_log(error + fatal, "pdflatex")] == ["latex_error"]
+
+
+# pdfLaTeX breaks the error line at 79 characters, here inside the line number.
+def _engine_error_log(package: str) -> str:
+    first = f"C:\\Program Files\\MiKTeX\\tex/latex/{package}\\{package}.sty:101: Fatal Package {package} Error: The"
+    full = f"{first} {package} package requires either XeTeX or"
+    wrapped = full[:79] + "\n" + full[79:]
+    return ("(main.tex\n" + f"(C:\\Program Files\\MiKTeX\\tex/latex/{package}\\{package}.sty)\n\n" + wrapped + "\n"
+            f"({package})                      LuaTeX.\n({package})\n\nType <return> to continue.\n ...\n\n"
+            "l.101 \\msg_fatal:nn {" + package + "} {cannot-use-pdftex}\n\n"
+            "! Emergency stop.\n<*> main.tex\n\n"
+            "!  ==> Fatal error occurred, no output PDF file produced!\n")
+
+
+@pytest.mark.parametrize("package", ["fontspec", "unicode-math"])
+def test_a_package_that_needs_xetex_or_luatex_is_engine_unsupported(package):
+    ps = parse_log(_engine_error_log(package), "pdflatex")
+    assert [(p.category, p.detail) for p in ps] == [("engine_unsupported", {"package": package})]

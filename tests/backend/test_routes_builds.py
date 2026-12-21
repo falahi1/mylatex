@@ -208,6 +208,47 @@ def test_problem_detail_is_returned_and_a_corrupt_row_reads_as_none(client, pid,
     assert [x["detail"] for x in p if x["category"] in ("x", "y")] == [{"file": "natbib.sty"}, None]
 
 
+def _seed(paths, build_id, category, message="m"):
+    c = connect(paths.db_file)
+    c.execute("INSERT INTO problems (build_id, severity, category, message) VALUES (?, 'error', ?, ?)",
+              (build_id, category, message))
+    c.close()
+
+
+def test_problems_carry_an_explanation_and_actions(client, pid, fake_build, paths):
+    b = finished_build(client, pid)
+    _seed(paths, b["id"], "latex_error", "Illegal unit of measure (pt inserted).")
+    _seed(paths, b["id"], "latex_error", "Package foo Error: Broke")
+    _seed(paths, b["id"], "engine_unsupported", "Fatal Package fontspec Error: The fontspec package requires either XeTeX or")
+    _seed(paths, b["id"], "shell_escape_blocked", "A shell command was blocked: ls")
+    by_msg = {x["message"]: x for x in client.get(f"/api/v1/builds/{b['id']}/problems").json()}
+    assert by_msg["Illegal unit of measure (pt inserted)."]["explanation"]["id"] == "bad_unit"
+    assert by_msg["Illegal unit of measure (pt inserted)."]["actions"] == []
+    assert by_msg["Package foo Error: Broke"]["explanation"] is None
+    engine = by_msg["Fatal Package fontspec Error: The fontspec package requires either XeTeX or"]
+    assert engine["explanation"]["id"] == "needs_xetex_or_luatex"
+    assert [a["engine"] for a in engine["actions"]] == ["xelatex", "lualatex"]  # the build ran with pdflatex
+    shell = by_msg["A shell command was blocked: ls"]
+    assert shell["actions"] == [{"kind": "allow_shell"}]  # a new project is "trusted", not "trusted_shell"
+
+
+def test_problem_actions_follow_the_builds_engine_and_the_projects_trust(client, pid, fake_build, paths):
+    b = finished_build(client, pid)
+    _seed(paths, b["id"], "engine_unsupported", "e")
+    _seed(paths, b["id"], "shell_escape_blocked", "s")
+    c = connect(paths.db_file)
+    c.execute("UPDATE projects SET trust = 'trusted_shell' WHERE id = ?", (pid,))
+    c.execute("UPDATE builds SET profile_snapshot = NULL, engine = 'xelatex' WHERE id = ?", (b["id"],))  # before 2c
+    c.close()
+    p = {x["category"]: x for x in client.get(f"/api/v1/builds/{b['id']}/problems").json()}
+    assert p["engine_unsupported"]["actions"] == [] and p["shell_escape_blocked"]["actions"] == []
+    c = connect(paths.db_file)
+    c.execute("UPDATE builds SET engine = 'pdflatex' WHERE id = ?", (b["id"],))
+    c.close()
+    p = {x["category"]: x for x in client.get(f"/api/v1/builds/{b['id']}/problems").json()}
+    assert len(p["engine_unsupported"]["actions"]) == 2
+
+
 def test_problems_and_log_of_unknown_build(client):
     assert client.get("/api/v1/builds/nope/problems").json()["code"] == "build_not_found"
     assert client.get("/api/v1/builds/nope/log").json()["code"] == "build_not_found"

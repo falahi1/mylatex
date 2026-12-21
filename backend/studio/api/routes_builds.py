@@ -20,6 +20,7 @@ from studio.api.security import api_router, get_conn
 from studio.build import cache
 from studio.build.outputs import clean_project_output, output_dir_for
 from studio.config import usable_build_folder
+from studio.diagnostics.explain import actions_for, explain
 from studio.build.store import BuildRow, get_build, get_problems, list_builds, snapshot_of, synctex_path_for
 from studio.build.synctex import SyncTex, SyncTexUnreadable
 from studio import dialogs
@@ -112,6 +113,13 @@ class ProblemOut(BaseModel):
     message: str
     raw_excerpt: str
     detail: dict | None
+    explanation: "ExplanationOut | None" = None
+    actions: list[dict] = []
+
+
+class ExplanationOut(BaseModel):
+    id: str
+    text: str
 
 
 def _open_folder(path: Path) -> None:
@@ -230,8 +238,16 @@ def cancel(id: str, request: Request, conn=Depends(get_conn)) -> Response:
 
 @router.get("/builds/{id}/problems")
 def problems(id: str, conn=Depends(get_conn)) -> list[ProblemOut]:
-    _find_build(conn, id)
-    return [ProblemOut(**asdict(p)) for p in get_problems(conn, id)]
+    b = _find_build(conn, id)
+    snap = snapshot_of(b)
+    engine = snap.engine if snap else b.engine  # a build from before profiles has no snapshot
+    trust = get_project(conn, b.project_id).trust
+    out = []
+    for p in get_problems(conn, id):
+        e = explain(p.category, p.message)
+        out.append(ProblemOut(**asdict(p), explanation=None if e is None else asdict(e),
+                              actions=actions_for(p, engine, trust)))
+    return out
 
 
 @router.get("/builds/{id}/log")

@@ -57,6 +57,7 @@ _BOX_LINES = re.compile(r"(?:at lines (\d{1,9})(?!\d)--|detected at line (\d{1,9
 _NOT_FOUND = re.compile(r"File `([^']+)' not found")
 _CANT_FIND = re.compile(r"I can't find file `([^']+)'")
 _CANT_WRITE = re.compile(r"I can't write on file `([^']+)'?")  # LuaLaTeX may wrap the name past the quote [T]
+_NEEDS_XETEX = re.compile(r"(fontspec|unicode-math)\b.*requires either XeTeX or")
 _RUNSYSTEM = re.compile(r"runsystem\((?P<cmd>.*)\)\.\.\.disabled")
 _STATS_HEADER = "Here is how much of TeX's memory you used:"
 _NO_END = "*** (job aborted, no legal \\end found)"
@@ -253,6 +254,8 @@ def _classify_error(msg: str, file: str | None, line: int | None, excerpt: str) 
         return Problem("error", category, file, line, msg, excerpt, {"file": name})
     if (m := _CANT_FIND.search(msg)):
         return Problem("error", "missing_file", file, line, msg, excerpt, {"file": m.group(1)})
+    if (m := _NEEDS_XETEX.search(msg)):
+        return Problem("error", "engine_unsupported", file, line, msg, excerpt, {"package": m.group(1)})
     return Problem("error", "latex_error", file, line, msg, excerpt)
 
 
@@ -315,8 +318,7 @@ def parse_log(text: str, engine: str, cwd_name: str = "") -> list[Problem]:
     text = text[:MAX_CHARS]
     if "\r" in text:
         text = text.replace("\r\n", "\n")
-    if engine == "lualatex":
-        text = _rejoin_wrapped(text)
+    text = _rejoin_wrapped(text)
 
     problems: list[Problem] = []
     seen: set[tuple] = set()
@@ -366,4 +368,7 @@ def parse_log(text: str, engine: str, cwd_name: str = "") -> list[Problem]:
     if any(p.severity == "error" and p.category != "fatal" for p in problems):
         # "Fatal error occurred" only repeats that the build failed when an error already says why.
         problems = [p for p in problems if p.category != "fatal"]
+    if any(p.category == "engine_unsupported" for p in problems):
+        # TeX stops after this package error, which "Emergency stop." only repeats.
+        problems = [p for p in problems if p.message != "Emergency stop."]
     return problems
