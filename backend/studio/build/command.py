@@ -1,6 +1,7 @@
 """The latexmk command line for one compile, per engine and trust level."""
 import ctypes
 import os
+import re
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
 
@@ -98,14 +99,16 @@ def shadowing_program(project_root: Path, root_rel: str) -> str | None:
 
 
 def _texinputs(project_root: Path, cwd: Path) -> str:
-    """The project root as a TeX search path, from a subfolder cwd. Perl turns characters outside the ANSI
-    code page into "?" in the environment it hands to the engine [T: a folder named with CJK characters
-    gave "File shared.tex not found" on every engine], so such a path is given relative to cwd, in ASCII."""
+    """The root file's folder, then the project root, as a TeX search path, from a subfolder cwd. The folder
+    comes first as in TeX's own default path: with the project root first, building sub/main.tex beside a
+    main.tex at the root compiled the root's [T]. Perl turns characters outside the ANSI code page into "?" in
+    the environment it hands to the engine [T: a folder named with CJK characters gave "File shared.tex not
+    found" on every engine], so such a path is given relative to cwd, in ASCII."""
     root = str(project_root)
     # ";" would end the entry and kpathsea expands "{a,b}" [T: a project named "a;b" did not find its class].
     if ansi_safe(root) and not any(c in root for c in ";{}"):
-        return f"{root};"
-    return f"{os.path.relpath(project_root, cwd)};"
+        return f".;{root};"
+    return f".;{os.path.relpath(project_root, cwd)};"
 
 
 @dataclass
@@ -146,13 +149,27 @@ def _perl_command(path: str, args: str) -> str:
     return _perl_quote(f"{path} {args}")
 
 
+# latexmk 4.86a has no switch that picks BibTeX or Biber: it runs the one the document asks for (a .bcf from
+# biblatex means Biber, \bibdata in the .aux BibTeX). Its $bibtex_use decides whether it runs either:
+# -bibtex (2) always, -bibtex- (0) never, and by default (1) only while every .bib file exists [T: latexmk.pl].
+_BIB_SWITCH = {"auto": (), "bibtex": ("-bibtex",), "biber": ("-bibtex",), "none": ("-bibtex-",)}
+# What profile.check_extra_args lets through, checked again here: an argument goes into Perl and cmd.exe.
+_ENGINE_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]*(=[A-Za-z0-9._,:+-]*)?")
+
+
 def build_command(project_root: Path, root_rel: str, engine: str, trust: str, out_dir: Path,
-                  bin_dir: str | None = None) -> CompileCommand:
-    """Build the compile command. Doesn't check that the project or root file exists."""
+                  bin_dir: str | None = None, *, job_name: str | None = None, bib_mode: str = "auto",
+                  extra_args: tuple[str, ...] = ()) -> CompileCommand:
+    """Build the compile command. Doesn't check that the project or root file exists. `extra_args` go into the
+    engine's command only, never to latexmk; the caller checks them against the trust level."""
     if engine not in ENGINES:
         raise InvalidEngine("Unknown engine", {"engine": engine})
     if trust not in _SHELL_FLAG:
         raise ValueError(f"Unknown trust level: {trust}")
+    if bib_mode not in _BIB_SWITCH:
+        raise ValueError(f"Unknown bibliography mode: {bib_mode}")
+    if bad := [a for a in extra_args if not _ENGINE_ARG.fullmatch(a)]:
+        raise ValueError(f"Not an engine option: {bad[0]!r}")
     project_root = Path(project_root)
     rel = PurePosixPath(canonical_rel(project_root, root_rel))
     if (why := unsupported_root_name(rel.as_posix())) is not None:
@@ -164,17 +181,20 @@ def build_command(project_root: Path, root_rel: str, engine: str, trust: str, ou
     # lualatex rejects --max-print-line. It alone can be told not to make fonts: pdflatex and xelatex have no
     # such option, so MiKTeX's own setting is their only protection (tex.env.auto_install_setting).
     extra = ["--no-mktex=tfm"] if engine == "lualatex" else ["--max-print-line=10000"]
-    engine_args = " ".join(["--disable-installer", *extra, _SHELL_FLAG[trust], "%O", "%S"])
+    engine_args = " ".join(["--disable-installer", *extra, _SHELL_FLAG[trust], *extra_args, "%O", "%S"])
     argv = [tools["latexmk"], _ENGINE_FLAG[engine]]
     if trust == "restricted":
         argv.append("-norc")
     # -g: always build. Without it latexmk skips an up-to-date run, so a Retry builds nothing and a log or
     # .blg from an earlier build would stand in for this build's result.
     argv += ["-f", "-g", "-synctex=1", "-interaction=nonstopmode", "-file-line-error", f"-outdir={out_dir}"]
+    if job_name:
+        argv.append(f"-jobname={job_name}")  # latexmk passes it on to the engine and names its own files by it
+    argv += _BIB_SWITCH[bib_mode]
     # -e $pdflatex=... does what -pdflatex=... does (latexmk.pl sets the same variable), but in Perl code,
     # where a path can be quoted without a literal '"'. -e works with -norc: it is code, not an rc file [T].
     argv += ["-e", f"${engine}={_perl_command(tools[engine], engine_args)}"]
     for var, args in _LATEXMK_VARS.items():
         argv += ["-e", f"${var}={_perl_command(tools[var], args)}"]
     argv.append(rel.name)
-    return CompileCommand(argv, cwd, env, Path(out_dir), rel.stem, tools)
+    return CompileCommand(argv, cwd, env, Path(out_dir), job_name or rel.stem, tools)

@@ -20,9 +20,10 @@ from studio.build.command import (
 )
 from studio.build.links import make_link, remove_link
 from studio.build.outputs import check_path_limits, output_dir_for, prepare_output, remove_bibliography_leftovers
+from studio.build.profile import Snapshot, allowed_for, check_extra_args, resolve
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
-    create_build, get_build, prune_builds, save_problems, set_status, synctex_path_for,
+    create_build, get_build, prune_builds, save_problems, set_status, snapshot_of, synctex_path_for,
 )
 from studio.config import AppPaths, links_in_app_data, usable_build_folder
 from studio.db import connect
@@ -31,12 +32,13 @@ from studio.diagnostics.logparser import parse_log
 from studio.diagnostics.problems import Problem
 from studio.diagnostics.result import classify, counts, merge_problems
 from studio.errors import (
-    Conflict, FileLocked, InvalidEngine, NoRootFile, NotFound, ProjectShadowsTool, RootNameUnsupported,
-    StudioError,
+    Conflict, FileLocked, InvalidEngine, InvalidRequest, InvalidSetting, NoRootFile, NotFound, ProjectShadowsTool,
+    RootNameUnsupported, StudioError,
 )
 from studio.files.cloud import unavailable_message, unfetched_inputs
 from studio.files.pathguard import canonical_rel, resolve_in_project
-from studio.projects.registry import get_project
+from studio.projects.profiles import MainFile, Profile, add_main_file, create_profile, get_profile, list_main_files
+from studio.projects.registry import Project, get_project
 from studio.projects.settings import resolve_settings
 from studio.tex.env import auto_install_setting, require_tex
 from studio.tex.invoke import kpsewhich_argv, run_tool
@@ -309,6 +311,77 @@ def in_tex_tree(name: str, kpsewhich: str, env: dict[str, str]) -> bool:
     return found
 
 
+def _magic_root(project_root: Path, rel: str) -> str | None:
+    """The project file a `% !TEX root` comment at the top of `rel` names, or None (no comment, or a target that
+    is not a file in the project)."""
+    named = read_magic(read_prefix(project_root / rel) or "").root
+    if not named:
+        return None
+    target = posixpath.normpath(posixpath.join(posixpath.dirname(rel), named.replace("\\", "/")))
+    if not target.lower().endswith(".tex"):
+        target += ".tex"
+    try:
+        if not resolve_in_project(project_root, target, must_exist=True).is_file():
+            return None
+        return canonical_rel(project_root, target)
+    except StudioError:
+        return None
+
+
+def _profile_for(conn, main: MainFile) -> Profile:
+    """The main file's last-used profile; if that is gone, its first one; a main file left with none gets a
+    Default one (spec 5.2, ruling 2: never an error)."""
+    by_id = {p.id: p for p in main.profiles}
+    if main.last_profile_id in by_id:
+        return by_id[main.last_profile_id]
+    if main.profiles:
+        return main.profiles[0]
+    profile = create_profile(conn, main.id, name="Default")
+    conn.execute("UPDATE root_files SET profile_id = ? WHERE id = ?", (profile.id, main.id))
+    return profile
+
+
+def _check_root(project: Project, rel: str) -> tuple[str, Path]:
+    """(canonical project-relative path, file) of a root to build, or the error that refuses it."""
+    target = resolve_in_project(Path(project.path), rel, must_exist=True)
+    if not target.is_file():
+        raise NotFound("A root file must be a file", {"path": rel})
+    rel = canonical_rel(Path(project.path), rel)
+    if (why := unsupported_root_name(rel)) is not None:
+        raise RootNameUnsupported(why, {"root": rel})
+    _refuse_shadowing(Path(project.path), rel)
+    return rel, target
+
+
+def _main_and_profile(conn, project: Project, root: str | None,
+                      profile_id: str | None) -> tuple[MainFile, Profile, Path]:
+    """What a build request builds (spec 5.2): `profile_id` is that profile and its main file (a `root` that
+    names another file is refused); else `root` is that main file with its last profile (a file that is not
+    yet a main file becomes one; a file whose `% !TEX root` names another builds that one); else the selected
+    main file with its last profile."""
+    mains = list_main_files(conn, project.id)
+    if profile_id is not None:
+        profile = get_profile(conn, profile_id)
+        main = next((m for m in mains if m.id == profile.root_id), None)
+        if main is None:  # another project's profile
+            raise NotFound("Profile not found", {"profile_id": profile_id})
+        rel, target = _check_root(project, main.rel_path)
+        if root is not None and canonical_rel(Path(project.path), root) != rel:
+            raise InvalidRequest("The profile belongs to another main file", {"root": root, "profile_id": profile_id})
+        return main, profile, target
+    if root is not None:
+        rel, target = _check_root(project, root)
+        if (named := _magic_root(Path(project.path), rel)) is not None and named != rel:
+            rel, target = _check_root(project, named)
+        main = next((m for m in mains if m.rel_path == rel), None) or add_main_file(conn, project.id, rel)
+        return main, _profile_for(conn, main), target
+    main = next((m for m in mains if m.rel_path == project.default_root), None) if project.default_root else None
+    if main is None:
+        raise NoRootFile("This project has no root file", {"project_id": project.id})
+    _, target = _check_root(project, main.rel_path)
+    return main, _profile_for(conn, main), target
+
+
 @dataclass
 class _Prepared:
     cmd: CompileCommand
@@ -319,6 +392,8 @@ class _Prepared:
     preflight: list[Problem]
     before: dict  # extension -> stamp of the output file before the run
     link: Path | None = None  # the junction this build goes through (build/links.py); removed when it ends
+    snapshot: Snapshot | None = None  # the profile values the build runs with
+    failure_code: str | None = None  # the build's failure code when the preflight stops it
 
 
 class BuildManager:
@@ -382,31 +457,25 @@ class BuildManager:
         self._thread = None
 
     def request_build(self, project_id: str, root: str | None, engine: str | None, *,
-                      trust_override: str | None = None) -> str:
-        """Queue a build. `trust_override` runs this build at that trust level whatever the project's (an agent's
-        compile is always "restricted"); the project's own setting is untouched."""
+                      profile_id: str | None = None, trust_override: str | None = None) -> str:
+        """Queue a build of a main file with one of its profiles (precedence: _main_and_profile). The profile is
+        resolved now and stored with the build as its snapshot, so editing the profile while the build waits
+        changes nothing for it. `engine` overrides the profile's for this build only. `trust_override` runs
+        this build at that trust level whatever the project's (an agent's compile is always "restricted");
+        the project's own setting is untouched."""
         conn = connect(self.paths.db_file)
         try:
             self._refuse_if_forgotten(project_id)
             project = get_project(conn, project_id)
             settings = resolve_settings(conn, self.paths, project_id)
-            chosen = root or project.default_root
-            if not chosen:
-                raise NoRootFile("This project has no root file", {"project_id": project_id})
             if engine is not None and engine not in ENGINES:
                 raise InvalidEngine("Unknown engine", {"engine": engine})
-            target = resolve_in_project(Path(project.path), chosen, must_exist=True)
-            if not target.is_file():
-                raise NotFound("A root file must be a file", {"path": chosen})
-            chosen = canonical_rel(Path(project.path), chosen)
-            if (why := unsupported_root_name(chosen)) is not None:
-                raise RootNameUnsupported(why, {"root": chosen})
-            _refuse_shadowing(Path(project.path), chosen)
-            if not engine and settings["compile.default_engine"].source != "project":  # only a validated root is opened
-                engine = read_magic(read_prefix(target) or "").program
-            engine = engine or settings["compile.default_engine"].value
-            if engine not in ENGINES:
-                raise InvalidEngine("Unknown engine", {"engine": engine})
+            main, profile, target = _main_and_profile(conn, project, root, profile_id)
+            chosen = main.rel_path
+            snapshot = resolve(profile, chosen, target, settings, engine)  # only a validated root is opened
+            if snapshot.engine not in ENGINES:
+                raise InvalidEngine("Unknown engine", {"engine": snapshot.engine})
+            engine = snapshot.engine
             require_tex(settings["tex.bin_dir"].value, engine)
             build_id = uuid.uuid4().hex
             with self._lock:
@@ -414,7 +483,8 @@ class BuildManager:
                     raise NotFound("Project not found", {"project_id": project_id})
                 self._cancel_project_locked(project_id, conn)
                 try:
-                    create_build(conn, build_id, project_id, chosen, engine)
+                    create_build(conn, build_id, project_id, chosen, engine, root_id=main.id,
+                                 profile_id=profile.id, snapshot=snapshot)
                 except sqlite3.IntegrityError:  # the project row went between the lookup and the insert
                     raise NotFound("Project not found", {"project_id": project_id}) from None
                 self._cancels[build_id] = threading.Event()
@@ -592,14 +662,38 @@ class BuildManager:
         project, build, settings = self._db_step(read)
         project_root = Path(project.path)
         _refuse_shadowing(project_root, build.root)  # again: a program may have appeared since the request
+        # Only the snapshot, never the live profile: a profile edited or deleted since the request changes nothing.
+        snap = snapshot_of(build) or resolve(None, build.root, project_root / build.root, settings, build.engine)
         cwd = project_root.joinpath(*PurePosixPath(build.root).parent.parts)
         output_root = usable_build_folder(self.paths, settings["general.output_root"].value)
-        out_dir = output_dir_for(output_root, project.output_slug, build.root)
+        out_dir = output_dir_for(output_root, project.output_slug, build.root, snap.profile_id)
         check_path_limits(cwd, out_dir)
         with self._lock:
+            overridden = build_id in self._trust_override
             trust = self._trust_override.get(build_id, project.trust)
-        cmd = build_command(project_root, build.root, build.engine, trust, out_dir,
-                            settings["tex.bin_dir"].value)
+        # The stored arguments again, at this build's trust (a trust change may have made one invalid). An agent's
+        # build leaves out what its trust does not allow (routes_agent says which); any other build stops.
+        extra_args, refused = snap.extra_args, None
+        if overridden:
+            extra_args, _ = allowed_for(snap.extra_args, trust)
+        else:
+            try:
+                check_extra_args(list(snap.extra_args), trust)
+            except InvalidSetting as e:
+                arg = (e.detail or {}).get("arg")
+                refused = Problem("error", "profile_args_refused", None, None,
+                                  f"The {snap.profile_name} profile's extra argument {arg} can't be used: {e.message}"
+                                  if arg else f"The {snap.profile_name} profile's extra arguments can't be used: "
+                                  f"{e.message}", detail={"arg": arg} if arg else None)
+
+        def command(root: Path) -> CompileCommand:
+            return build_command(root, build.root, snap.engine, trust, out_dir, settings["tex.bin_dir"].value,
+                                 job_name=snap.job_name, bib_mode=snap.bib_mode, extra_args=extra_args)
+
+        cmd = command(project_root)
+        if refused is not None:
+            return _Prepared(cmd, settings, snap.engine, build.root, project_root, [refused], {},
+                             snapshot=snap, failure_code="profile_args_refused")
         link = None
         try:
             if (part := unreachable_by_perl(cmd.cwd)) is not None:
@@ -610,8 +704,7 @@ class BuildManager:
                                          in_app_data=links_in_app_data(self.paths))
                     except OSError:  # refused for a network share; a filesystem that refuses; links not ours
                         log.warning("no link could be made to %s", project_root, exc_info=True)
-                linked = None if link is None else build_command(link, build.root, build.engine, trust, out_dir,
-                                                                    settings["tex.bin_dir"].value)
+                linked = None if link is None else command(link)
                 if linked is None or unreachable_by_perl(linked.cwd) is not None:  # a non-ANSI folder inside
                     if link is not None:
                         remove_link(link)
@@ -620,26 +713,29 @@ class BuildManager:
                                        f'The folder "{part}" has characters Windows cannot pass to LaTeX on this '
                                        'drive. ' + _unreachable_advice(cmd.cwd),
                                        detail={"folder": part})]
-                    return _Prepared(cmd, settings, build.engine, build.root, project_root, blocked, {})
+                    return _Prepared(cmd, settings, snap.engine, build.root, project_root, blocked, {},
+                                     snapshot=snap)
                 cmd = linked
             try:
-                prepare_output(out_dir, build.engine, cmd.job_name, output_root / project.output_slug)
+                prepare_output(out_dir, snap.engine, cmd.job_name, output_root / project.output_slug)
             except FileLocked as e:  # an aux file to clear for the engine change is held open: nothing deleted
                 name = e.detail["file"]
                 locked = [Problem("error", "locked_output", None, None,
                                   f"{name} is open in another program; close it and build again",
                                   detail={"file": name})]
-                return _Prepared(cmd, settings, build.engine, build.root, project_root, locked, {}, link)
+                return _Prepared(cmd, settings, snap.engine, build.root, project_root, locked, {}, link, snap)
             # Nothing is deleted here. The engine owns main.pdf in the output folder and a failed or
             # cancelled build may overwrite it; the stored preview is what always survives. latexmk -g
             # rewrites the PDF and log on every real build, so a file whose stamp is unchanged after the
             # run is not this build's.
             before = {ext: _stamp(out_dir / f"{cmd.job_name}{ext}")
                       for ext in (".pdf", ".log", ".blg", ".bcf", ".synctex.gz")}
-            preflight = self._bib_preflight(project_root, build.root, cmd)
+            # A profile that never runs a bibliography tool needs no check of the names it would read.
+            preflight = [] if snap.bib_mode == "none" else self._bib_preflight(project_root, build.root, cmd,
+                                                                               snap.bib_mode)
             if trust == "restricted":
                 preflight += _latexmkrc_not_run(project_root, build.root, by_agent=project.trust != "restricted")
-            return _Prepared(cmd, settings, build.engine, build.root, project_root, preflight, before, link)
+            return _Prepared(cmd, settings, snap.engine, build.root, project_root, preflight, before, link, snap)
         except BaseException:  # _run_one never gets the link to remove
             if link is not None:
                 remove_link(link)
@@ -685,7 +781,7 @@ class BuildManager:
         return texts
 
     @staticmethod
-    def _bib_preflight(project_root: Path, root_rel: str, cmd: CompileCommand) -> list[Problem]:
+    def _bib_preflight(project_root: Path, root_rel: str, cmd: CompileCommand, bib_mode: str = "auto") -> list[Problem]:
         """An error for each bibliography (.bib) or style (.bst) the root file, or a file it inputs or
         includes, names that is in neither the project nor the TeX tree. Biber starts kpsewhich without an
         installer-off flag [T], so such a name must not reach a compile. Found in the project means next to
@@ -714,8 +810,10 @@ class BuildManager:
             reported.add(file)
             if kind == "bib":
                 # Sources shipped with their .bbl build from it: latexmk starts neither BibTeX nor Biber
-                # while a .bib is missing [T], so this one stays a warning.
-                severity = "warning" if (cmd.cwd / f"{cmd.job_name}.bbl").is_file() else "error"
+                # while a .bib is missing [T], so this one stays a warning. Not with a profile that makes
+                # latexmk run the tool whatever is missing (-bibtex): Biber would then look the name up.
+                shipped = bib_mode == "auto" and (cmd.cwd / f"{cmd.job_name}.bbl").is_file()
+                severity = "warning" if shipped else "error"
                 problems.append(Problem(severity, "missing_bib", source, None,
                                         f"Bibliography file not found: {name}", detail={"file": file}))
             else:  # a style MiKTeX may be able to install
@@ -736,7 +834,7 @@ class BuildManager:
         cmd, settings = prep.cmd, prep.settings
         prep.preflight[:0] = _auto_install_problem(auto_install_setting(settings["tex.bin_dir"].value))
         if any(p.severity == "error" for p in prep.preflight):  # stopped before the compile
-            self._record(build_id, project_id, prep.preflight, "failed", None, None, None)
+            self._record(build_id, project_id, prep.preflight, "failed", prep.failure_code, None, None)
             return
         self._db_step(lambda c: set_status(c, build_id, "running"))
         self._publish("build.started", {"build_id": build_id, "project_id": project_id,
@@ -744,8 +842,9 @@ class BuildManager:
 
         out = _Output(self, build_id)
         try:
-            outcome = self.runner(cmd, settings["compile.timeout_s"].value,
-                                  settings["compile.memory_mb"].value, out, cancel)
+            snap = prep.snapshot
+            outcome = self.runner(cmd, snap.timeout_s if snap else settings["compile.timeout_s"].value,
+                                  snap.memory_mb if snap else settings["compile.memory_mb"].value, out, cancel)
         finally:
             out.flush()
         if self._is_forgotten(project_id):

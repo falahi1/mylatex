@@ -1,4 +1,6 @@
 """An agent compiles the project: windows save first, always Restricted, a short reply (spec 6.2, 6.3, 6.4)."""
+import time
+
 import pytest
 
 from studio.api import routes_agent
@@ -108,3 +110,68 @@ def test_agent_compile_reports_a_clean_failure_count(agent, pid, sid, fake):
     lines = compile_(agent, sid).split("\n")
     assert lines[0] == "Failed · 1 error"
     assert lines[1].startswith("main.tex:3 ")
+
+
+def _profile_of(client, pid):
+    from studio.db import connect
+    from studio.projects.profiles import list_main_files
+    c = connect(client.app.state.paths.db_file)
+    try:
+        return list_main_files(c, pid)[0].profiles[0]
+    finally:
+        c.close()
+
+
+def _update_profile(client, profile_id, **fields):
+    from studio.db import connect
+    from studio.projects.profiles import update_profile
+    c = connect(client.app.state.paths.db_file)
+    try:
+        update_profile(c, profile_id, **fields)
+    finally:
+        c.close()
+
+
+def _engine_code(argv):
+    return next(a for a in argv if a.startswith("$pdflatex="))
+
+
+def test_agent_compile_drops_non_restricted_args(agent, client, pid, sid, fake):
+    assert client.patch(f"/api/v1/projects/{pid}", json={"trust": "trusted"}).status_code == 200
+    _update_profile(client, _profile_of(client, pid).id, extra_args=["-halt-on-error", "-draftmode"])
+    text = compile_(agent, sid)
+    code = _engine_code(fake.calls[-1].argv)
+    assert "-halt-on-error" in code and "-draftmode" not in code
+    assert "Left out for this build: -draftmode (not allowed in agent builds)" in text.split("\n")
+    assert text.startswith("Built in ")
+    # The user's own Compile uses it, and the profile is unchanged.
+    r = client.post(f"/api/v1/projects/{pid}/builds", json={})
+    wait_build(client, r.json()["build_id"])
+    assert "-draftmode" in _engine_code(fake.calls[-1].argv)
+    assert _profile_of(client, pid).extra_args == ("-halt-on-error", "-draftmode")
+
+
+def test_agent_compile_with_allowed_args_says_nothing_about_them(agent, client, pid, sid, fake):
+    _update_profile(client, _profile_of(client, pid).id, extra_args=["-halt-on-error"])
+    text = compile_(agent, sid)
+    assert "Left out" not in text and "-halt-on-error" in _engine_code(fake.calls[-1].argv)
+
+
+def test_agent_wait_uses_profile_timeout(agent, client, pid, sid, fake, monkeypatch):
+    # The project's compile.timeout_s is 120 s; the profile's 10 s is what the wait uses. A negative margin
+    # makes that wait 0.3 s, where the project's limit would wait 110 s.
+    _update_profile(client, _profile_of(client, pid).id, timeout_s=10)
+    monkeypatch.setattr(routes_agent, "BUILD_WAIT_MARGIN_S", -9.7)
+    fake.block = True
+    try:
+        t0 = time.monotonic()
+        text = compile_(agent, sid)
+        assert text.startswith("Still building after") and time.monotonic() - t0 < 5
+    finally:
+        fake.block = False
+
+
+def test_project_info_names_the_main_file_profile_and_engine(agent, client, pid, sid):
+    _update_profile(client, _profile_of(client, pid).id, name="Final", engine="xelatex")
+    lines = agent.get(f"/api/v1/agent/{sid}/project").json()["text"].split("\n")
+    assert "Main file: main.tex (Final, XeLaTeX)" in lines and "Engine: xelatex" in lines

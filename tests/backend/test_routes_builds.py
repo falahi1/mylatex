@@ -10,11 +10,12 @@ import pytest
 from fastapi.testclient import TestClient
 
 from studio.api.app import create_app
-from studio.build.outputs import MARKER
+from studio.build.outputs import MARKER, output_dir_for
 from studio.build.runner import RunOutcome
 from studio.build.store import create_build, get_build, set_status, synctex_path_for
 from studio.db import connect, migrate
 from studio.errors import BuildFolderUnset
+from studio.projects.profiles import create_profile, list_main_files, select_profile, update_profile
 
 from conftest import insert_project
 
@@ -92,6 +93,17 @@ def slug_of(client, pid):
     return client.get(f"/api/v1/projects/{pid}").json()["output_slug"]
 
 
+def out_of(client, pid, root="main.tex"):
+    """The build folder of the main file's last-used profile."""
+    paths = client.app.state.paths
+    c = connect(paths.db_file)
+    try:
+        profile_id = next(m.last_profile_id for m in list_main_files(c, pid) if m.rel_path == root)
+    finally:
+        c.close()
+    return output_dir_for(paths.output_root, slug_of(client, pid), root, profile_id)
+
+
 def test_request_returns_202_then_finishes(client, pid, fake_build):
     r = client.post(f"/api/v1/projects/{pid}/builds", json={})
     assert r.status_code == 202
@@ -145,7 +157,7 @@ def test_pdf_supports_ranges_and_is_sandboxed(client, pid, fake_build):
 
 def test_pdf_is_the_preview_not_the_output_folder(client, pid, fake_build, paths):
     b = finished_build(client, pid)
-    (paths.output_root / slug_of(client, pid) / "main.pdf").write_bytes(b"overwritten by the next engine run")
+    (out_of(client, pid) / "main.pdf").write_bytes(b"overwritten by the next engine run")
     assert client.get(f"/api/v1/builds/{b['id']}/pdf").content == b"%PDF-1.5 fake"
 
 
@@ -203,7 +215,7 @@ def test_problems_and_log_of_unknown_build(client):
 
 def test_log_over_20_mib_returns_its_first_20_mib(client, pid, fake_build, paths):
     b = finished_build(client, pid)
-    log = paths.output_root / slug_of(client, pid) / "main.log"
+    log = out_of(client, pid) / "main.log"
     log.write_bytes(b"a" * (20 * 1024 * 1024) + b"TAIL")
     r = client.get(f"/api/v1/builds/{b['id']}/log")
     assert len(r.content) == 20 * 1024 * 1024 and b"TAIL" not in r.content
@@ -211,7 +223,7 @@ def test_log_over_20_mib_returns_its_first_20_mib(client, pid, fake_build, paths
 
 def test_log_missing_is_not_found(client, pid, fake_build, paths):
     b = finished_build(client, pid)
-    (paths.output_root / slug_of(client, pid) / "main.log").unlink()
+    (out_of(client, pid) / "main.log").unlink()
     assert client.get(f"/api/v1/builds/{b['id']}/log").status_code == 404
 
 
@@ -333,9 +345,9 @@ def test_cancel_route(client, pid, fake_build):
 
 def test_clean_route_only_touches_owned_output(client, pid, paths, fake_build):
     finished_build(client, pid)
-    slug = slug_of(client, pid)
+    out = out_of(client, pid)
     assert client.post(f"/api/v1/projects/{pid}/clean").status_code == 204
-    assert [f.name for f in (paths.output_root / slug).iterdir()] == [MARKER]
+    assert [f.name for f in out.iterdir()] == [MARKER]
 
 
 def test_clean_with_nothing_built_is_a_noop_and_an_unowned_folder_is_refused(client, pid, paths):
@@ -476,7 +488,7 @@ def test_forget_cancels_builds_and_removes_previews(client, pid, paths, fake_bui
 def test_forget_clears_the_build_files(client, pid, paths, fake_build):
     finished_build(client, pid)
     out = paths.output_root / slug_of(client, pid)
-    assert (out / "main.pdf").is_file()
+    assert (out_of(client, pid) / "main.pdf").is_file()
     assert client.delete(f"/api/v1/projects/{pid}?mode=forget").status_code == 204
     assert not out.exists()  # spec 5.2: removing a project removes its build files at once
 
@@ -593,7 +605,7 @@ def test_clean_a_root_in_a_subfolder(client, pid, project, paths, fake_build):
     (project / "sub").mkdir()
     (project / "sub" / "paper.tex").write_text(DOC)
     build_root(client, pid, "sub/paper.tex")
-    sub = paths.output_root / slug_of(client, pid) / "sub"
+    sub = out_of(client, pid, "sub/paper.tex")
     assert "paper.pdf" in names(sub)
     assert client.post(f"/api/v1/projects/{pid}/clean").status_code == 204
     assert names(sub) == [MARKER]
@@ -606,10 +618,11 @@ def test_clean_a_project_that_built_a_top_level_and_a_subfolder_root(client, pid
     # The subfolder root first: before the B2 fix this order left main.tex refused as output_not_owned.
     assert build_root(client, pid, "sub/paper.tex")["status"] == "succeeded"
     assert build_root(client, pid, "main.tex")["status"] == "succeeded"
-    assert "main.pdf" in names(slug_dir) and "paper.pdf" in names(slug_dir / "sub")
+    main_out, sub_out = out_of(client, pid), out_of(client, pid, "sub/paper.tex")
+    assert "main.pdf" in names(main_out) and "paper.pdf" in names(sub_out)
     assert client.post(f"/api/v1/projects/{pid}/clean").status_code == 204
     left = sorted(p.relative_to(slug_dir).as_posix() for p in slug_dir.rglob("*") if p.is_file())
-    assert left == [MARKER]  # both roots' output is gone
+    assert left == sorted(f"{d.relative_to(slug_dir).as_posix()}/{MARKER}" for d in (main_out, sub_out))  # both gone
     assert build_root(client, pid, "sub/paper.tex")["status"] == "succeeded"  # and nothing is stuck
     assert build_root(client, pid, "main.tex")["status"] == "succeeded"
 
@@ -617,8 +630,7 @@ def test_clean_a_project_that_built_a_top_level_and_a_subfolder_root(client, pid
 def test_clean_clears_only_marked_subfolders(client, pid, paths, fake_build):
     finished_build(client, pid)
     slug_dir = paths.output_root / slug_of(client, pid)
-    (slug_dir / MARKER).unlink()  # the top folder is not marked, so only marked subfolders are cleaned
-    (slug_dir / "main.pdf").unlink()
+    assert not (slug_dir / MARKER).exists()  # the top folder is not marked, so only marked subfolders are cleaned
     (slug_dir / "sub").mkdir()
     (slug_dir / "sub" / MARKER).write_text("pdflatex")
     (slug_dir / "sub" / "junk.aux").write_text("x")
@@ -636,7 +648,7 @@ def test_clean_during_a_running_build_is_refused_and_touches_nothing(client, pid
         r = client.post(f"/api/v1/projects/{pid}/clean")
         assert r.status_code == 409 and r.json()["code"] == "conflict"
         assert r.json()["detail"] == {"build_id": running}
-        assert "main.log" in names(paths.output_root / slug_of(client, pid))
+        assert "main.log" in names(out_of(client, pid))
     finally:
         fake_build.block = False
         wait_build(client, running)
@@ -665,7 +677,7 @@ def test_clean_with_a_queued_build_is_refused(client, pid, paths, fake_build, tm
 def test_clean_with_a_locked_file_deletes_the_rest_and_returns_423(client, pid, paths, fake_build, share_lock):
     lock, release = share_lock
     finished_build(client, pid)
-    out = paths.output_root / slug_of(client, pid)
+    out = out_of(client, pid)
     lock(out / "main.pdf")
     r = client.post(f"/api/v1/projects/{pid}/clean")
     assert r.status_code == 423 and r.json()["code"] == "file_locked"
@@ -970,14 +982,14 @@ def test_a_damaged_synctex_file_is_no_synctex(client, jump, project, paths):
 
 def test_a_file_in_the_output_folder_is_generated(client, jump, project, paths):
     pid, bid = jump
-    bbl = paths.output_root / slug_of(client, pid) / "main.bbl"
+    bbl = out_of(client, pid) / "main.bbl"
     stored_synctex(paths, bid).write_bytes(fixture_synctex(project, two_tex=bbl))
     assert reverse(client, bid).json() == {"file": "main.bbl", "line": 1, "in_project": False, "kind": "generated"}
 
 
 def test_a_cleared_build_folder_neither_breaks_a_jump_nor_sends_its_path(client, jump, project, paths, monkeypatch):
     pid, bid = jump
-    bbl = paths.output_root / slug_of(client, pid) / "main.bbl"
+    bbl = out_of(client, pid) / "main.bbl"
     stored_synctex(paths, bid).write_bytes(fixture_synctex(project, two_tex=bbl))
     secret = str(paths.output_root)
 
@@ -1000,7 +1012,7 @@ def test_only_synctex_data_the_run_wrote_is_stored(client, pid, fake_build, path
     assert stored_synctex(paths, first["id"]).read_bytes() == b"the first run's"
     fake_build.synctex = None  # this run writes none: the first run's file is still in the output folder
     second = finished_build(client, pid)
-    assert (paths.output_root / slug_of(client, pid) / "main.synctex.gz").is_file()
+    assert (out_of(client, pid) / "main.synctex.gz").is_file()
     assert second["has_pdf"] and not stored_synctex(paths, second["id"]).exists()
 
 
@@ -1021,3 +1033,62 @@ def test_after_the_preview_is_trimmed_the_route_says_no_synctex(client, jump, pa
     assert not stored_synctex(paths, newer["id"]).exists()  # the fake engine writes no SyncTeX data
     assert code(reverse(client, bid), 404) == "no_synctex"
     assert code(forward(client, bid), 404) == "no_synctex"
+
+
+# ---- profiles (Phase 2c) -------------------------------------------------------------------------
+
+@pytest.fixture
+def handout(client, pid, paths):
+    """A second profile of main.tex: XeLaTeX, job name `handout`."""
+    c = connect(paths.db_file)
+    try:
+        main = list_main_files(c, pid)[0]
+        return main, create_profile(c, main.id, name="Handout", engine="xelatex", job_name="handout")
+    finally:
+        c.close()
+
+
+def test_build_with_a_profile_id_reads_its_own_files(client, pid, paths, fake_build, handout, monkeypatch):
+    main, profile = handout
+    r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": profile.id})
+    assert r.status_code == 202
+    b = wait_build(client, r.json()["build_id"])
+    assert (b["root_id"], b["profile_id"], b["profile_name"], b["job_name"], b["engine"]) == (
+        main.id, profile.id, "Handout", "handout", "xelatex")
+    assert "profile_snapshot" not in b
+    assert client.get(f"/api/v1/projects/{pid}/builds").json()[0]["profile_name"] == "Handout"
+    out = output_dir_for(paths.output_root, slug_of(client, pid), "main.tex", profile.id)
+    assert out.name == f"_p-{profile.id[:8]}"
+    (out / "handout.log").write_text("the handout's log")
+    assert client.get(f"/api/v1/builds/{b['id']}/log").text == "the handout's log"
+    opened = []
+    monkeypatch.setattr("studio.api.routes_builds._open_folder", opened.append)
+    assert client.post(f"/api/v1/builds/{b['id']}/open-pdf").status_code == 204 and opened == [out / "handout.pdf"]
+    suggested = []
+    monkeypatch.setattr("studio.dialogs.pick_save_path", lambda d, name, t: suggested.append(name))
+    assert client.post(f"/api/v1/builds/{b['id']}/save-pdf").json() == {"cancelled": True}
+    assert suggested == ["handout.pdf"]
+
+
+def test_build_with_a_profile_and_a_root_that_disagree_is_refused(client, pid, project, fake_build, handout):
+    (project / "other.tex").write_text(DOC)
+    _, profile = handout
+    r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": profile.id, "root": "other.tex"})
+    assert r.status_code == 400 and r.json()["code"] == "invalid_request"
+    r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": "nope"})
+    assert r.status_code == 404
+
+
+def test_a_build_from_before_profiles_reads_the_old_folder(client, pid, paths):
+    c = connect(paths.db_file)
+    try:
+        create_build(c, "old", pid, "main.tex", "pdflatex")  # no snapshot: built before profiles
+        set_status(c, "old", "succeeded")
+    finally:
+        c.close()
+    b = client.get("/api/v1/builds/old").json()
+    assert (b["profile_id"], b["profile_name"], b["job_name"]) == (None, None, "main")
+    old = paths.output_root / slug_of(client, pid)
+    old.mkdir(parents=True)
+    (old / "main.log").write_text("an old build's log")
+    assert client.get("/api/v1/builds/old/log").text == "an old build's log"

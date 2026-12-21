@@ -3,29 +3,31 @@ import pathlib
 
 import pytest
 
-from studio.build.outputs import MARKER, check_path_limits, clean_output, output_dir_for, prepare_output
+from studio.build.outputs import (
+    MARKER, check_path_limits, clean_output, clean_project_output, output_dir_for, prepare_output,
+)
 from studio.errors import FileLocked, OutputNotOwned, PathTooLong
 
 
 def test_output_dir_mirrors_subfolder_roots(tmp_path):
-    assert output_dir_for(tmp_path, "CV", "main.tex") == tmp_path / "CV"
-    assert output_dir_for(tmp_path, "CV", "a/main.tex") == tmp_path / "CV" / "a"
+    assert output_dir_for(tmp_path, "CV", "main.tex", None) == tmp_path / "CV"
+    assert output_dir_for(tmp_path, "CV", "a/main.tex", None) == tmp_path / "CV" / "a"
 
 
 def test_non_ascii_subfolders_become_an_ascii_slug_with_a_stable_hash(tmp_path):
     # Perl (latexmk) turns CJK in argv into "?", and Biber fails on a non-ASCII output path (spec C.4).
-    a = output_dir_for(tmp_path, "CV", "Réport/main.tex")
+    a = output_dir_for(tmp_path, "CV", "Réport/main.tex", None)
     assert a.parent == tmp_path / "CV" and a.name.startswith("Report-") and a.name.isascii()
-    assert output_dir_for(tmp_path, "CV", "Réport/main.tex") == a  # stable
-    kanji = output_dir_for(tmp_path, "CV", "章/main.tex")
-    other = output_dir_for(tmp_path, "CV", "節/main.tex")
+    assert output_dir_for(tmp_path, "CV", "Réport/main.tex", None) == a  # stable
+    kanji = output_dir_for(tmp_path, "CV", "章/main.tex", None)
+    other = output_dir_for(tmp_path, "CV", "節/main.tex", None)
     assert kanji != other and kanji.name.isascii() and other.name.isascii()
-    assert output_dir_for(tmp_path, "CV", "a/章/b/main.tex").parts[-3] == "a"
-    assert output_dir_for(tmp_path, "CV", "a/章/b/main.tex").name == "b"
+    assert output_dir_for(tmp_path, "CV", "a/章/b/main.tex", None).parts[-3] == "a"
+    assert output_dir_for(tmp_path, "CV", "a/章/b/main.tex", None).name == "b"
 
 
 def test_ascii_subfolders_keep_their_names(tmp_path):
-    assert output_dir_for(tmp_path, "CV", "My Chapters/main.tex") == tmp_path / "CV" / "My Chapters"
+    assert output_dir_for(tmp_path, "CV", "My Chapters/main.tex", None) == tmp_path / "CV" / "My Chapters"
 
 
 def test_prepare_refuses_a_folder_it_does_not_own(tmp_path):
@@ -187,5 +189,28 @@ def test_output_dir_for_refuses_escapes_and_creates_nothing(tmp_path, slug, root
     root = tmp_path / "root"; root.mkdir()
     before = sorted(p.name for p in tmp_path.iterdir())
     with pytest.raises(OutputNotOwned):
-        output_dir_for(root, slug, root_rel)
+        output_dir_for(root, slug, root_rel, None)
     assert sorted(p.name for p in tmp_path.iterdir()) == before and not any(root.iterdir())
+
+
+PROFILE_ID = "abcdef0123456789abcdef0123456789"
+
+
+def test_output_dir_per_profile(tmp_path):
+    out = output_dir_for(tmp_path, "slug", "thesis/main.tex", PROFILE_ID)
+    assert out == tmp_path / "slug" / "thesis" / "_p-abcdef01"
+    assert output_dir_for(tmp_path, "slug", "main.tex", PROFILE_ID) == tmp_path / "slug" / "_p-abcdef01"
+    assert output_dir_for(tmp_path, "slug", "main.tex", "0123456789abcdef") != out.parent / "_p-abcdef01"
+    prepare_output(out, "pdflatex", "main", tmp_path / "slug")
+    # TeX itself makes sub/ for \include{sub/x}: below the profile folder, it is owned through it.
+    (out / "sub").mkdir()
+    (out / "sub" / "x.aux").write_text("x")
+    prepare_output(out / "sub", "pdflatex", "x", tmp_path / "slug")
+    clean_project_output(tmp_path / "slug")
+    assert not (out / "sub" / "x.aux").exists() and (out / MARKER).exists()
+
+
+@pytest.mark.parametrize("profile_id", ["../evil00", "abc", "ab/cdefgh", ""])
+def test_output_dir_refuses_a_profile_id_that_is_not_an_id(tmp_path, profile_id):
+    with pytest.raises(OutputNotOwned):
+        output_dir_for(tmp_path, "slug", "main.tex", profile_id)

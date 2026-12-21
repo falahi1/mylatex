@@ -255,7 +255,7 @@ def test_no_cleanup_enters_a_link(conn, paths, tmp_path):
     folder = _folder_with(tmp_path / "proj", "main.tex")
     proj = open_project(conn, paths, folder)
     write_draft(paths, proj.id, Draft("main.tex", "x", None, "utf-8", "lf", "2026-12-12T00:00:00+00:00"))
-    out = output_dir_for(paths.output_root, proj.output_slug, "main.tex")
+    out = output_dir_for(paths.output_root, proj.output_slug, "main.tex", None)
     prepare_output(out, "pdflatex", "main", paths.output_root / proj.output_slug)
     app_data = [paths.history / proj.id, paths.previews / proj.id, paths.drafts / proj.id, out]
     for d in app_data:
@@ -265,7 +265,7 @@ def test_no_cleanup_enters_a_link(conn, paths, tmp_path):
     assert (canary / "canary.txt").read_text() == "keep"
     assert [d for d in app_data if os.path.lexists(d)] == []  # each delete ran
 
-    other = output_dir_for(paths.output_root, "other", "main.tex")
+    other = output_dir_for(paths.output_root, "other", "main.tex", None)
     prepare_output(other, "pdflatex", "main", paths.output_root / "other")
     _junction(other / "link", canary)
     remove_project_output(paths.output_root, "other")
@@ -370,7 +370,7 @@ def test_non_ansi_project_builds_through_a_link(monkeypatch, conn, paths, tmp_pa
         "chapters/one.tex": "First line.\n\nSecond \\undefinedthing line.\n",
     })
     row, ps = _build(real_mgr, proj, "pdflatex")
-    out = output_dir_for(paths.output_root, proj.output_slug, "main.tex")
+    out = output_dir_for(paths.output_root, proj.output_slug, "main.tex", row.profile_id)
     assert (out / "main.pdf").is_file()
     assert [(p.file, p.line) for p in ps if p.severity == "error"] == [("chapters/one.tex", 3)]
     assert "\\undefinedthing" in next(p.message for p in ps if p.severity == "error")

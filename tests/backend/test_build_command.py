@@ -135,7 +135,7 @@ def test_trust_levels(tmp_path, bindir, trust, norc, shell):
 def test_root_in_subfolder_runs_there_with_texinputs(tmp_path, bindir):
     c = cmd(tmp_path, root="src/main.tex")
     assert c.cwd == tmp_path / "proj" / "src" and c.argv[-1] == "main.tex"
-    assert c.env["TEXINPUTS"] == f"{tmp_path / 'proj'};"
+    assert c.env["TEXINPUTS"] == f".;{tmp_path / 'proj'};"
 
 
 def test_texinputs_is_ascii_relative_when_the_project_path_is_outside_the_ansi_code_page(tmp_path, bindir,
@@ -143,7 +143,7 @@ def test_texinputs_is_ascii_relative_when_the_project_path_is_outside_the_ansi_c
     # Perl (latexmk) turns characters outside the ANSI code page into "?" in the environment it passes on.
     folder = tmp_path / "日本"
     c = build_command(folder, "src/deep/main.tex", "pdflatex", "restricted", tmp_path / "out")
-    assert c.env["TEXINPUTS"] == "..\\..;" and c.cwd == folder / "src" / "deep"
+    assert c.env["TEXINPUTS"] == ".;..\\..;" and c.cwd == folder / "src" / "deep"
     assert c.env["TEXINPUTS"].isascii()
 
 
@@ -152,7 +152,7 @@ def test_texinputs_is_relative_when_the_project_path_holds_a_search_path_charact
     # ";" separates TEXINPUTS entries and kpathsea expands {a,b}: such a path cannot be given as it is [T].
     folder = tmp_path / name
     c = build_command(folder, "src/main.tex", "pdflatex", "restricted", tmp_path / "out")
-    assert c.env["TEXINPUTS"] == "..;"
+    assert c.env["TEXINPUTS"] == ".;..;"
 
 
 def test_bibinputs_is_never_set(tmp_path, bindir, monkeypatch):
@@ -213,3 +213,42 @@ def test_a_tool_path_with_a_cmd_special_character_is_quoted(tmp_path, monkeypatc
 
 def test_a_plain_tool_path_is_not_quoted(tmp_path, bindir):
     assert not latexmk_vars(cmd(tmp_path))["$biber"].startswith("chr(34)")
+
+
+# ---- profiles: job name, extra arguments, bibliography mode (spec 3.2, 5.3, 5.4) ----------------
+
+def test_job_name_passed(tmp_path, bindir):
+    plain = cmd(tmp_path)
+    assert plain.job_name == "main" and not any(a.startswith("-jobname") for a in plain.argv)
+    c = build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out", job_name="handout")
+    assert "-jobname=handout" in c.argv and c.job_name == "handout"
+    assert c.argv[-1] == "main.tex"  # the main file is still the one built
+
+
+def test_extra_args_only_inside_engine_command(tmp_path, bindir):
+    plain = cmd(tmp_path)
+    c = build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out",
+                      extra_args=("-halt-on-error", "-8bit"))
+    assert engine_code(c).endswith(" --disable-write18 -halt-on-error -8bit %O %S'")
+    assert len(c.argv) == len(plain.argv)
+    changed = [i for i, (a, b) in enumerate(zip(c.argv, plain.argv)) if a != b]
+    assert len(changed) == 1 and c.argv[changed[0]].startswith("$pdflatex=")  # nothing reaches latexmk itself
+
+
+@pytest.mark.parametrize("arg", ["-x' ; system('calc') ; '", "-a b", "halt-on-error", "-x=a'b", "-x\n"])
+def test_an_extra_arg_that_is_not_an_engine_option_is_refused(tmp_path, bindir, arg):
+    with pytest.raises(ValueError):
+        build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out", extra_args=(arg,))
+
+
+def test_bib_mode_switches(tmp_path, bindir):
+    def argv(mode):
+        return build_command(tmp_path / "proj", "main.tex", "pdflatex", "restricted", tmp_path / "out",
+                             bib_mode=mode).argv
+
+    assert not any(a.startswith("-bibtex") for a in argv("auto"))
+    for mode in ("bibtex", "biber"):  # latexmk picks BibTeX or Biber from the document; the mode makes it run
+        assert "-bibtex" in argv(mode) and "-bibtex-" not in argv(mode)
+    assert "-bibtex-" in argv("none") and "-bibtex" not in argv("none")
+    with pytest.raises(ValueError):
+        argv("other")

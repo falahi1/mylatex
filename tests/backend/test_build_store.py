@@ -180,3 +180,39 @@ def test_unreadable_or_non_object_detail_reads_as_none(conn, raw):
     conn.execute("UPDATE problems SET detail_json = ? WHERE build_id = 'b'", (raw,))
     ps = get_problems(conn, "b")
     assert len(ps) == 1 and ps[0].detail is None and ps[0].message == "w"
+
+
+def test_prune_also_keeps_each_profiles_newest_successful_build(conn, paths):
+    from studio.build.profile import Snapshot
+    from studio.projects.profiles import add_main_file, create_profile
+
+    insert_project(conn, "p")
+    main = add_main_file(conn, "p", "main.tex")
+    a, b = main.profiles[0], create_profile(conn, main.id, name="B")
+
+    def build(id, profile, status):
+        snap = Snapshot(profile.id, profile.name, "pdflatex", "auto", (), "main", 120, 4096)
+        create_build(conn, id, "p", "main.tex", "pdflatex", root_id=main.id, profile_id=profile.id, snapshot=snap)
+        set_status(conn, id, status)
+
+    build("b-old-ok", b, "succeeded")
+    build("b-old-bad", b, "failed")
+    build("a-old-ok", a, "succeeded")
+    for i in range(3):
+        build(f"a{i}", a, "succeeded")
+    conn.execute("INSERT INTO build_inputs (build_id, rel_path) VALUES ('b-old-ok', 'ch.tex')")
+    prune_builds(conn, paths, "p", keep=3)
+    assert sorted(x.id for x in list_builds(conn, "p")) == ["a0", "a1", "a2", "b-old-ok"]
+    assert conn.execute("SELECT rel_path FROM build_inputs WHERE build_id = 'b-old-ok'").fetchall()[0][0] == "ch.tex"
+
+
+def test_create_build_stores_the_snapshot(conn, paths):
+    from studio.build.profile import Snapshot
+
+    insert_project(conn, "p")
+    create_build(conn, "old", "p", "sub/main.tex", "pdflatex")  # no profile: the main file's name is the job
+    assert (get_build(conn, "old").job_name, get_build(conn, "old").profile_snapshot) == ("main", None)
+    snap = Snapshot(None, "Default", "xelatex", "none", ("-8bit",), "handout", 60, 2048)
+    create_build(conn, "new", "p", "main.tex", "xelatex", snapshot=snap)
+    row = get_build(conn, "new")
+    assert row.job_name == "handout" and Snapshot.from_json(row.profile_snapshot) == snap

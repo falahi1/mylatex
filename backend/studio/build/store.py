@@ -3,8 +3,9 @@ import json
 import sqlite3
 from dataclasses import dataclass, fields
 from datetime import datetime, timezone
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
+from studio.build.profile import Snapshot
 from studio.config import AppPaths
 from studio.diagnostics.problems import Problem
 
@@ -31,6 +32,15 @@ class BuildRow:
     pdf_preview_path: str | None
     error_count: int
     warning_count: int
+    root_id: str | None
+    profile_id: str | None  # NULL once the profile is deleted; the snapshot keeps what the build used
+    profile_snapshot: str | None  # Snapshot JSON; NULL for a build recorded before profiles
+    job_name: str
+
+
+def snapshot_of(build: BuildRow) -> Snapshot | None:
+    """The profile values the build ran with, or None for a build recorded before profiles."""
+    return Snapshot.from_json(build.profile_snapshot) if build.profile_snapshot else None
 
 
 def _now() -> str:
@@ -38,13 +48,19 @@ def _now() -> str:
 
 
 def _row(r: sqlite3.Row) -> BuildRow:
-    # Columns added by migration 0004 (root_id, profile_id, ...) are read by the later profile tasks.
     return BuildRow(**{f.name: r[f.name] for f in fields(BuildRow)})
 
 
-def create_build(conn: sqlite3.Connection, id: str, project_id: str, root: str, engine: str) -> BuildRow:
-    conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at) "
-                 "VALUES (?, ?, ?, ?, 'queued', ?)", (id, project_id, root, engine, _now()))
+def create_build(conn: sqlite3.Connection, id: str, project_id: str, root: str, engine: str, *,
+                 root_id: str | None = None, profile_id: str | None = None,
+                 snapshot: Snapshot | None = None) -> BuildRow:
+    """A queued build. Without a snapshot (tests, and the rows of builds from before profiles) the job is
+    named after the main file."""
+    job_name = snapshot.job_name if snapshot is not None else PurePosixPath(root.replace("\\", "/")).stem
+    conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at, root_id, profile_id, "
+                 "profile_snapshot, job_name) VALUES (?, ?, ?, ?, 'queued', ?, ?, ?, ?, ?)",
+                 (id, project_id, root, engine, _now(), root_id, profile_id,
+                  None if snapshot is None else snapshot.to_json(), job_name))
     return get_build(conn, id)
 
 
@@ -133,12 +149,19 @@ def _delete_preview(paths: AppPaths, path: str | None) -> None:
 
 def prune_builds(conn: sqlite3.Connection, paths: AppPaths, project_id: str,
                  keep: int = 50, keep_previews: int = 1) -> None:
-    """Keep the newest `keep` builds, and the previews of the newest `keep_previews` builds that have one:
-    by default one, which is the latest build's if it succeeded, else the last good build's (spec 5.2)."""
-    rows = conn.execute("SELECT id, pdf_preview_path FROM builds WHERE project_id = ? "
+    """Keep the newest `keep` builds plus each profile's newest successful build (its build_inputs stay with
+    it, spec 5.1), and the previews of the newest `keep_previews` kept builds that have one: by default one,
+    which is the latest build's if it succeeded, else the last good build's (spec 5.2)."""
+    rows = conn.execute("SELECT id, pdf_preview_path, profile_id, status FROM builds WHERE project_id = ? "
                         "ORDER BY created_at DESC, rowid DESC", (project_id,)).fetchall()
-    doomed = rows[keep:]
-    kept_with_preview = [r for r in rows[:keep] if r["pdf_preview_path"]]
+    newest_good: dict[str, str] = {}
+    for r in rows:
+        if r["profile_id"] and r["status"] in ("succeeded", "succeeded_with_warnings"):
+            newest_good.setdefault(r["profile_id"], r["id"])
+    kept_ids = {r["id"] for r in rows[:keep]} | set(newest_good.values())
+    kept = [r for r in rows if r["id"] in kept_ids]
+    doomed = [r for r in rows if r["id"] not in kept_ids]
+    kept_with_preview = [r for r in kept if r["pdf_preview_path"]]
     stale = kept_with_preview[keep_previews:]
     for r in [*doomed, *stale]:
         _delete_preview(paths, r["pdf_preview_path"])

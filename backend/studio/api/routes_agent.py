@@ -2,7 +2,7 @@
 import sqlite3
 import time
 from dataclasses import dataclass
-from pathlib import Path, PurePosixPath
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, Query, Request
@@ -13,12 +13,12 @@ from studio.agent import changes as pending_changes
 from studio.agent import tools
 from studio.agent.auth import agent_router
 from studio.agent.sessions import AgentSession
-from studio.api.routes_builds import MAX_LOG_BYTES, _log_is_inside, _output_dir
+from studio.api.routes_builds import MAX_LOG_BYTES, _log_is_inside, build_output_dir, job_name_of
 from studio.api.security import get_conn
-from studio.build.store import TERMINAL, get_build, get_problems, list_builds
+from studio.build.profile import allowed_for
+from studio.build.store import TERMINAL, get_build, get_problems, list_builds, snapshot_of
 from studio.errors import FileOperationFailed, NotFound, ProjectMissing
 from studio.projects.registry import Project, get_project
-from studio.projects.settings import resolve_settings
 
 router = agent_router("/api/v1/agent")
 
@@ -192,7 +192,12 @@ def compile_project(ctx: Ctx, request: Request, conn: Conn) -> dict:
         if len(answers) < len(asked):
             notes.append(UNANSWERED_NOTE)
     build_id = state.builds.request_build(project.id, None, None, trust_override="restricted")
-    limit_s = resolve_settings(conn, state.paths, project.id)["compile.timeout_s"].value + BUILD_WAIT_MARGIN_S
+    queued = get_build(conn, build_id)
+    if queued is None:  # the project was forgotten at once
+        return {"text": "The build was cancelled."}
+    snap = snapshot_of(queued)  # the profile's time limit, as the build runs with it
+    limit_s = snap.timeout_s + BUILD_WAIT_MARGIN_S
+    _, dropped = allowed_for(snap.extra_args, "restricted")  # what the manager left out of this build
     deadline = time.monotonic() + limit_s
     while True:
         build = get_build(conn, build_id)
@@ -203,6 +208,8 @@ def compile_project(ctx: Ctx, request: Request, conn: Conn) -> dict:
         time.sleep(BUILD_POLL_S)
     if build is None:
         return {"text": "The build was cancelled."}
+    if dropped:
+        notes.append(f"Left out for this build: {', '.join(dropped)} (not allowed in agent builds)")
     if project.trust != "restricted":
         notes.append(RESTRICTED_NOTE)
     return {"text": tools.compile_reply(build, get_problems(conn, build_id), tuple(notes))}
@@ -215,8 +222,8 @@ def log(ctx: Ctx, request: Request, conn: Conn,
     if not latest:
         return {"text": "No build yet."}
     b = latest[0]
-    out_dir = _output_dir(conn, request, ctx.project, b.root)
-    path = out_dir / f"{PurePosixPath(b.root).stem}.log"
+    out_dir = build_output_dir(conn, request, ctx.project, b)
+    path = out_dir / f"{job_name_of(b)}.log"
     if not _log_is_inside(path, out_dir):
         raise NotFound("No log for this build", {"build_id": b.id})
     try:

@@ -20,7 +20,7 @@ from studio.api.security import api_router, get_conn
 from studio.build import cache
 from studio.build.outputs import clean_project_output, output_dir_for
 from studio.config import usable_build_folder
-from studio.build.store import BuildRow, get_build, get_problems, list_builds, synctex_path_for
+from studio.build.store import BuildRow, get_build, get_problems, list_builds, snapshot_of, synctex_path_for
 from studio.build.synctex import SyncTex, SyncTexUnreadable
 from studio import dialogs
 from studio.errors import (BuildNotFound, FileLocked, FileOperationFailed, NoPdf, NoSynctex, NotFound, NotInPdf,
@@ -47,6 +47,7 @@ _NOT_RELATIVE = re.compile(r"^(?:[A-Za-z]:|/)")  # a drive, a root or a share, o
 class BuildBody(BaseModel):
     root: str | None = None
     engine: str | None = None
+    profile_id: str | None = None
 
 
 class InstallBody(BaseModel):
@@ -97,6 +98,10 @@ class BuildOut(BaseModel):
     error_count: int
     warning_count: int
     has_pdf: bool
+    root_id: str | None
+    profile_id: str | None
+    profile_name: str | None  # as it was when the build was requested; None for a build from before profiles
+    job_name: str
 
 
 class ProblemOut(BaseModel):
@@ -132,7 +137,16 @@ def _preview(request: Request, build: BuildRow) -> Path | None:
 def _build_out(request: Request, build: BuildRow) -> BuildOut:
     fields = asdict(build)
     del fields["pdf_preview_path"]  # a filesystem path is never sent to the client
-    return BuildOut(**fields, has_pdf=_preview(request, build) is not None)
+    del fields["profile_snapshot"]
+    snap = snapshot_of(build)
+    return BuildOut(**fields, has_pdf=_preview(request, build) is not None,
+                    profile_name=None if snap is None else snap.profile_name)
+
+
+def job_name_of(build: BuildRow) -> str:
+    """The name of the build's PDF, log and SyncTeX file: its job name (the main file's name unless a profile
+    set one)."""
+    return build.job_name or PurePosixPath(build.root).stem
 
 
 def _find_build(conn: sqlite3.Connection, id: str) -> BuildRow:
@@ -155,10 +169,12 @@ def _log_is_inside(path: Path, out_dir: Path) -> bool:
         return False
 
 
-def _output_dir(conn: sqlite3.Connection, request: Request, project: Project, root: str = "main.tex") -> Path:
+def _output_dir(conn: sqlite3.Connection, request: Request, project: Project, root: str = "main.tex",
+                profile_id: str | None = None) -> Path:
+    """The build folder of `root` and the profile; with neither, the project's own top folder."""
     paths = request.app.state.paths
     output_root = usable_build_folder(paths, resolve_settings(conn, paths)["general.output_root"].value)
-    out_dir = output_dir_for(output_root, project.output_slug, root)
+    out_dir = output_dir_for(output_root, project.output_slug, root, profile_id)
     # output_dir_for only keeps the folder under the output root; this keeps it under the project's own.
     mine = os.path.normcase(str((output_root / project.output_slug).resolve()))
     if not Path(os.path.normcase(str(out_dir.resolve()))).is_relative_to(mine):
@@ -166,10 +182,18 @@ def _output_dir(conn: sqlite3.Connection, request: Request, project: Project, ro
     return out_dir
 
 
+def build_output_dir(conn: sqlite3.Connection, request: Request, project: Project, build: BuildRow) -> Path:
+    """The folder the build ran in: its profile's, as the snapshot recorded it (the profile may since be gone);
+    for a build from before profiles, the main file's own."""
+    snap = snapshot_of(build)
+    return _output_dir(conn, request, project, build.root, None if snap is None else snap.profile_id)
+
+
 @router.post("/projects/{id}/builds", status_code=202)
 def request_build(project: Live, request: Request, body: BuildBody | None = None) -> dict:
     body = body or BuildBody()
-    return {"build_id": request.app.state.builds.request_build(project.id, body.root, body.engine)}
+    return {"build_id": request.app.state.builds.request_build(project.id, body.root, body.engine,
+                                                               profile_id=body.profile_id)}
 
 
 @router.get("/projects/{id}/builds")
@@ -214,8 +238,8 @@ def problems(id: str, conn=Depends(get_conn)) -> list[ProblemOut]:
 def log(id: str, request: Request, conn=Depends(get_conn)) -> Response:
     b = _find_build(conn, id)
     project = get_project(conn, b.project_id)
-    out_dir = _output_dir(conn, request, project, b.root)  # refuses a root that leaves the output folder
-    path = out_dir / f"{PurePosixPath(b.root).stem}.log"
+    out_dir = build_output_dir(conn, request, project, b)  # refuses a root that leaves the output folder
+    path = out_dir / f"{job_name_of(b)}.log"
     if not _log_is_inside(path, out_dir):
         raise NotFound("No log for this build", {"build_id": id})
     try:
@@ -261,8 +285,8 @@ def reveal_project(project: Live) -> Response:
 @router.post("/builds/{id}/open-pdf", status_code=204)
 def open_pdf(id: str, request: Request, conn=Depends(get_conn)) -> Response:
     b = _find_build(conn, id)
-    out_dir = _output_dir(conn, request, get_project(conn, b.project_id), b.root)
-    path = out_dir / f"{PurePosixPath(b.root).stem}.pdf"
+    out_dir = build_output_dir(conn, request, get_project(conn, b.project_id), b)
+    path = out_dir / f"{job_name_of(b)}.pdf"
     if not _log_is_inside(path, out_dir):
         raise NotFound("The PDF of this build no longer exists", {"build_id": id})
     _open_folder(path)  # same seam: os.startfile opens a file with its default program
@@ -278,7 +302,7 @@ def save_pdf(id: str, request: Request, conn=Depends(get_conn)) -> dict:
         raise NoPdf("This build has no PDF", {"build_id": id})
     project = get_project(conn, b.project_id)
     settings = resolve_settings(conn, request.app.state.paths, project.id)
-    name = f"{PurePosixPath(b.root).stem}.pdf"
+    name = f"{job_name_of(b)}.pdf"
     always = settings["pdf.save_folder"].value
     if settings["pdf.save_mode"].value == "folder":
         folder = Path(always or project.path)
@@ -318,7 +342,7 @@ def _synctex(conn: sqlite3.Connection, request: Request, b: BuildRow) -> SyncTex
         links = request.app.state.paths.links
         link = None if links is None else links / project.id  # the build's link, if it went through one
         try:  # from the current settings: a cleared or refused build folder leaves no file "generated"
-            out_dir = _output_dir(conn, request, project, b.root)
+            out_dir = build_output_dir(conn, request, project, b)
         except StudioError:  # its detail can hold a full path, which a jump never sends to the browser
             out_dir = None
         return SyncTex.load(path, project_root=Path(project.path), link=link, out_dir=out_dir)

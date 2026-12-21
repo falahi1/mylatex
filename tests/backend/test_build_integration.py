@@ -8,6 +8,7 @@ import csv
 import ctypes
 import hashlib
 import os
+import re
 import subprocess
 import threading
 import time
@@ -24,6 +25,7 @@ from studio.build.runner import run_build
 from studio.build.store import get_build, get_problems, synctex_path_for
 from studio.db import connect
 from studio.errors import RootNameUnsupported
+from studio.projects.profiles import create_profile, list_main_files, select_profile
 from studio.projects.registry import open_project, update_project
 from studio.projects.settings import update_settings
 
@@ -220,7 +222,7 @@ def build(mgr, conn, paths):
     project folder is byte-for-byte unchanged afterwards."""
 
     def run(project, engine=None, root=None, trust="restricted", timeout_s=None, memory_mb=None, limit_mb=None,
-            check=True):
+            check=True, profile_id=None):
         proj = open_project(conn, paths, Path(project))
         if proj.trust != trust:
             update_project(conn, proj.id, trust=trust)
@@ -230,7 +232,7 @@ def build(mgr, conn, paths):
         mgr.runner = lambda cmd, t, m, out, cancel: run_build(
             cmd, timeout_s or t, limit_mb or m, out, cancel)
         before = tree_hash(project)
-        build_id = mgr.request_build(proj.id, root, engine)
+        build_id = mgr.request_build(proj.id, root, engine, profile_id=profile_id)
         end = time.monotonic() + BUILD_WAIT_S
         row = None
         while time.monotonic() < end:
@@ -246,7 +248,7 @@ def build(mgr, conn, paths):
         else:
             mgr.cancel(build_id)
             raise AssertionError(f"the build took more than {BUILD_WAIT_S} s")
-        row.out_dir = output_dir_for(paths.output_root, proj.output_slug, row.root)
+        row.out_dir = output_dir_for(paths.output_root, proj.output_slug, row.root, row.profile_id)
         if check:
             assert tree_hash(project) == before, "the compile wrote into the project folder"
         assert not package_dialog_open(), "a MiKTeX Package Installation window is open"
@@ -504,7 +506,8 @@ def test_log_and_clean_find_the_slugged_output_folder(client, project_with, path
         time.sleep(0.2)
     assert client.get(f"/api/v1/builds/{bid}").json()["status"] == "succeeded"
     assert "This is" in client.get(f"/api/v1/builds/{bid}/log").text
-    out_dir = output_dir_for(paths.output_root, p["output_slug"], "章/main.tex")
+    out_dir = output_dir_for(paths.output_root, p["output_slug"], "章/main.tex",
+                             client.get(f"/api/v1/builds/{bid}").json()["profile_id"])
     assert (out_dir / "main.pdf").exists()
     assert client.post(f"/api/v1/projects/{p['id']}/clean").status_code == 204
     assert not (out_dir / "main.pdf").exists()
@@ -525,3 +528,148 @@ def test_include_from_a_non_ascii_folder_in_an_ascii_project_builds(build, proje
     r, ps = build(project, engine=engine)
     assert r.status == "succeeded", (r.status, [(p.category, p.message) for p in ps])
     assert (r.out_dir / "章" / "f.aux").exists()
+
+# ---- profiles: own build folders, job names, bibliography modes, magic comments (Phase 2c) -----
+
+def main_of(conn, paths, project, rel="main.tex"):
+    """The main file `rel` of the project at `project` (opened if need be), made one if it is not yet."""
+    from studio.projects.profiles import add_main_file
+    proj = open_project(conn, paths, Path(project))
+    return proj, add_main_file(conn, proj.id, rel)
+
+
+def log_of(row):
+    return (row.out_dir / f"{row.job_name}.log").read_text(encoding="utf-8", errors="replace")
+
+
+def written(row):
+    """(PDF file name, pages) from the log's "Output written on ..." line."""
+    m = re.search(r"Output written on (.+?) \((\d+) pages?", log_of(row).replace("\n", ""))
+    assert m, log_of(row)[-2000:]
+    return Path(m.group(1)).name, int(m.group(2))
+
+
+def blg_of(row):
+    p = row.out_dir / f"{row.job_name}.blg"
+    return p.read_text(encoding="utf-8", errors="replace") if p.is_file() else None
+
+
+SWITCHING_MAIN = r"""\documentclass{article}
+\usepackage{iftex}
+\ifXeTeX\usepackage[backend=biber]{biblatex}\addbibresource{refs.bib}\fi
+\begin{document}
+Hello \cite{k}.
+\ifXeTeX\printbibliography\else\bibliographystyle{plain}\bibliography{refs}\fi
+\end{document}
+"""
+
+
+def test_switching_profiles_never_reuses_build_files(build, project_with, conn, paths):
+    project = project_with(files={"main.tex": SWITCHING_MAIN, "refs.bib": GOOD_BIB})
+    _, main = main_of(conn, paths, project)
+    a = create_profile(conn, main.id, name="A", engine="pdflatex", bib_mode="bibtex")
+    b = create_profile(conn, main.id, name="B", engine="xelatex", bib_mode="biber")
+    folders = {}
+    for profile, engine_banner, tool in [(a, "This is pdfTeX", "BibTeX"), (b, "This is XeTeX", "biber"),
+                                         (a, "This is pdfTeX", "BibTeX"), (b, "This is XeTeX", "biber")]:
+        edit(project, "main.tex", f"build with {profile.name}")
+        r, ps = build(project, profile_id=profile.id)
+        assert r.status == "succeeded", (profile.name, r.status, [(p.category, p.message) for p in ps])
+        log = log_of(r)
+        assert log.startswith(engine_banner) and tool.lower() in (blg_of(r) or "").lower(), profile.name
+        assert "Rerun" not in log and "ended by" not in log and "File `main.aux' ended" not in log
+        folders.setdefault(profile.id, set()).add(r.out_dir)
+    assert all(len(f) == 1 for f in folders.values())  # each profile always builds in the same folder
+    fa, fb = (next(iter(folders[p.id])) for p in (a, b))
+    assert fa != fb and fa.name == f"_p-{a.id[:8]}" and fb.name == f"_p-{b.id[:8]}"
+    assert not (fa / "main.bcf").exists() and (fb / "main.bcf").exists()  # no Biber file in BibTeX's folder
+
+
+HANDOUT_MAIN = r"""\RequirePackage{ifthen}
+\documentclass{article}
+\newcommand{\layout}{\ifthenelse{\equal{\jobname}{\detokenize{handout}}}{Handout layout.}{Slides layout.\newpage Second page.}}
+\begin{document}
+\layout
+%s
+\end{document}
+"""
+
+
+def test_job_name_handout(build, project_with, conn, paths, client):
+    """A \\jobname test in the source (the beamer handout trick; beamer itself is not installed here, so an
+    article stands in): job `handout` gets the handout layout, and its log, problems and SyncTeX are its own."""
+    project = project_with(files={"main.tex": HANDOUT_MAIN % "% nothing here"})
+    _, main = main_of(conn, paths, project)
+    handout = create_profile(conn, main.id, name="Handout", job_name="handout")
+    r, ps = build(project, profile_id=handout.id)
+    assert r.status == "succeeded", (r.status, [(p.category, p.message) for p in ps])
+    assert r.job_name == "handout" and (r.out_dir / "handout.pdf").is_file() and not (r.out_dir / "main.pdf").exists()
+    assert written(r) == ("handout.pdf", 1)
+    assert synctex_path_for(Path(r.pdf_preview_path)).is_file()
+    fwd = client.post(f"/api/v1/builds/{r.id}/synctex/forward", json={"file": "main.tex", "line": 5})
+    assert fwd.status_code == 200 and fwd.json()["page"] == 1
+    assert "handout.pdf (1 page" in client.get(f"/api/v1/builds/{r.id}/log").text.replace("\n", "")
+    plain, _ = build(project)  # the Default profile: job main, the slides layout
+    assert written(plain) == ("main.pdf", 2) and plain.out_dir != r.out_dir
+    (project / "main.tex").write_text(HANDOUT_MAIN % "\\undefinedinsource", encoding="utf-8")
+    bad, ps = build(project, profile_id=handout.id)
+    e = next(p for p in ps if p.category == "latex_error")
+    assert bad.status == "failed" and (e.file, e.line) == ("main.tex", 6)  # the source, not handout.*
+
+
+def test_two_main_files_same_folder_and_same_name_elsewhere(build, project_with, conn, paths):
+    doc = "\\documentclass{article}\\begin{document}%s\\end{document}\n"
+    project = project_with(files={"main.tex": doc % "Main.", "slides.tex": doc % "Slides.\\newpage Two.",
+                                  "sub/main.tex": doc % "Sub.\\newpage Two.\\newpage Three."})
+    rows = {rel: build(project, root=rel)[0] for rel in ("main.tex", "slides.tex", "sub/main.tex")}
+    assert all(r.status == "succeeded" for r in rows.values()), {k: r.status for k, r in rows.items()}
+    assert len({r.out_dir for r in rows.values()}) == 3
+    assert [written(rows[rel])[1] for rel in ("main.tex", "slides.tex", "sub/main.tex")] == [1, 2, 3]
+    # Review Focus 4: slides.tex with job name "main", beside main.tex: two main.pdf files, each its own.
+    _, slides = main_of(conn, paths, project, "slides.tex")
+    as_main = create_profile(conn, slides.id, name="As main", job_name="main")
+    r, _ = build(project, profile_id=as_main.id)
+    again, _ = build(project, root="main.tex")
+    assert r.status == again.status == "succeeded" and r.out_dir != again.out_dir
+    assert written(r) == ("main.pdf", 2) and written(again) == ("main.pdf", 1)
+    assert (r.out_dir / "main.pdf").read_bytes() != (again.out_dir / "main.pdf").read_bytes()
+
+
+BIBTEX_DOC = ("\\documentclass{article}\\begin{document}Hello \\cite{k}.\n"
+              "\\bibliographystyle{plain}\\bibliography{refs}\\end{document}\n")
+BIBER_DOC = ("\\documentclass{article}\\usepackage[backend=biber]{biblatex}\\addbibresource{refs.bib}\n"
+             "\\begin{document}Hello \\cite{k}.\\printbibliography\\end{document}\n")
+
+
+@pytest.mark.parametrize("engine", ENGINES)
+@pytest.mark.parametrize("mode,doc,tool", [
+    ("auto", BIBTEX_DOC, "BibTeX"), ("auto", BIBER_DOC, "biber"), ("bibtex", BIBTEX_DOC, "BibTeX"),
+    ("biber", BIBER_DOC, "biber"), ("none", BIBTEX_DOC, None), ("none", BIBER_DOC, None),
+])
+def test_bib_modes(build, project_with, conn, paths, engine, mode, doc, tool):
+    project = project_with(files={"main.tex": doc, "refs.bib": GOOD_BIB})
+    _, main = main_of(conn, paths, project)
+    profile = create_profile(conn, main.id, name="P", engine=engine, bib_mode=mode)
+    r, ps = build(project, profile_id=profile.id)
+    if tool is None:  # no bibliography tool ran: no .blg, and the citation stays undefined
+        assert blg_of(r) is None and r.status == "succeeded_with_warnings", (r.status, [p.category for p in ps])
+        assert any(p.category == "undefined_citation" for p in ps)
+    else:
+        assert r.status == "succeeded", (r.status, [(p.category, p.message) for p in ps])
+        assert tool.lower() in blg_of(r).lower()
+
+
+def test_magic_comments_with_profiles(build, project_with, conn, paths):
+    project = project_with(files={
+        "main.tex": "% !TEX program = xelatex\n\\documentclass{article}\\begin{document}\\input{chapters/one}\\end{document}\n",
+        "chapters/one.tex": "% !TEX root = ../main.tex\nChapter one.\n"})
+    proj, main = main_of(conn, paths, project)
+    auto, _ = build(project)  # the Default profile is Automatic: the comment decides
+    assert auto.engine == "xelatex" and log_of(auto).startswith("This is XeTeX")
+    fixed = create_profile(conn, main.id, name="Fixed", engine="pdflatex")
+    r, _ = build(project, profile_id=fixed.id)  # a fixed engine wins over the comment
+    assert r.engine == "pdflatex" and log_of(r).startswith("This is pdfTeX")
+    select_profile(conn, proj.id, fixed.id)
+    r, _ = build(project, root="chapters/one.tex")  # % !TEX root: main.tex, with its last profile
+    assert (r.root, r.profile_id, r.engine) == ("main.tex", fixed.id, "pdflatex")
+    assert [m.rel_path for m in list_main_files(conn, proj.id)] == ["main.tex"]

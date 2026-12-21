@@ -9,8 +9,7 @@ from pathlib import Path
 
 from studio.agent.live import LiveWindows
 from studio.agent.sessions import AgentSession
-from studio.analysis.magic import read_magic
-from studio.analysis.roots import read_prefix
+from studio.build.profile import resolve
 from studio.config import AppPaths
 from studio.errors import InvalidRequest, NotFound, StudioError
 from studio.files.classify import classify
@@ -19,6 +18,7 @@ from studio.files.drafts import list_drafts
 from studio.files.ops import TreeNode, build_tree
 from studio.files.pathguard import canonical_rel
 from studio.files.save import read_text
+from studio.projects.profiles import list_main_files
 from studio.projects.registry import Project
 from studio.projects.settings import resolve_settings
 
@@ -101,23 +101,30 @@ def _live_text(project: Project, rel: str, drafts: dict[str, str]) -> str | None
 
 # ---------------------------------------------------------------- project
 
+_ENGINE_NAMES = {"pdflatex": "pdfLaTeX", "xelatex": "XeLaTeX", "lualatex": "LuaLaTeX"}
+
+
 def project_info(project: Project, conn, paths: AppPaths) -> str:
     settings = resolve_settings(conn, paths, project.id)
-    engine = settings["compile.default_engine"]
-    program = None
-    if project.default_root and engine.source != "project":  # as BuildManager.request_build chooses
+    main_file, engine = "none set", settings["compile.default_engine"].value
+    main = next((m for m in list_main_files(conn, project.id) if m.rel_path == project.default_root), None)
+    if main is not None:  # the selected main file and profile, as BuildManager.request_build chooses them
+        by_id = {p.id: p for p in main.profiles}
+        profile = by_id.get(main.last_profile_id) or (main.profiles[0] if main.profiles else None)
         try:
-            program = read_magic(read_prefix(Path(project.path) / project.default_root) or "").program
+            engine = resolve(profile, main.rel_path, Path(project.path) / main.rel_path, settings).engine
         except (OSError, ValueError):
             pass
+        name = profile.name if profile is not None else "Default"
+        main_file = f"{main.rel_path} ({name}, {_ENGINE_NAMES.get(engine, engine)})"
     root, _ = build_tree(Path(project.path))
     entries = [f"{n.path}/" if n.kind == "dir" else f"{n.path} {n.size}"
                for n in _walk(root) if n.kind == "dir" or _is_text(n)]
     shown = entries[:MAX_FILE_LIST_LINES]
     if len(entries) > len(shown):
         shown.append(f"… and {len(entries) - len(shown)} more")
-    return "\n".join([f"Project: {project.name}", f"Main file: {project.default_root or 'none set'}",
-                      f"Engine: {program or engine.value}", f"Trust: {project.trust}", "Files:", *shown])
+    return "\n".join([f"Project: {project.name}", f"Main file: {main_file}",
+                      f"Engine: {engine}", f"Trust: {project.trust}", "Files:", *shown])
 
 
 # ---------------------------------------------------------------- read

@@ -14,6 +14,7 @@ from studio.build.manager import BuildManager
 from studio.build.outputs import MARKER, clean_project_output, output_dir_for
 from studio.build.store import get_build, get_problems
 from studio.db import connect
+from studio.projects.profiles import list_main_files
 from studio.projects.registry import open_project
 
 pytestmark = pytest.mark.tex
@@ -122,7 +123,7 @@ BIB_FILES = ("main.bcf", "main.bbl", "main.blg", "main.aux")
 
 def out_snapshot(mgr, proj):
     """Presence, mtime and size of the bibliography-related files in the output folder."""
-    out = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex")
+    out = out_of(mgr, proj)
     snap = {}
     for name in BIB_FILES:
         try:
@@ -138,7 +139,7 @@ def removed_diag(mgr, proj, row, ps, before=None):
     bibliography files before and after, each signal `_bib_rule_active` reads and its result, and what the parser
     found in latexmk's "Collected error summary"."""
     from studio.build.manager import _aux_has_bibdata, _bib_rule_active, _summary_names_only_bibliography
-    out = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex")
+    out = out_of(mgr, proj)
     after = out_snapshot(mgr, proj)
     fdb = out / "main.fdb_latexmk"
     fdb_text = fdb.read_text(encoding="utf-8", errors="replace") if fdb.is_file() else None
@@ -199,7 +200,7 @@ def test_locked_pdf_fails_with_locked_output_and_a_retry_after_release_succeeds(
     lock, release = read_lock if mode == "read sharing" else share_lock
     proj = make_project({"main.tex": DOC})
     assert build(mgr, proj, engine)[0].status == "succeeded"
-    pdf = output_dir_for(mgr.paths.output_root, proj.output_slug, "main.tex") / "main.pdf"
+    pdf = out_of(mgr, proj) / "main.pdf"
     lock(pdf)
     row, ps = build(mgr, proj, engine)
     release()
@@ -211,7 +212,13 @@ def test_locked_pdf_fails_with_locked_output_and_a_retry_after_release_succeeds(
 
 
 def out_of(mgr, proj, root="main.tex"):
-    return output_dir_for(mgr.paths.output_root, proj.output_slug, root)
+    """The build folder of the main file's last-used profile."""
+    c = connect(mgr.paths.db_file)
+    try:
+        profile_id = next(m.last_profile_id for m in list_main_files(c, proj.id) if m.rel_path == root)
+    finally:
+        c.close()
+    return output_dir_for(mgr.paths.output_root, proj.output_slug, root, profile_id)
 
 
 def test_an_engine_switch_keeps_a_pdf_held_by_a_reader_and_reports_the_lock(mgr, make_project, read_lock):
@@ -264,7 +271,8 @@ def test_a_top_level_root_after_a_subfolder_root_builds_and_clean_leaves_nothing
     slug = mgr.paths.output_root / proj.output_slug
     clean_project_output(slug)
     left = sorted(p.relative_to(slug).as_posix() for p in slug.rglob("*") if p.is_file())
-    assert left == [MARKER]  # the subfolder's output went with the top-level folder's
+    # Each profile folder keeps only its marker: the subfolder's output went with the top-level folder's.
+    assert left == sorted(f"{out_of(mgr, proj, r).relative_to(slug).as_posix()}/{MARKER}" for r in ("main.tex", "sub/main.tex"))
     assert build(mgr, proj, root="sub/main.tex")[0].status == "succeeded"
     assert build(mgr, proj, root="main.tex")[0].status == "succeeded"
 

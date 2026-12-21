@@ -17,11 +17,15 @@ from studio.build.runner import RunOutcome
 from studio.build.store import get_build, get_problems
 from studio.db import connect
 from studio.diagnostics.problems import Problem
+from studio.build.profile import Snapshot
 from studio.errors import (
-    InvalidEngine, NoRootFile, NotFound, OutputNotOwned, PathOutsideProject, PathTooLong, ProjectShadowsTool,
+    InvalidEngine, InvalidRequest, NoRootFile, NotFound, OutputNotOwned, PathOutsideProject, PathTooLong, ProjectShadowsTool,
     RootNameUnsupported, TexNotFound,
 )
-from studio.projects.registry import open_project, update_project
+from studio.projects.profiles import (
+    create_profile, delete_profile, get_profile, list_main_files, remove_main_file, select_profile, update_profile,
+)
+from studio.projects.registry import get_project, open_project, update_project
 from studio.projects.settings import update_settings
 
 DOC = "\\documentclass{article}\\begin{document}Hello\\end{document}\n"
@@ -247,7 +251,13 @@ def write(proj, rel, text):
 
 
 def out_dir(mgr, proj, root="main.tex"):
-    return output_dir_for(mgr.paths.output_root, proj.output_slug, root)
+    """The build folder of the main file's last-used profile."""
+    c = connect(mgr.paths.db_file)
+    try:
+        profile_id = next(m.last_profile_id for m in list_main_files(c, proj.id) if m.rel_path == root)
+    finally:
+        c.close()
+    return output_dir_for(mgr.paths.output_root, proj.output_slug, root, profile_id)
 
 
 # ---- the brief's tests -----------------------------------------------------------------------
@@ -1637,14 +1647,17 @@ def test_a_dot_relative_name_is_never_looked_up_in_the_tex_tree(monkeypatch, tmp
     assert in_tex_tree("x.bib", "kpsewhich", {}) is True  # a plain name is still looked up
 
 
-def test_magic_program_beats_global_not_project(mgr, proj, fake, conn, paths):
+def test_magic_program_beats_the_engine_settings(mgr, proj, fake, conn, paths):
     write(proj, "main.tex", "% !TEX program = xelatex\n" + DOC)
     update_settings(conn, paths, {"compile.default_engine": "pdflatex"})  # global
     row = run(mgr, proj)
     assert row.engine == "xelatex" and fake.calls[-1][0].argv[1] == "-xelatex"
     assert run(mgr, proj, engine="lualatex").engine == "lualatex"  # the request beats the comment
     update_settings(conn, paths, {"compile.default_engine": "lualatex"}, proj.id)
-    assert run(mgr, proj).engine == "lualatex"  # the project setting beats the comment
+    # Phase 2c (spec 3.1): the setting is only the fallback of an Automatic profile; a fixed engine beats the comment.
+    assert run(mgr, proj).engine == "xelatex"
+    update_profile(conn, _main(conn, proj).profiles[0].id, engine="lualatex")
+    assert run(mgr, proj).engine == "lualatex"
 
 
 def test_magic_lookup_never_opens_a_root_that_is_refused(mgr, proj, tmp_path, monkeypatch):
@@ -1735,3 +1748,156 @@ def test_failed_build_blames_a_nested_cloud_input_the_log_names(mgr, proj, fake,
     fake.write_pdf = False
     r = run(mgr, proj)
     assert r.status == "failed" and _cloud_problems(mgr, r.id) == ["parts/deep.tex"]
+
+
+# ---- profiles (spec 5.2, 5.3, 5.4) ------------------------------------------------------------
+
+def _main(conn, proj, rel="main.tex"):
+    return next(m for m in list_main_files(conn, proj.id) if m.rel_path == rel)
+
+
+def test_request_build_precedence(mgr, proj, conn):
+    write(proj, "slides.tex", DOC)
+    main = _main(conn, proj)
+    default = main.profiles[0]
+    final = create_profile(conn, main.id, name="Final", engine="xelatex")
+    # 1. profile_id: that profile and its main file
+    row = get(mgr, mgr.request_build(proj.id, None, None, profile_id=final.id))
+    assert (row.root, row.root_id, row.profile_id, row.engine, row.job_name) == (
+        "main.tex", main.id, final.id, "xelatex", "main")
+    assert Snapshot.from_json(row.profile_snapshot).profile_name == "Final"
+    # 2. root: that main file's last profile
+    assert get(mgr, mgr.request_build(proj.id, "main.tex", None)).profile_id == default.id
+    select_profile(conn, proj.id, final.id)
+    assert get(mgr, mgr.request_build(proj.id, "main.tex", None)).profile_id == final.id
+    # 3. a root that is not a main file yet becomes one, with a Default profile, and builds with it
+    row = get(mgr, mgr.request_build(proj.id, "slides.tex", None))
+    slides = _main(conn, proj, "slides.tex")
+    assert [p.name for p in slides.profiles] == ["Default"] and slides.detected == "manual"
+    assert (row.root, row.root_id, row.profile_id) == ("slides.tex", slides.id, slides.profiles[0].id)
+    assert get_project(conn, proj.id).default_root == "main.tex"  # building it does not select it
+    # 4. neither: the selected pair
+    row = get(mgr, mgr.request_build(proj.id, None, None))
+    assert (row.root, row.profile_id) == ("main.tex", final.id)
+    # 5. a root that disagrees with the profile is refused; so is another project's profile
+    with pytest.raises(InvalidRequest):
+        mgr.request_build(proj.id, "slides.tex", None, profile_id=final.id)
+    assert get(mgr, mgr.request_build(proj.id, "MAIN.TEX", None, profile_id=final.id)).profile_id == final.id
+    with pytest.raises(NotFound):
+        mgr.request_build(proj.id, None, None, profile_id="0" * 32)
+    # the engine in the request still wins, for that build only
+    row = get(mgr, mgr.request_build(proj.id, None, "lualatex", profile_id=final.id))
+    assert row.engine == "lualatex" and get_profile(conn, final.id).engine == "xelatex"
+
+
+def test_other_projects_profile_is_refused(mgr, proj, other_proj, conn):
+    theirs = _main(conn, other_proj).profiles[0]
+    with pytest.raises(NotFound):
+        mgr.request_build(proj.id, None, None, profile_id=theirs.id)
+
+
+def test_build_of_a_file_naming_its_root_builds_the_root(mgr, proj, conn):
+    write(proj, "chapters/one.tex", "% !TEX root = ../main.tex\nChapter.\n")
+    row = get(mgr, mgr.request_build(proj.id, "chapters/one.tex", None))
+    assert (row.root, row.profile_id) == ("main.tex", _main(conn, proj).last_profile_id)
+    assert [m.rel_path for m in list_main_files(conn, proj.id)] == ["main.tex"]
+
+
+def test_snapshot_frozen_at_request(mgr, proj, other_proj, conn, fake):
+    """Review Focus 1: editing the profile while its build is queued changes nothing for that build."""
+    profile = _main(conn, proj).profiles[0]
+    update_profile(conn, profile.id, engine="pdflatex", timeout_s=99, extra_args=["-halt-on-error"])
+    fake.block = True
+    running = mgr.request_build(other_proj.id, None, None)
+    wait_status(mgr, running, "running")
+    queued = mgr.request_build(proj.id, None, None)
+    update_profile(conn, profile.id, engine="lualatex", timeout_s=500, extra_args=[], job_name="later")
+    fake.block = False
+    row = wait_finished(mgr, queued)
+    cmd, timeout_s, _ = fake.calls[-1]
+    assert row.status == "succeeded" and row.engine == "pdflatex" and row.job_name == "main"
+    assert cmd.argv[1] == "-pdf" and cmd.job_name == "main" and timeout_s == 99
+    assert any(a.startswith("$pdflatex=") and "-halt-on-error %O %S" in a for a in cmd.argv)
+
+
+def test_profile_timeout_memory_and_job_name_reach_the_runner(mgr, proj, conn, fake):
+    profile = _main(conn, proj).profiles[0]
+    update_profile(conn, profile.id, timeout_s=77, memory_mb=2048, job_name="handout")
+    r = run(mgr, proj)
+    cmd, timeout_s, memory_mb = fake.calls[-1]
+    assert (timeout_s, memory_mb, cmd.job_name, r.job_name) == (77, 2048, "handout", "handout")
+    assert "-jobname=handout" in cmd.argv and r.status == "succeeded"
+    assert (out_dir(mgr, proj) / "handout.pdf").is_file() and out_dir(mgr, proj).name == f"_p-{profile.id[:8]}"
+
+
+def test_deleted_selected_profile_falls_back(mgr, proj, conn):
+    """Review Focus 2: a stale or missing selected profile falls back; no main file at all is NoRootFile."""
+    main = _main(conn, proj)
+    final = create_profile(conn, main.id, name="Final")
+    select_profile(conn, proj.id, final.id)
+    # root_files.profile_id has no foreign key (a column of 0001): a profile deleted behind the app's back leaves it stale.
+    conn.execute("DELETE FROM build_profiles WHERE id = ?", (final.id,))
+    assert _main(conn, proj).last_profile_id == final.id
+    row = get(mgr, mgr.request_build(proj.id, None, None))
+    assert row.profile_id == main.profiles[0].id
+    conn.execute("UPDATE root_files SET profile_id = NULL WHERE id = ?", (main.id,))  # none remembered
+    assert get(mgr, mgr.request_build(proj.id, None, None)).profile_id == main.profiles[0].id
+    other = create_profile(conn, main.id, name="Other")
+    select_profile(conn, proj.id, other.id)
+    delete_profile(conn, other.id)
+    assert get(mgr, mgr.request_build(proj.id, None, None)).profile_id == main.profiles[0].id
+    remove_main_file(conn, proj.id, main.id)
+    with pytest.raises(NoRootFile):
+        mgr.request_build(proj.id, None, None)
+
+
+def test_stored_args_invalid_after_trust_change(mgr, proj, conn, fake):
+    update_project(conn, proj.id, trust="trusted")
+    profile = _main(conn, proj).profiles[0]
+    update_profile(conn, profile.id, extra_args=["-halt-on-error", "-draftmode"])
+    update_project(conn, proj.id, trust="restricted")
+    r = run(mgr, proj)
+    assert r.status == "failed" and r.failure_code == "profile_args_refused" and fake.calls == []
+    [p] = problems(mgr, r.id)
+    assert (p.severity, p.category, p.detail) == ("error", "profile_args_refused", {"arg": "-draftmode"})
+    assert "-draftmode" in p.message
+    assert wait_event(mgr, r.id)["failure_code"] == "profile_args_refused"
+
+
+def test_agent_build_drops_args_its_trust_does_not_allow(mgr, proj, conn, fake):
+    update_project(conn, proj.id, trust="trusted")
+    update_profile(conn, _main(conn, proj).profiles[0].id, extra_args=["-halt-on-error", "-draftmode"])
+    b = mgr.request_build(proj.id, None, None, trust_override="restricted")
+    assert wait_finished(mgr, b).status == "succeeded"
+    code = next(a for a in fake.calls[-1][0].argv if a.startswith("$pdflatex="))
+    assert "-halt-on-error %O %S" in code and "-draftmode" not in code
+
+
+def test_bib_mode_none_skips_the_bibliography_preflight(mgr, proj, conn, fake, tree):
+    write(proj, "main.tex", "\\documentclass{article}\\begin{document}\\bibliography{zz_nope}\\end{document}")
+    update_profile(conn, _main(conn, proj).profiles[0].id, bib_mode="none")
+    r = run(mgr, proj)
+    assert r.status == "succeeded" and tree.looked_up == [] and "-bibtex-" in fake.calls[-1][0].argv
+
+
+@pytest.mark.parametrize("mode", ["bibtex", "biber"])
+def test_a_forced_bibliography_run_makes_a_missing_bib_an_error_even_with_a_bbl(mgr, proj, conn, fake, tree, mode):
+    # The mode makes latexmk run the tool even while a .bib is missing, and Biber would then look the name
+    # up with MiKTeX's installer on: the build stops before the compile.
+    write(proj, "main.tex", "\\documentclass{article}\\begin{document}\\bibliography{zz_nope}\\end{document}")
+    write(proj, "main.bbl", "\\begin{thebibliography}{1}\\end{thebibliography}")
+    update_profile(conn, _main(conn, proj).profiles[0].id, bib_mode=mode)
+    r = run(mgr, proj)
+    assert r.status == "failed" and fake.calls == []
+    assert [(p.severity, p.category) for p in problems(mgr, r.id)] == [("error", "missing_bib")]
+
+
+def test_two_profiles_build_in_separate_folders(mgr, proj, conn, fake):
+    main = _main(conn, proj)
+    final = create_profile(conn, main.id, name="Final")
+    run(mgr, proj)
+    select_profile(conn, proj.id, final.id)
+    run(mgr, proj)
+    a, b = (c[0].out_dir for c in fake.calls)
+    assert a != b and a.parent == b.parent
+    assert {a.name, b.name} == {f"_p-{main.profiles[0].id[:8]}", f"_p-{final.id[:8]}"}

@@ -26,12 +26,23 @@ def _ascii_segment(name: str) -> str:
     return f"{base}-{hashlib.sha256(name.encode('utf-8')).hexdigest()[:6]}"
 
 
-def output_dir_for(output_root: Path, slug: str, root_rel: str) -> Path:
+_PROFILE_ID = re.compile(r"[0-9A-Za-z]{8}")
+
+
+def output_dir_for(output_root: Path, slug: str, root_rel: str, profile_id: str | None) -> Path:
+    """`<root>/<slug>/<root folder parts>/_p-<first 8 of the profile id>` (spec 5.3): each profile builds in a
+    folder of its own, named by id so a renamed profile keeps its files. The root's folder parts come first, so
+    a TeX \\include subfolder (below the profile folder) cannot clash with it. profile_id None is the folder of
+    a build recorded before profiles, and the project's top folder for root "main.tex"."""
     parts = root_rel.replace("\\", "/").split("/")[:-1]
     if any(":" in part for part in parts) or root_rel.replace("\\", "/").startswith("/"):
         raise OutputNotOwned("Output folder would leave the output root",
                              {"slug": slug, "root": root_rel})
     parent = Path(*(_ascii_segment(p) for p in parts))
+    if profile_id is not None:
+        if not _PROFILE_ID.fullmatch(profile_id[:8]):
+            raise OutputNotOwned("Not a profile id", {"slug": slug, "root": root_rel})
+        parent = parent / f"_p-{profile_id[:8]}"
     out_dir = Path(output_root) / slug / parent
     n_root = os.path.normcase(str(Path(output_root).resolve()))
     n_out = os.path.normcase(str(out_dir.resolve()))
