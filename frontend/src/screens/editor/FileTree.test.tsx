@@ -189,3 +189,79 @@ test("file tree: after a rename, clean open tabs follow the file and its old mar
   expect(useEditor.getState().active).toBe("parts/intro.tex");
   expect(useEditor.getState().markers).toEqual({});
 });
+
+const hhmm = (iso: string) => {
+  const d = new Date(iso);
+  return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
+};
+const deps = (over: Record<string, unknown> = {}) => ({
+  unused: [],
+  estimated_for: [],
+  last_builds: [{ root: "main.tex", profile_name: "Final", finished_at: "2026-12-19T14:02:00+00:00" }],
+  ...over,
+});
+const DEPS = "GET /projects/p1/analysis/dependencies";
+
+test("unused files: dimmed with an unused mark and the last builds in the tooltip", async () => {
+  renderEditor({ routes: { [DEPS]: deps({ unused: ["refs.bib"] }) } });
+  const bib = await screen.findByRole("treeitem", { name: /^refs\.bib, unused/ });
+  expect(within(bib).getByText("unused")).toBeInTheDocument();
+  expect(bib).toHaveAttribute("title", `No main file uses this file (last builds: main.tex ${hhmm("2026-12-19T14:02:00+00:00")})`);
+  const main = await item(/^main\.tex/);
+  expect(within(main).queryByText("unused")).not.toBeInTheDocument();
+});
+
+test("unused files: a folder is marked only when all its files are unused", async () => {
+  const { unmount } = renderEditor({ routes: { [DEPS]: deps({ unused: ["chapters/intro.tex"] }) } });
+  expect(await screen.findByRole("treeitem", { name: /^chapters, unused/ })).toBeInTheDocument();
+  unmount();
+  renderEditor({ routes: { [DEPS]: deps({ unused: ["fig.png"] }) } });
+  await screen.findByRole("treeitem", { name: /^fig\.png, unused/ });
+  expect(screen.getByRole("treeitem", { name: /^chapters$/ })).toBeInTheDocument();
+});
+
+test("unused files: an estimate says which main file has not been built", async () => {
+  renderEditor({ routes: { [DEPS]: deps({ unused: ["refs.bib"], estimated_for: ["slides.tex"], last_builds: [] }) } });
+  const bib = await screen.findByRole("treeitem", { name: /^refs\.bib, unused/ });
+  expect(bib).toHaveAttribute("title", "No main file uses this file (estimated: slides.tex has not been built yet)");
+});
+
+test("unused files: Hide unused hides marked files and folders that become empty", async () => {
+  const user = userEvent.setup();
+  renderEditor({ routes: { [DEPS]: deps({ unused: ["refs.bib", "chapters/intro.tex"] }) } });
+  await screen.findByRole("treeitem", { name: /^refs\.bib, unused/ });
+  await user.click(screen.getByRole("button", { name: "File tree options" }));
+  await user.click(screen.getByRole("menuitem", { name: /Hide unused/ }));
+  expect(screen.queryByRole("treeitem", { name: /refs\.bib/ })).not.toBeInTheDocument();
+  expect(screen.queryByRole("treeitem", { name: /chapters/ })).not.toBeInTheDocument();
+  expect(screen.getByRole("treeitem", { name: /^main\.tex/ })).toBeInTheDocument();
+  expect(screen.getByRole("treeitem", { name: /fig\.png/ })).toBeInTheDocument();
+});
+
+test("unused files: marks refresh on build.finished and on tree changes", async () => {
+  vi.stubGlobal("WebSocket", FakeSocket);
+  let answer = deps();
+  const { api } = renderEditor({ routes: { [DEPS]: () => answer } });
+  await item(/^main\.tex/);
+  events.connect();
+  const count = () => api.keys().filter((k) => k === DEPS).length;
+  const send = (type: string, project_id = "p1") =>
+    act(() => FakeSocket.last.onmessage!({ data: JSON.stringify({ type, ts: "", seq: 1, project_id, build_id: "b" }) }));
+  const before = count();
+  answer = deps({ unused: ["refs.bib"] });
+  send("build.finished");
+  expect(await screen.findByRole("treeitem", { name: /^refs\.bib, unused/ })).toBeInTheDocument();
+  const afterOwn = count();
+  expect(afterOwn).toBeGreaterThan(before);
+  send("build.finished", "p2");
+  expect(count()).toBe(afterOwn);
+  answer = deps();
+  send("file.tree_changed");
+  await waitFor(() => expect(screen.queryByRole("treeitem", { name: /unused/ })).not.toBeInTheDocument());
+});
+
+test("unused files: no marks when the dependencies cannot be read (no main file)", async () => {
+  renderEditor({ routes: { [DEPS]: deps({ last_builds: [] }) } });
+  await item(/^refs\.bib/);
+  expect(screen.queryByText("unused")).not.toBeInTheDocument();
+});

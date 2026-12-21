@@ -15,9 +15,10 @@ import {
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { api, ApiError } from "../../api/client";
-import type { ProjectOut, TreeNode, TreeOut } from "../../api/types";
+import { events } from "../../api/events";
+import type { DependenciesOut, ProjectOut, TreeNode, TreeOut } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu, type MenuItem } from "../../components/Menu";
@@ -42,6 +43,7 @@ type Row = { node: TreeNode; depth: number } | { adding: "file" | "folder"; pare
 
 const LEFTOVER_TIP =
   "A leftover from a build or another editor. MyLaTeX never deletes it automatically.";
+const UNUSED_TIP = "No main file uses this file";
 const IMAGE = /\.(png|jpe?g|gif|webp|svg|pdf|eps)$/i;
 
 function iconFor(node: TreeNode, open: boolean): LucideIcon {
@@ -52,6 +54,31 @@ function iconFor(node: TreeNode, open: boolean): LucideIcon {
   if (n.endsWith(".cls") || n.endsWith(".sty")) return FileCode;
   if (IMAGE.test(n)) return Image;
   return File;
+}
+
+const clock = (iso: string | null) => {
+  const d = iso ? new Date(iso) : null;
+  return d && !Number.isNaN(d.getTime()) ? `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}` : null;
+};
+
+/** The tooltip of an unused mark: the newest build time per main file, and which main files are only estimated. */
+function unusedTip(deps: DependenciesOut, folder: boolean): string {
+  const latest = new Map<string, { iso: string; time: string }>();
+  for (const b of deps.last_builds) {
+    const time = clock(b.finished_at);
+    const known = latest.get(b.root);
+    if (time && b.finished_at && (!known || b.finished_at > known.iso)) latest.set(b.root, { iso: b.finished_at, time });
+  }
+  const parts: string[] = [];
+  if (latest.size) parts.push(`last builds: ${[...latest].map(([root, v]) => `${root} ${v.time}`).join(", ")}`);
+  if (deps.estimated_for.length) parts.push(`estimated: ${deps.estimated_for.map((r) => `${r} has not been built yet`).join(", ")}`);
+  const head = folder ? "No main file uses any file in this folder" : UNUSED_TIP;
+  return parts.length ? `${head} (${parts.join("; ")})` : head;
+}
+
+/** Paths of the files below a folder. */
+function filesBelow(node: TreeNode): string[] {
+  return (node.children ?? []).flatMap((c) => (c.kind === "dir" ? filesBelow(c) : c.kind === "file" ? [c.path] : []));
 }
 
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
@@ -70,11 +97,41 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   const picker = useRef<HTMLInputElement>(null);
   const [dropTarget, setDropTarget] = useState<string | null>(null);
   const add = useAddFiles(project.id, reload);
+  const [deps, setDeps] = useState<DependenciesOut | null>(null);
+  const [hideUnused, setHideUnused] = useState(false);
+
+  // Which files no main file uses: read again when the tree changes, a build finishes or the main file changes.
+  useEffect(() => {
+    let current = true;
+    let request = 0;
+    const load = () => {
+      const mine = ++request;
+      api
+        .get<DependenciesOut>(`/projects/${project.id}/analysis/dependencies`)
+        .then((d) => current && mine === request && setDeps(d))
+        .catch(() => current && mine === request && setDeps(null));
+    };
+    load();
+    const off = events.subscribe("build.finished", (e) => e.project_id === project.id && load());
+    return () => {
+      current = false;
+      off();
+    };
+  }, [project.id, project.default_root, tree]);
+
+  const unusedFiles = new Set(deps?.unused ?? []);
+  const isUnused = (node: TreeNode) => {
+    if (node.kind === "file") return unusedFiles.has(node.path);
+    if (node.kind !== "dir") return false;
+    const files = filesBelow(node);
+    return files.length > 0 && files.every((p) => unusedFiles.has(p));
+  };
 
   const rows: Row[] = [];
   if (adding?.parent === "") rows.push({ adding: adding.kind, parent: "", depth: 0 });
   const walk = (nodes: TreeNode[], depth: number) => {
     for (const node of nodes) {
+      if (hideUnused && isUnused(node)) continue;
       rows.push({ node, depth });
       if (node.kind !== "dir" || !open.has(node.path)) continue;
       if (adding?.parent === node.path) rows.push({ adding: adding.kind, parent: node.path, depth: depth + 1 });
@@ -294,12 +351,14 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     const expanded = isDir && open.has(node.path);
     const isMain = node.kind === "file" && node.path === project.default_root;
     const leftover = node.file_class === "generated";
+    const unused = !leftover && deps !== null && isUnused(node);
     const unsaved = unsavedPaths.has(node.path);
     const Icon = iconFor(node, expanded);
     const name = [
       node.name,
       isMain && "main file",
       leftover && "leftover",
+      unused && "unused",
       unsaved && "unsaved, draft kept",
     ]
       .filter(Boolean)
@@ -314,8 +373,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         aria-expanded={isDir ? expanded : undefined}
         data-path={node.path}
         tabIndex={node.path === tabbable ? 0 : -1}
-        title={leftover ? LEFTOVER_TIP : undefined}
-        className={`${styles.row} ${selected === node.path ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
+        title={leftover ? LEFTOVER_TIP : unused && deps ? unusedTip(deps, isDir) : undefined}
+        className={`${styles.row} ${selected === node.path ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${unused ? styles.unused : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
         style={{ paddingLeft: 8 + depth * 16 }}
         onClick={(e) => onClick(e, node)}
         onFocus={(e) => e.target === e.currentTarget && setSelected(node.path)}
@@ -356,6 +415,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           </span>
         )}
         {leftover && <span className={styles.tag}>leftover</span>}
+        {unused && <span className={styles.tag}>unused</span>}
         {unsaved && (
           <>
             <span className={styles.dot} aria-hidden="true" />
@@ -393,6 +453,10 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         <Button variant="ghost" size="sm" className={styles.iconButton} aria-label="New folder" title="New folder" onClick={() => startAdding("folder")}>
           <FolderPlus size={14} aria-hidden="true" />
         </Button>
+        <Menu
+          label="File tree options"
+          items={[{ label: "Hide unused", hint: hideUnused ? "on" : undefined, onSelect: () => setHideUnused((v) => !v) }]}
+        />
       </header>
       {error && (
         <p className={styles.error} role="alert">

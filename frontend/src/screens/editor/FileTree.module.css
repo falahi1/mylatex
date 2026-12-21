@@ -44,6 +44,7 @@
 .row:focus-visible { outline-offset: -2px; }
 .dropTarget { background: var(--bg-selected); outline: 2px dashed var(--accent); outline-offset: -2px; }
 .leftover { color: var(--text-tertiary); }
+.unused { color: var(--text-tertiary); }
 
 .chevron { display: inline-flex; flex: none; width: 14px; color: var(--text-secondary); }
 .icon { flex: none; color: var(--text-secondary); }

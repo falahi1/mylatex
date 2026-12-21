@@ -258,6 +258,15 @@ export interface TreeOut {
   conflict_copies: { copy: string; original: string }[];
 }
 
+/** backend/studio/analysis/deps.py DepsOut (GET /projects/{id}/analysis/dependencies) */
+export interface DependenciesOut {
+  /** Project-relative paths no main file uses; empty when the project has no main file. */
+  unused: string[];
+  /** Main files (project-relative) with no successful build recorded: their share of `unused` is estimated from source. */
+  estimated_for: string[];
+  last_builds: { root: string; profile_name: string; finished_at: string | null }[];
+}
+
 /** backend/studio/analysis/roots.py RootCandidate */
 export interface RootCandidate {
   rel_path: string;
