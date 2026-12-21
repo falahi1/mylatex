@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from studio.build.command import unsupported_root_name
+from studio.build.profile import check_extra_args
 from studio.errors import InvalidRequest, InvalidSetting, NotFound
 
 Engine = Literal["auto", "pdflatex", "xelatex", "lualatex"]
@@ -19,6 +20,7 @@ _BIB_MODES = ("auto", "bibtex", "biber", "none")
 _TIMEOUT_S = (10, 3600)      # same bounds as the compile.timeout_s setting
 _MEMORY_MB = (1024, 65536)   # same bounds as the compile.memory_mb setting
 _MAX_EXTRA_ARGS = 16
+_NAME_MAX = 40
 _JOB_NAME_BAD = re.compile(r'[\x00-\x1f\x7f/\\:*?"<>|&^!%$~]')
 _FIELDS = ("name", "engine", "bib_mode", "extra_args", "job_name", "timeout_s", "memory_mb")
 
@@ -87,12 +89,18 @@ def _bounded_int(field: str, value, lo: int, hi: int) -> int | None:
     return value
 
 
+def _trust_of(conn: sqlite3.Connection, root_id: str) -> str:
+    row = conn.execute("SELECT p.trust FROM root_files r JOIN projects p ON p.id = r.project_id WHERE r.id = ?",
+                       (root_id,)).fetchone()
+    return row["trust"]
+
+
 def _validate(conn: sqlite3.Connection, root_id: str, own_id: str | None, f: dict) -> dict:
     """Check the fields present in f; return them in database form."""
     out: dict = {}
     for field, value in f.items():
         if field == "name":
-            if not isinstance(value, str) or not 1 <= len(value.strip()) <= 40:
+            if not isinstance(value, str) or not 1 <= len(value.strip()) <= _NAME_MAX:
                 raise _bad(field, "A profile name is 1 to 40 characters")
             value = value.strip()
             clash = conn.execute("SELECT 1 FROM build_profiles WHERE root_id = ? AND name = ? COLLATE NOCASE "
@@ -109,6 +117,7 @@ def _validate(conn: sqlite3.Connection, root_id: str, own_id: str | None, f: dic
             if (not isinstance(value, (list, tuple)) or len(value) > _MAX_EXTRA_ARGS
                     or not all(isinstance(a, str) for a in value)):
                 raise _bad(field, f"Extra arguments are a list of at most {_MAX_EXTRA_ARGS} strings")
+            check_extra_args(list(value), _trust_of(conn, root_id))
             value = json.dumps(list(value))
         elif field == "job_name":
             if value is not None:
@@ -203,11 +212,16 @@ def update_profile(conn: sqlite3.Connection, profile_id: str, **fields) -> Profi
 def duplicate_profile(conn: sqlite3.Connection, profile_id: str) -> Profile:
     src = get_profile(conn, profile_id)
     with _tx(conn):
-        name, n = f"{src.name} copy", 1
+        def candidate(n: int) -> str:
+            suffix = " copy" if n == 1 else f" copy {n}"
+            return src.name[:_NAME_MAX - len(suffix)].rstrip() + suffix  # the whole name fits the limit
+
+        n = 1
+        name = candidate(n)
         while conn.execute("SELECT 1 FROM build_profiles WHERE root_id = ? AND name = ? COLLATE NOCASE",
                            (src.root_id, name)).fetchone():
             n += 1
-            name = f"{src.name} copy {n}"
+            name = candidate(n)
         # The job name stays with the original: two profiles of a main file may not share one.
         return create_profile(conn, src.root_id, name=name, engine=src.engine, bib_mode=src.bib_mode,
                               extra_args=src.extra_args, timeout_s=src.timeout_s, memory_mb=src.memory_mb)

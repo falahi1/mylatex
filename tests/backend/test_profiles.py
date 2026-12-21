@@ -149,3 +149,30 @@ def test_follow_rename_file_and_folder(conn, pid):
     follow_rename(conn, pid, "ch", "chapters")
     assert [m.rel_path for m in list_main_files(conn, pid)] == \
         ["chapters.tex", "chapters/a.tex", "chapters/sub/b.tex", "thesis.tex"]
+
+
+def test_extra_args_checked_against_project_trust(conn, pid):
+    a = add_main_file(conn, pid, "a.tex")
+    conn.execute("UPDATE projects SET trust = 'restricted' WHERE id = ?", (pid,))
+    create_profile(conn, a.id, name="ok", extra_args=["-halt-on-error"])
+    with pytest.raises(InvalidSetting) as e:
+        create_profile(conn, a.id, name="draft", extra_args=["-draftmode"])
+    assert e.value.detail == {"field": "extra_args", "arg": "-draftmode"}
+    p = create_profile(conn, a.id, name="plain")
+    with pytest.raises(InvalidSetting):
+        update_profile(conn, p.id, extra_args=["-draftmode"])
+    conn.execute("UPDATE projects SET trust = 'trusted' WHERE id = ?", (pid,))
+    assert update_profile(conn, p.id, extra_args=["-draftmode"]).extra_args == ("-draftmode",)
+    for trust in ("restricted", "trusted", "trusted_shell"):
+        conn.execute("UPDATE projects SET trust = ? WHERE id = ?", (trust, pid))
+        with pytest.raises(InvalidSetting, match="trust level"):
+            update_profile(conn, p.id, extra_args=["-shell-escape"])
+
+
+def test_duplicate_of_a_long_name_fits_the_limit(conn, pid):
+    a = add_main_file(conn, pid, "a.tex")
+    src = create_profile(conn, a.id, name="x" * 40)
+    first = duplicate_profile(conn, src.id)
+    second = duplicate_profile(conn, src.id)
+    assert first.name == "x" * 35 + " copy" and second.name == "x" * 33 + " copy 2"
+    assert len(first.name) <= 40 and len(second.name) <= 40
