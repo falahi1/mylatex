@@ -40,7 +40,8 @@ _ENTRIES: tuple[tuple[str, str, re.Pattern | None], ...] = (
      "An `&` appears outside a table or aligned equation. Write `\\&` to print an ampersand.",
      _re(r"Misplaced alignment tab character &")),
     ("missing_package",
-     "A package or class this document loads isn't installed. Install it with the button, then compile again.",
+     "A package, class or style file this document needs isn't installed. Install it with the button, then compile "
+     "again.",
      None),
     ("missing_file",
      "A file named here can't be found. Check the name and the folder, relative to the main file.",

@@ -130,3 +130,11 @@ def test_shell_escape_blocked_offers_allow_shell_unless_already_allowed(trust, e
 
 def test_other_problems_have_no_actions():
     assert actions_for(_problem("latex_error"), "pdflatex", "trusted") == []
+
+
+def test_missing_package_text_also_fits_a_missing_bibliography_style():
+    """The preflight's "Bibliography style not found" is a missing_package problem too (final review M3)."""
+    text = ("A package, class or style file this document needs isn't installed. Install it with the button, "
+            "then compile again.")
+    assert explain("missing_package", "LaTeX Error: File `nopackagehere.sty' not found.").text == text
+    assert explain("missing_package", "Bibliography style not found: plainnat.bst").text == text
