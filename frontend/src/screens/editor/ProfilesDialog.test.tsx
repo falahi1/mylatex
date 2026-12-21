@@ -190,3 +190,48 @@ test("profiles dialog: Remove from main files asks, then removes it and closes",
   await waitFor(() => expect(api.keys()).toContain("DELETE /projects/p1/roots/r1"));
   await waitFor(() => expect(onClose).toHaveBeenCalled());
 });
+
+test("profiles dialog: switching profile with unsaved edits asks first; Keep editing keeps them, Discard drops them", async () => {
+  const user = userEvent.setup();
+  show();
+  await user.type(field("Job name"), "final");
+  await user.click(screen.getByRole("button", { name: "Draft" }));
+  expect(screen.getByText("Discard changes to Final?")).toBeInTheDocument();
+  expect(field("Job name")).toHaveValue("final");
+
+  await user.click(screen.getByRole("button", { name: "Keep editing" }));
+  expect(screen.queryByText("Discard changes to Final?")).not.toBeInTheDocument();
+  expect(field("Name")).toHaveValue("Final");
+  expect(field("Job name")).toHaveValue("final");
+
+  await user.click(screen.getByRole("button", { name: "Draft" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  expect(field("Name")).toHaveValue("Draft");
+  expect(field("Job name")).toHaveValue("draft");
+
+  // Without edits, no question.
+  await user.click(screen.getByRole("button", { name: "Final" }));
+  expect(screen.queryByText(/^Discard changes/)).not.toBeInTheDocument();
+  expect(field("Name")).toHaveValue("Final");
+});
+
+test("profiles dialog: New, Duplicate and Delete with unsaved edits ask first", async () => {
+  const user = userEvent.setup();
+  const { api } = show({
+    "POST /roots/r1/profiles": profile({ id: "pn", name: "New profile" }),
+    "POST /profiles/pf/duplicate": profile({ id: "pc", name: "Final copy" }),
+    "DELETE /profiles/pf": undefined,
+  });
+  await user.type(field("Extra arguments"), "-8bit");
+  for (const action of ["New", "Duplicate", "Delete"]) {
+    await user.click(screen.getByRole("button", { name: action }));
+    expect(screen.getByText("Discard changes to Final?")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Keep editing" }));
+  }
+  expect(api.keys().filter((k) => !k.startsWith("GET"))).toEqual([]);
+  expect(field("Extra arguments")).toHaveValue("-8bit");
+
+  await user.click(screen.getByRole("button", { name: "Duplicate" }));
+  await user.click(screen.getByRole("button", { name: "Discard" }));
+  await waitFor(() => expect(api.keys()).toContain("POST /profiles/pf/duplicate"));
+});

@@ -1,14 +1,17 @@
 import { ChevronRight, CircleAlert, Info, TriangleAlert, type LucideIcon } from "lucide-react";
 import { useId, useState } from "react";
 import { api } from "../../api/client";
-import type { Problem, ProjectOut } from "../../api/types";
+import type { Problem, ProblemAction, ProjectOut } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu } from "../../components/Menu";
 import { goToProblem, groupProblems, isJumpable, resolveIn, rowAction, useProblemsUi, visibleProblems, type Severity } from "../../problems";
 import { useBuild } from "../../stores/build";
 import { openFile, useEditor } from "../../stores/editor";
+import { selectionOf, useProjects } from "../../stores/projects";
+import { notify } from "../Notices";
 import { SHORTCUTS } from "./keys";
+import { engineLabelOf } from "./useEngine";
 import styles from "./ProblemsPanel.module.css";
 
 const clock = (iso: string) => new Date(iso).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
@@ -103,6 +106,49 @@ export function ProblemsPanel({ project, bibFiles, rootName, onTrust, onShowLog 
     }
   }
 
+  /**
+   * Spec 3.3: fixes the engine of the profile the build used (an agent's build may be of another profile than the
+   * selected one), compiles it, and offers Undo, which restores the previous value (Automatic or a fixed engine)
+   * without compiling.
+   */
+  async function switchEngine(engine: "xelatex" | "lualatex") {
+    const profileId = useBuild.getState().pair?.profileId ?? selectionOf(project).profile?.id;
+    const profile = project.main_files.flatMap((m) => m.profiles).find((x) => x.id === profileId);
+    if (!profile) return;
+    const previous = profile.engine;
+    const refresh = () => void useProjects.getState().refresh(project.id).catch(() => {});
+    try {
+      await api.patch(`/profiles/${profile.id}`, { engine });
+    } catch (e) {
+      useBuild.setState({ notice: messageOf(e) });
+      return;
+    }
+    refresh();
+    void useBuild.getState().compile(profile.id);
+    notify({
+      text: `The ${profile.name} profile now uses ${engineLabelOf(engine)}.`,
+      action: {
+        label: "Undo",
+        onClick: () =>
+          void api
+            .patch(`/profiles/${profile.id}`, { engine: previous })
+            .then(refresh)
+            .catch((e) => notify({ text: messageOf(e) })),
+      },
+    });
+  }
+
+  const actionButton = (a: ProblemAction, key: number) =>
+    a.kind === "use_engine" ? (
+      <Button key={key} size="sm" className={styles.action} onClick={() => void switchEngine(a.engine)}>
+        Use {engineLabelOf(a.engine)}
+      </Button>
+    ) : (
+      <Button key={key} size="sm" className={styles.action} onClick={onTrust}>
+        Allow shell commands for this project
+      </Button>
+    );
+
   const ctx = {
     project,
     bibFiles,
@@ -119,7 +165,9 @@ export function ProblemsPanel({ project, bibFiles, rootName, onTrust, onShowLog 
     });
 
   function row(p: Problem, n: string) {
-    const action = rowAction(p, ctx);
+    // The backend's actions for the problem take the place of the row's own.
+    const actions = p.actions ?? [];
+    const action = actions.length ? null : rowAction(p, ctx);
     const jump = isJumpable(p, resolve);
     // A problem the log doesn't place in a file has its location in the log lines, so they show at once.
     const open = (!p.file && p.raw_excerpt !== "") !== toggled.has(p);
@@ -143,6 +191,7 @@ export function ProblemsPanel({ project, bibFiles, rootName, onTrust, onShowLog 
           ) : (
             <div className={styles.main}>{body}</div>
           )}
+          {actions.map(actionButton)}
           {action &&
             (action.choices ? (
               <Menu
@@ -170,6 +219,7 @@ export function ProblemsPanel({ project, bibFiles, rootName, onTrust, onShowLog 
             </button>
           )}
         </div>
+        {p.explanation && <p className={styles.explanation}>{p.explanation.text}</p>}
         {open && p.raw_excerpt && (
           <pre id={`${ids}-${n}`} className={styles.excerpt}>
             {p.raw_excerpt}

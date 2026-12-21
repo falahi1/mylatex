@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api, ApiError } from "../api/client";
 import { events } from "../api/events";
-import type { Problem } from "../api/types";
+import type { EventOf, Problem } from "../api/types";
 import { useConnection } from "./connection";
 import { needsDecision, useEditor } from "./editor";
 import { selectionOf, useProjects } from "./projects";
@@ -19,10 +19,21 @@ export interface Finished {
   pages?: number;
 }
 
+/** A main file and one of its profiles: builds are shown per pair (spec 3.1, "Switching"). */
+export interface Pair {
+  rootId: string;
+  profileId: string;
+}
+
 export interface BuildStore {
   projectId: string | null;
+  /** The selected pair's: "building" while a build of it (or one not yet known to be another's) runs. */
   state: BuildState;
   buildId: string | null;
+  /** The pair of the build shown; null when none is. */
+  pair: Pair | null;
+  /** The project has a finished build, of any main file or profile. */
+  projectBuilt: boolean;
   /** The backend sends the pass number and the tool, not a total. */
   pass: { tool: string; n: number } | null;
   /** Date.now() when the current build was first seen. */
@@ -36,7 +47,8 @@ export interface BuildStore {
   notice: string | null;
   enter: (projectId: string) => Promise<void>;
   leave: () => void;
-  compile: () => Promise<void>;
+  /** Builds the selected profile, or the one given (a Problems action acts on the profile its build used). */
+  compile: (profileId?: string) => Promise<void>;
   stop: () => Promise<void>;
   /** Throws a message to show when the project's output can't be cleaned now. */
   clean: () => Promise<void>;
@@ -44,7 +56,7 @@ export interface BuildStore {
   dismissNotice: () => void;
 }
 
-/** backend BuildOut (GET /projects/{id}/builds) */
+/** backend BuildOut (GET /projects/{id}/builds, GET /builds/{id}) */
 interface BuildRow {
   id: string;
   status: string;
@@ -55,6 +67,9 @@ interface BuildRow {
   error_count: number;
   warning_count: number;
   has_pdf: boolean;
+  /** null for a build from before profiles: it matches no selection. */
+  root_id: string | null;
+  profile_id: string | null;
 }
 
 const ACTIVE = new Set(["queued", "preparing", "running", "parsing"]);
@@ -66,6 +81,7 @@ export const CLEAN_REFUSAL = "Stop the build first, then clean.";
 const EMPTY = {
   state: "never" as BuildState,
   buildId: null,
+  pair: null,
   pass: null,
   startedAt: null,
   finished: null,
@@ -76,34 +92,133 @@ const EMPTY = {
 };
 
 const messageOf = (e: unknown) => (e instanceof Error ? e.message : "Something went wrong.");
+const keyOf = (p: Pair | null | undefined) => (p ? `${p.rootId}/${p.profileId}` : null);
+const pairOfRow = (r: BuildRow): Pair | null => (r.root_id && r.profile_id ? { rootId: r.root_id, profileId: r.profile_id } : null);
 
-type Snapshot = Pick<BuildStore, "state" | "finished" | "log" | "problems">;
+/** The latest finished build of one pair, and its newest PDF still kept. */
+interface View {
+  pair: Pair;
+  state: "built" | "failed";
+  buildId: string;
+  finished: Finished;
+  lastGoodPdfUrl: string | null;
+  lastGoodAt: string | null;
+  log: string;
+  problems: Problem[];
+  /** The stored log and problems have been fetched. */
+  loaded: boolean;
+}
+
+/** The project's running build: one at a time, a newer one replaces it. */
+interface Active {
+  buildId: string;
+  pass: { tool: string; n: number } | null;
+  startedAt: number;
+  log: string;
+}
+
+function finishedOf(r: BuildRow): Finished {
+  const end = r.finished_at ?? r.created_at;
+  const begun = r.started_at ?? r.created_at;
+  return { at: end, durationMs: Math.max(0, Date.parse(end) - Date.parse(begun)), errors: r.error_count, warnings: r.warning_count };
+}
+
+function selectedPair(projectId: string | null): Pair | null {
+  const { mainFile, profile } = selectionOf(useProjects.getState().projects.find((p) => p.id === projectId));
+  return mainFile && profile ? { rootId: mainFile.id, profileId: profile.id } : null;
+}
 
 export const useBuild = create<BuildStore>((set, get) => {
-  /** What to return to if the build now running is cancelled. */
-  let previous: Snapshot = { state: "never", finished: null, log: "", problems: [] };
+  /** Per pair key: the latest finished build. */
+  let views = new Map<string, View>();
+  /** Each build's pair once known (null: a build from before profiles). */
+  let pairs = new Map<string, Pair | null>();
+  let lookups = new Map<string, Promise<void>>();
+  let active: Active | null = null;
+  let built = false;
   /** Counts live changes, so a slow load never overwrites a newer event. */
   let version = 0;
+  /** Counts project entries, so an answer for the project left behind is dropped. */
+  let generation = 0;
+  let shownKey: string | null = null;
 
   const mine = (projectId: string) => get().projectId === projectId;
+  /** A running build is shown for the selected pair, and while it is not yet known whose it is. */
+  const activeShown = (sel: string | null) => active !== null && (!pairs.has(active.buildId) || keyOf(pairs.get(active.buildId)) === sel);
 
-  /** A build we hadn't seen began: it replaces whatever was shown. */
-  function begin(buildId: string) {
-    const s = get();
-    if (s.buildId === buildId && s.state === "building") return;
-    version++;
-    if (s.state !== "building") previous = { state: s.state, finished: s.finished, log: s.log, problems: s.problems };
-    set({ state: "building", buildId, pass: null, startedAt: Date.now(), log: "", problems: [] });
+  /** Puts the selected pair's builds in the store's fields. */
+  function show() {
+    const sel = keyOf(selectedPair(get().projectId));
+    shownKey = sel;
+    const v = sel ? views.get(sel) : undefined;
+    const base = v
+      ? {
+          state: v.state as BuildState,
+          buildId: v.buildId,
+          pair: v.pair,
+          finished: v.finished,
+          lastGoodPdfUrl: v.lastGoodPdfUrl,
+          lastGoodAt: v.lastGoodAt,
+          log: v.log,
+          problems: v.problems,
+        }
+      : { ...EMPTY };
+    if (active && activeShown(sel)) {
+      set({
+        ...base,
+        state: "building",
+        buildId: active.buildId,
+        pair: pairs.get(active.buildId) ?? null,
+        pass: active.pass,
+        startedAt: active.startedAt,
+        log: active.log,
+        problems: [],
+        projectBuilt: built,
+      });
+      return;
+    }
+    set({ ...base, pass: null, startedAt: null, projectBuilt: built });
+    if (v && !v.loaded) void settle(v);
   }
 
-  /** The stored log and problems of a build that ended; ignored if another build has taken over. */
-  async function settle(buildId: string) {
+  /** Learns whose build it is (the events don't say), then shows again. */
+  function lookUp(buildId: string) {
+    if (pairs.has(buildId) || lookups.has(buildId)) return;
+    const gen = generation;
+    const done = api
+      .get<BuildRow>(`/builds/${buildId}`)
+      .then(pairOfRow)
+      // Unknown: taken as the selected pair's, so the user's own build is never hidden.
+      .catch(() => selectedPair(get().projectId))
+      .then((pair) => {
+        if (gen !== generation) return;
+        if (!pairs.has(buildId)) pairs.set(buildId, pair);
+        if (active?.buildId === buildId) show();
+      });
+    lookups.set(buildId, done);
+  }
+
+  /** A build we hadn't seen began: it replaces whatever was running. */
+  function begin(buildId: string) {
+    if (active?.buildId === buildId) return;
+    version++;
+    active = { buildId, pass: null, startedAt: Date.now(), log: "" };
+    lookUp(buildId);
+    show();
+  }
+
+  /** The stored log and problems of a finished build. */
+  async function settle(v: View) {
+    v.loaded = true;
+    const gen = generation;
     const [log, problems] = await Promise.all([
-      api.getText(`/builds/${buildId}/log`).catch(() => null),
-      api.get<Problem[]>(`/builds/${buildId}/problems`).catch(() => null),
+      api.getText(`/builds/${v.buildId}/log`).catch(() => null),
+      api.get<Problem[]>(`/builds/${v.buildId}/problems`).catch(() => null),
     ]);
-    if (get().buildId !== buildId || get().state === "building") return;
-    set({ ...(log !== null ? { log } : {}), ...(problems ? { problems } : {}) });
+    if (gen !== generation || views.get(keyOf(v.pair)!) !== v) return;
+    if (log !== null) v.log = log;
+    if (problems) v.problems = problems;
+    if (keyOf(v.pair) === shownKey && !activeShown(shownKey)) set({ log: v.log, problems: v.problems });
   }
 
   async function load(projectId: string) {
@@ -115,43 +230,87 @@ export const useBuild = create<BuildStore>((set, get) => {
       return;
     }
     if (!mine(projectId) || version !== seen) return;
-    // A cancelled build left nothing behind: the one before it is what the project shows.
-    const latest = rows.find((r) => r.status !== "cancelled");
-    const good = rows.find((r) => isSuccess(r.status) && r.has_pdf);
-    const lastGood = {
-      lastGoodPdfUrl: good ? `/api/v1/builds/${good.id}/pdf` : null,
-      lastGoodAt: good?.finished_at ?? null,
-    };
-    if (!latest) {
-      set({ ...EMPTY });
-      return;
+    const latest = new Map<string, BuildRow>();
+    const good = new Map<string, BuildRow>();
+    built = false;
+    for (const r of rows) {
+      const pair = pairOfRow(r);
+      pairs.set(r.id, pair);
+      // A cancelled build left nothing behind: the one before it is what the pair shows.
+      if (ACTIVE.has(r.status) || r.status === "cancelled") continue;
+      built = true;
+      const key = keyOf(pair);
+      if (!key) continue;
+      if (!latest.has(key)) latest.set(key, r);
+      if (!good.has(key) && isSuccess(r.status) && r.has_pdf) good.set(key, r);
     }
-    if (ACTIVE.has(latest.status)) {
-      const startedAt = Date.parse(latest.started_at ?? latest.created_at);
+    const before = views;
+    views = new Map();
+    for (const [key, r] of latest) {
+      const g = good.get(key);
+      const old = before.get(key);
+      const same = old?.buildId === r.id && old.loaded;
+      views.set(key, {
+        pair: pairOfRow(r)!,
+        state: isSuccess(r.status) ? "built" : "failed",
+        buildId: r.id,
+        finished: same ? old.finished : finishedOf(r),
+        lastGoodPdfUrl: g ? `/api/v1/builds/${g.id}/pdf` : null,
+        lastGoodAt: g?.finished_at ?? null,
+        log: same ? old.log : "",
+        problems: same ? old.problems : [],
+        loaded: same,
+      });
+    }
+    const running = rows.find((r) => ACTIVE.has(r.status));
+    if (!running) active = null;
+    else {
+      const startedAt = Date.parse(running.started_at ?? running.created_at);
       // Output is not replayed after a reconnect: the build being watched keeps what was streamed.
-      if (get().buildId === latest.id && get().state === "building") {
-        set({ ...lastGood, startedAt });
-        return;
-      }
-      previous = { state: "never", finished: null, log: "", problems: [] };
-      set({ ...EMPTY, ...lastGood, state: "building", buildId: latest.id, startedAt });
+      active = active?.buildId === running.id ? { ...active, startedAt } : { buildId: running.id, pass: null, startedAt, log: "" };
+    }
+    show();
+  }
+
+  function finish(e: EventOf<"build.finished">) {
+    const buildId = e.build_id;
+    version++;
+    if (e.status === "cancelled") {
+      active = null;
+      show();
       return;
     }
-    const end = latest.finished_at ?? latest.created_at;
-    const begun = latest.started_at ?? latest.created_at;
-    set({
-      ...EMPTY,
-      ...lastGood,
-      state: isSuccess(latest.status) ? "built" : "failed",
-      buildId: latest.id,
-      finished: {
-        at: end,
-        durationMs: Math.max(0, Date.parse(end) - Date.parse(begun)),
-        errors: latest.error_count,
-        warnings: latest.warning_count,
-      },
-    });
-    await settle(latest.id);
+    built = true;
+    const ok = isSuccess(e.status);
+    const apply = () => {
+      const pair = pairs.get(buildId) ?? null;
+      const key = keyOf(pair);
+      if (pair && key) {
+        const old = views.get(key);
+        // Only one preview is kept per project: a new one replaces every other pair's.
+        if (ok && e.pdf_url) for (const v of views.values()) v.lastGoodPdfUrl = v.lastGoodAt = null;
+        views.set(key, {
+          pair,
+          state: ok ? "built" : "failed",
+          buildId,
+          finished: { at: e.ts, durationMs: e.duration_ms, errors: e.error_count, warnings: e.warning_count },
+          lastGoodPdfUrl: ok && e.pdf_url ? e.pdf_url : (old?.lastGoodPdfUrl ?? null),
+          lastGoodAt: ok && e.pdf_url ? e.ts : (old?.lastGoodAt ?? null),
+          log: active?.buildId === buildId ? active.log : "",
+          problems: [],
+          loaded: false,
+        });
+      }
+      if (active?.buildId === buildId) active = null;
+      show();
+    };
+    if (pairs.has(buildId)) apply();
+    else {
+      // Still building in the window until it is known whose build it was.
+      const gen = generation;
+      lookUp(buildId);
+      void lookups.get(buildId)?.then(() => gen === generation && apply());
+    }
   }
 
   events.subscribe("build.queued", (e) => {
@@ -161,29 +320,24 @@ export const useBuild = create<BuildStore>((set, get) => {
     if (e.project_id === get().projectId) begin(e.build_id);
   });
   events.subscribe("build.pass", (e) => {
-    if (e.build_id === get().buildId) set({ pass: { tool: e.tool, n: e.pass } });
+    if (!active || e.build_id !== active.buildId) return;
+    active.pass = { tool: e.tool, n: e.pass };
+    if (get().buildId === e.build_id && get().state === "building") set({ pass: active.pass });
   });
   events.subscribe("build.output", (e) => {
-    if (e.build_id !== get().buildId) return;
-    set((s) => ({ log: (s.log + e.chunk).slice(-MAX_LOG_CHARS) }));
+    if (!active || e.build_id !== active.buildId) return;
+    active.log = (active.log + e.chunk).slice(-MAX_LOG_CHARS);
+    if (get().buildId === e.build_id && get().state === "building") set({ log: active.log });
   });
   events.subscribe("build.finished", (e) => {
-    const s = get();
-    if (e.project_id !== s.projectId || e.build_id !== s.buildId) return;
-    version++;
-    if (e.status === "cancelled") {
-      set({ ...previous, pass: null, startedAt: null });
-      return;
-    }
-    const ok = isSuccess(e.status);
-    set({
-      state: ok ? "built" : "failed",
-      pass: null,
-      startedAt: null,
-      finished: { at: e.ts, durationMs: e.duration_ms, errors: e.error_count, warnings: e.warning_count },
-      ...(ok && e.pdf_url ? { lastGoodPdfUrl: e.pdf_url, lastGoodAt: e.ts } : {}),
-    });
-    void settle(e.build_id);
+    if (e.project_id !== get().projectId || e.build_id !== active?.buildId) return;
+    finish(e);
+  });
+
+  // Another main file or profile selected (here, in another window, or by a build): its builds are shown.
+  useProjects.subscribe(() => {
+    const { projectId } = get();
+    if (projectId && keyOf(selectedPair(projectId)) !== shownKey) show();
   });
 
   // Events are not replayed after a reconnect: look at the project's builds again.
@@ -192,21 +346,33 @@ export const useBuild = create<BuildStore>((set, get) => {
     if (s.state === "connected" && prev.state !== "connected" && projectId) void load(projectId);
   });
 
+  function reset() {
+    version++;
+    generation++;
+    views = new Map();
+    pairs = new Map();
+    lookups = new Map();
+    active = null;
+    built = false;
+    shownKey = null;
+  }
+
   return {
     projectId: null,
     ...EMPTY,
+    projectBuilt: false,
     notice: null,
     enter: async (projectId) => {
-      version++;
-      previous = { state: "never", finished: null, log: "", problems: [] };
-      set({ projectId, ...EMPTY, notice: null });
+      reset();
+      set({ projectId, ...EMPTY, projectBuilt: false, notice: null });
+      shownKey = keyOf(selectedPair(projectId));
       await load(projectId);
     },
     leave: () => {
-      version++;
-      set({ projectId: null, ...EMPTY, notice: null });
+      reset();
+      set({ projectId: null, ...EMPTY, projectBuilt: false, notice: null });
     },
-    compile: async () => {
+    compile: async (profileId) => {
       const projectId = get().projectId;
       if (!projectId || useConnection.getState().state === "down") return;
       set({ notice: null });
@@ -221,8 +387,15 @@ export const useBuild = create<BuildStore>((set, get) => {
           return;
         }
         // The selected profile, as the menu shows it; with none, the backend builds its selected pair.
-        const { profile } = selectionOf(useProjects.getState().projects.find((p) => p.id === projectId));
-        await api.post(`/projects/${projectId}/builds`, profile ? { profile_id: profile.id } : undefined);
+        const project = useProjects.getState().projects.find((p) => p.id === projectId);
+        const id = profileId ?? selectionOf(project).profile?.id;
+        const r = await api.post<{ build_id?: string } | undefined>(`/projects/${projectId}/builds`, id ? { profile_id: id } : undefined);
+        // Its pair is known now: the build shows without asking whose it is.
+        const root = project?.main_files.find((m) => m.profiles.some((x) => x.id === id));
+        if (r?.build_id && id && root && mine(projectId) && !pairs.has(r.build_id)) {
+          pairs.set(r.build_id, { rootId: root.id, profileId: id });
+          if (active?.buildId === r.build_id) show();
+        }
       } catch (e) {
         if (mine(projectId)) set({ notice: messageOf(e) });
       }
@@ -247,7 +420,13 @@ export const useBuild = create<BuildStore>((set, get) => {
         throw e;
       }
     },
-    setPages: (pages) => set((s) => (s.finished ? { finished: { ...s.finished, pages } } : {})),
+    setPages: (pages) =>
+      set((s) => {
+        if (!s.finished) return {};
+        const v = shownKey ? views.get(shownKey) : undefined;
+        if (v && v.buildId === s.buildId) v.finished = { ...v.finished, pages };
+        return { finished: { ...s.finished, pages } };
+      }),
     dismissNotice: () => set({ notice: null }),
   };
 });

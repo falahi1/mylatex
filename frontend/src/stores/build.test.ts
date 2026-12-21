@@ -4,6 +4,8 @@ import { mockApi } from "../test/mockApi";
 import { useConnection } from "./connection";
 import { useEditor } from "./editor";
 import { useBuild } from "./build";
+import { useProjects } from "./projects";
+import { mainFile, profile, project } from "../test/fixtures";
 
 class MockSocket {
   static instances: MockSocket[] = [];
@@ -43,6 +45,7 @@ const text = (s: string) => () => new Response(s, { status: 200 });
 
 beforeEach(async () => {
   vi.useFakeTimers();
+  useProjects.setState({ projects: [project()], current: "p1" });
   vi.stubGlobal("WebSocket", MockSocket);
   MockSocket.instances = [];
   useConnection.getState().reportSuccess();
@@ -150,7 +153,7 @@ test("build store: reopening a project loads its latest build, and a reconnect l
   const row = (id: string, status: string, over: object = {}) => ({
     id, project_id: "p1", root: "main.tex", engine: "pdflatex", status, failure_code: null, exit_code: 0,
     created_at: "2026-11-08T14:00:00+00:00", started_at: "2026-11-08T14:00:01+00:00", finished_at: "2026-11-08T14:00:04+00:00",
-    error_count: 0, warning_count: 0, has_pdf: status.startsWith("succeeded"), ...over,
+    error_count: 0, warning_count: 0, has_pdf: status.startsWith("succeeded"), root_id: "r1", profile_id: "pr1", ...over,
   });
   await enter({
     "GET /projects/p1/builds?limit=20": [row("b3", "cancelled"), row("b2", "failed", { error_count: 2, has_pdf: false }), row("b1", "succeeded")],
@@ -177,7 +180,7 @@ test("build store: a reconnect during a build keeps the streamed log and the sta
   const row = {
     id: "b1", project_id: "p1", root: "main.tex", engine: "pdflatex", status: "running", failure_code: null, exit_code: null,
     created_at: "2026-11-08T14:00:00+00:00", started_at: "2026-11-08T14:00:01+00:00", finished_at: null,
-    error_count: 0, warning_count: 0, has_pdf: false,
+    error_count: 0, warning_count: 0, has_pdf: false, root_id: "r1", profile_id: "pr1",
   };
   mockApi(baseRoutes({ "GET /projects/p1/builds?limit=20": [row] }));
   useConnection.setState({ state: "reconnecting" });
@@ -224,4 +227,101 @@ test("build store: compile waiting for a decision says which file and shows its 
   expect(useBuild.getState().notice).toBe("Compile is waiting: gone.tex needs a decision first.");
   expect(useEditor.getState().active).toBe("gone.tex");
   expect(useEditor.getState().tabs.find((t) => t.path === "gone.tex")?.state).toBe("deleted");
+});
+
+// Spec 3.1 "Switching": two main files, thesis.tex (Final, Draft) and slides.tex (Default).
+const final = profile({ id: "pF", name: "Final" });
+const draft = profile({ id: "pD", name: "Draft" });
+const slidesDefault = profile({ id: "pS", name: "Default" });
+const twoMains = (rootId: string, profileId: string) =>
+  project({
+    main_files: [
+      mainFile({ id: "rT", rel_path: "thesis.tex", profile_id: "pF", profiles: [final, draft] }),
+      mainFile({ id: "rS", rel_path: "slides.tex", profile_id: "pS", profiles: [slidesDefault] }),
+    ],
+    selected: { root_id: rootId, profile_id: profileId },
+  });
+const select = (rootId: string, profileId: string) => useProjects.setState({ projects: [twoMains(rootId, profileId)] });
+const buildRow = (id: string, status: string, root_id: string | null, profile_id: string | null, over: object = {}) => ({
+  id, project_id: "p1", root: "x.tex", engine: "pdflatex", status, failure_code: null, exit_code: 0,
+  created_at: "2026-11-08T14:00:00+00:00", started_at: "2026-11-08T14:00:01+00:00", finished_at: "2026-11-08T14:00:04+00:00",
+  error_count: 0, warning_count: 0, has_pdf: false, root_id, profile_id, profile_name: null, job_name: "x", ...over,
+});
+
+test("build store: the selected main file and profile's builds are shown; a trimmed preview shows no PDF", async () => {
+  select("rS", "pS");
+  await enter({
+    "GET /projects/p1/builds?limit=20": [
+      buildRow("b3", "succeeded", "rT", "pF", { has_pdf: true }),
+      buildRow("b2", "failed", "rS", "pS", { error_count: 1 }),
+      buildRow("b1", "succeeded", "rS", "pS"), // its preview was trimmed when b3 kept the project's one preview
+      buildRow("b0", "succeeded", null, null, { has_pdf: true }), // from before profiles: matches no selection
+    ],
+    "GET /builds/b2/log": text("slides log"),
+    "GET /builds/b2/problems": [],
+    "GET /builds/b3/log": text("thesis log"),
+    "GET /builds/b3/problems": [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "failed", buildId: "b2", lastGoodPdfUrl: null, log: "slides log" });
+  expect(useBuild.getState().pair).toEqual({ rootId: "rS", profileId: "pS" });
+
+  select("rT", "pF");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "built", buildId: "b3", lastGoodPdfUrl: "/api/v1/builds/b3/pdf", log: "thesis log" });
+
+  // A profile never built shows nothing, even though the project has builds.
+  select("rT", "pD");
+  expect(useBuild.getState()).toMatchObject({ state: "never", buildId: null, lastGoodPdfUrl: null, log: "", problems: [], projectBuilt: true });
+
+  // Only builds from before profiles: nothing matches.
+  select("rS", "pS");
+  mockApi(baseRoutes({ "GET /projects/p1/builds?limit=20": [buildRow("b0", "succeeded", null, null, { has_pdf: true })] }));
+  await useBuild.getState().enter("p1");
+  expect(useBuild.getState()).toMatchObject({ state: "never", lastGoodPdfUrl: null });
+});
+
+test("build store: a build of another main file or profile doesn't replace the one shown", async () => {
+  select("rS", "pS");
+  await enter({
+    "GET /projects/p1/builds?limit=20": [buildRow("b1", "succeeded", "rS", "pS", { has_pdf: true })],
+    "GET /builds/b1/log": text("slides log"),
+    "GET /builds/b1/problems": [],
+    "GET /builds/b2": buildRow("b2", "running", "rT", "pF"),
+    "GET /builds/b2/log": text("thesis log"),
+    "GET /builds/b2/problems": [],
+  });
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "built", buildId: "b1", lastGoodPdfUrl: "/api/v1/builds/b1/pdf" });
+
+  // An agent builds thesis.tex (Final): once the window knows whose build it is, slides.tex's stays shown.
+  queued("b2");
+  started("b2");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "built", buildId: "b1", log: "slides log" });
+  emit("build.output", { build_id: "b2", chunk: "thesis output" });
+  expect(useBuild.getState().log).toBe("slides log");
+  finished("b2", "succeeded");
+  await vi.advanceTimersByTimeAsync(0);
+  // Only one preview is kept per project: slides.tex's went when thesis.tex's arrived.
+  expect(useBuild.getState()).toMatchObject({ state: "built", buildId: "b1", log: "slides log", lastGoodPdfUrl: null });
+
+  select("rT", "pF");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(useBuild.getState()).toMatchObject({ state: "built", buildId: "b2", lastGoodPdfUrl: "/api/v1/builds/b2/pdf", log: "thesis log" });
+});
+
+test("build store: Compile builds the selected profile, and its build shows at once", async () => {
+  select("rT", "pD");
+  const api = await enter({ "POST /projects/p1/builds": { build_id: "b7" } });
+  await useBuild.getState().compile();
+  expect(api.calls.find((c) => c.key === "POST /projects/p1/builds")?.body).toEqual({ profile_id: "pD" });
+  queued("b7");
+  await vi.advanceTimersByTimeAsync(0);
+  expect(api.keys()).not.toContain("GET /builds/b7");
+  expect(useBuild.getState()).toMatchObject({ state: "building", buildId: "b7", pair: { rootId: "rT", profileId: "pD" } });
+
+  // A build of another profile, here an agent's Problems action: that profile is posted.
+  await useBuild.getState().compile("pF");
+  expect(api.calls.filter((c) => c.key === "POST /projects/p1/builds").at(-1)?.body).toEqual({ profile_id: "pF" });
 });

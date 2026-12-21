@@ -9,7 +9,7 @@ import { sessionTabsOf, useRestore } from "../../restore";
 import { useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
-import { useProjects } from "../../stores/projects";
+import { useProjects, useSelection } from "../../stores/projects";
 import { useSession } from "../../stores/session";
 import { useSettings } from "../../stores/settings";
 import { BannerSlot } from "../BannerSlot";
@@ -82,6 +82,9 @@ type BottomTab = (typeof BOTTOM_TABS)[number]["id"] | "changes";
 
 export function EditorScreen({ projectId, commands, hidden = false, onOpenSettings }: EditorScreenProps) {
   const project = useProjects((s) => s.projects.find((p) => p.id === projectId));
+  const selected = useSelection(projectId);
+  // Spec 3.1: the profile is named where its main file has more than one.
+  const profileNote = (selected.mainFile?.profiles.length ?? 0) > 1 ? (selected.profile?.name ?? null) : null;
   const [layout, setLayout] = useState<Layout>(DEFAULT_LAYOUT);
   const [restored, setRestored] = useState(false);
   const [narrowTree, setNarrowTree] = useState(false);
@@ -305,6 +308,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
   const connection = useConnection((s) => s.state);
 
   if (!project) return null;
+  const pairName = project.default_root ? `${project.default_root}${profileNote ? ` (${profileNote})` : ""}` : "the main file";
 
   const clampPdf = (px: number) => {
     const room = (body.current?.clientWidth ?? 0) - (treeVisible && !drawer ? layout.tree_px : 0) - 320;
@@ -426,12 +430,12 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
                     <ProblemsPanel
                       project={project}
                       bibFiles={bibFiles}
-                      rootName={project.default_root ?? "the main file"}
+                      rootName={pairName}
                       onTrust={() => setDialog("trust")}
                       onShowLog={() => setBottomTab("log")}
                     />
                   )}
-                  {bottomTab === "log" && <BuildLog rootName={project.default_root ?? "the main file"} />}
+                  {bottomTab === "log" && <BuildLog rootName={pairName} />}
                   {bottomTab === "history" && <HistoryTab />}
                   {bottomTab === "changes" && <ChangesTab />}
                 </div>
@@ -454,7 +458,7 @@ export function EditorScreen({ projectId, commands, hidden = false, onOpenSettin
           className={styles.pdf}
           style={{ width: layout.pdf_px > 0 ? layout.pdf_px : "42%" }}
         >
-          <PdfPane rootName={project.default_root} />
+          <PdfPane rootName={project.default_root} profileName={profileNote} />
         </section>
       </div>
       <StatusBar

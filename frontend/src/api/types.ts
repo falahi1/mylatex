@@ -274,7 +274,14 @@ export interface Problem {
   message: string;
   raw_excerpt: string;
   detail: Record<string, unknown> | null;
+  /** backend studio/diagnostics/explain.py: one or two plain sentences, for the problems the catalogue knows. */
+  explanation?: { id: string; text: string } | null;
+  /** What the user can do about it in one click. */
+  actions?: ProblemAction[];
 }
+
+/** backend studio/diagnostics/explain.py actions_for */
+export type ProblemAction = { kind: "use_engine"; engine: "xelatex" | "lualatex" } | { kind: "allow_shell" };
 
 /** backend/studio/api/routes_builds.py SyncBox: PDF points from the page's top-left, y the box's top. */
 export interface SyncBox {

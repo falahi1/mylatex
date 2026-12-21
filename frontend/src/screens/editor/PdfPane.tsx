@@ -32,12 +32,15 @@ const firstError = () => {
 };
 
 interface PdfPaneProps {
-  /** The project's main file, for the empty state's wording. */
+  /** The selected main file, for the empty state's wording. */
   rootName: string | null;
+  /** The selected profile's name when its main file has more than one profile, else null. */
+  profileName?: string | null;
 }
 
-export function PdfPane({ rootName }: PdfPaneProps) {
+export function PdfPane({ rootName, profileName = null }: PdfPaneProps) {
   const state = useBuild((s) => s.state);
+  const projectBuilt = useBuild((s) => s.projectBuilt);
   const url = useBuild((s) => s.lastGoodPdfUrl);
   const lastGoodAt = useBuild((s) => s.lastGoodAt);
   const finished = useBuild((s) => s.finished);
@@ -352,7 +355,10 @@ export function PdfPane({ rootName }: PdfPaneProps) {
       )}
       {!hasPdf && (state === "never" || state === "built") && (
         <p className={styles.empty}>
-          No PDF yet. Press {SHORTCUTS.compile} to compile {rootName ?? "the main file"}.
+          {projectBuilt && rootName
+            ? // Spec 3.1: after a switch, the selected main file and profile have no PDF of their own.
+              `Compile ${rootName}${profileName ? ` (${profileName})` : ""} to see it.`
+            : `No PDF yet. Press ${SHORTCUTS.compile} to compile ${rootName ?? "the main file"}.`}
         </p>
       )}
     </div>

@@ -8,6 +8,9 @@ import { compileProject, useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { openFile, useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
+import { mainFile, profile, project } from "../../test/fixtures";
+import { Notices, useNotices } from "../Notices";
+import { render } from "@testing-library/react";
 import { markersOf } from "./latex";
 
 const file = (path: string, content: string, hash = "h") => ({ path, content, hash, encoding: "utf-8", eol: "lf", warnings: [] });
@@ -346,4 +349,109 @@ test("problems: a failed build with no problems says so and offers the Build log
   await user.click(screen.getByRole("tab", { name: "Problems" }));
   failed([prob({ severity: "info" })]);
   expect(screen.getByText(/Turn a filter back on/)).toBeInTheDocument();
+});
+
+// Spec 3.3 / 3.4: explanations and the actions the backend sends with a problem.
+const fontspec = prob({
+  category: "engine_unsupported",
+  line: 1,
+  message: "The fontspec package requires either XeTeX or LuaTeX.",
+  raw_excerpt: "! Fatal Package fontspec Error: The fontspec package requires either XeTeX or LuaTeX.",
+  detail: { package: "fontspec" },
+  explanation: { id: "engine_unsupported", text: "This document loads system fonts, which pdfLaTeX can't do." },
+  actions: [
+    { kind: "use_engine", engine: "xelatex" },
+    { kind: "use_engine", engine: "lualatex" },
+  ],
+});
+const twoProfiles = () =>
+  project({
+    main_files: [mainFile({ profiles: [profile({ name: "Final" }), profile({ id: "pr2", name: "Draft", engine: "pdflatex" })] })],
+    selected: { root_id: "r1", profile_id: "pr1" },
+  });
+const bodies = (api: { calls: { key: string; body: unknown }[] }, key: string) => api.calls.filter((c) => c.key === key).map((c) => c.body);
+
+test("problems: the explanation shows under the message; the log lines keep their toggle; others look as before", async () => {
+  const user = userEvent.setup();
+  await open();
+  failed([fontspec, prob({ line: 7, message: "Plain one." })]);
+  const rows = within(list()).getAllByRole("listitem").filter((li) => li.parentElement?.parentElement?.parentElement === list());
+  expect(rows).toHaveLength(2);
+  const explanation = within(rows[0]).getByText("This document loads system fonts, which pdfLaTeX can't do.");
+  expect(explanation.className).toMatch(/explanation/);
+  expect(rows[0].textContent?.indexOf("requires either XeTeX")).toBeLessThan(rows[0].textContent!.indexOf("This document loads"));
+  expect(within(rows[0]).queryByText(/Fatal Package fontspec/)).not.toBeInTheDocument();
+  await user.click(within(rows[0]).getByRole("button", { name: "Show log lines" }));
+  expect(within(rows[0]).getByText(/Fatal Package fontspec/)).toBeInTheDocument();
+  expect(rows[1].querySelector("[class*=explanation]")).toBeNull();
+  expect(within(rows[1]).queryByRole("button", { name: /^Use / })).not.toBeInTheDocument();
+});
+
+test("problems: Use XeLaTeX fixes the build's profile, compiles, and offers Undo, which puts the old engine back without compiling", async () => {
+  const user = userEvent.setup();
+  const { api } = await open({
+    project: twoProfiles(),
+    routes: {
+      "PATCH /profiles/pr1": profile({ name: "Final", engine: "xelatex" }),
+      "POST /projects/p1/builds": { build_id: "b2" },
+      "GET /projects/p1": twoProfiles(),
+    },
+  });
+  render(<Notices />);
+  useNotices.setState({ items: [] });
+  failed([fontspec]);
+  set({ pair: { rootId: "r1", profileId: "pr1" } });
+  expect(within(list()).getAllByRole("button", { name: /^Use / }).map((b) => b.textContent)).toEqual(["Use XeLaTeX", "Use LuaLaTeX"]);
+  await user.click(screen.getByRole("button", { name: "Use XeLaTeX" }));
+  await waitFor(() => expect(bodies(api, "POST /projects/p1/builds")).toEqual([{ profile_id: "pr1" }]));
+  expect(bodies(api, "PATCH /profiles/pr1")).toEqual([{ engine: "xelatex" }]);
+  const notice = (await screen.findByText("The Final profile now uses XeLaTeX.")).closest("li") as HTMLElement;
+  await user.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(bodies(api, "PATCH /profiles/pr1")).toEqual([{ engine: "xelatex" }, { engine: "auto" }]));
+  expect(bodies(api, "POST /projects/p1/builds")).toHaveLength(1);
+  expect(screen.queryByText("The Final profile now uses XeLaTeX.")).not.toBeInTheDocument();
+});
+
+test("problems: an agent's build of another profile: the buttons act on that profile, and Undo restores its fixed engine", async () => {
+  const user = userEvent.setup();
+  const { api } = await open({
+    project: twoProfiles(),
+    routes: {
+      "PATCH /profiles/pr2": profile({ id: "pr2", name: "Draft", engine: "lualatex" }),
+      "POST /projects/p1/builds": { build_id: "b2" },
+      "GET /projects/p1": twoProfiles(),
+    },
+  });
+  render(<Notices />);
+  useNotices.setState({ items: [] });
+  failed([fontspec]);
+  set({ pair: { rootId: "r1", profileId: "pr2" } });
+  await user.click(screen.getByRole("button", { name: "Use LuaLaTeX" }));
+  await waitFor(() => expect(bodies(api, "POST /projects/p1/builds")).toEqual([{ profile_id: "pr2" }]));
+  expect(bodies(api, "PATCH /profiles/pr2")).toEqual([{ engine: "lualatex" }]);
+  expect(api.keys()).not.toContain("PATCH /profiles/pr1");
+  const notice = (await screen.findByText("The Draft profile now uses LuaLaTeX.")).closest("li") as HTMLElement;
+  await user.click(within(notice).getByRole("button", { name: "Undo" }));
+  await waitFor(() => expect(bodies(api, "PATCH /profiles/pr2")).toEqual([{ engine: "lualatex" }, { engine: "pdflatex" }]));
+  expect(bodies(api, "POST /projects/p1/builds")).toHaveLength(1);
+});
+
+test("problems: Allow shell commands for this project opens the trust dialog", async () => {
+  const user = userEvent.setup();
+  await open();
+  failed([
+    prob({
+      category: "shell_escape_blocked",
+      message: "Package minted Error: You must invoke LaTeX with the -shell-escape flag.",
+      actions: [{ kind: "allow_shell" }],
+    }),
+  ]);
+  expect(within(list()).queryByRole("button", { name: "Review and trust…" })).not.toBeInTheDocument();
+  await user.click(within(list()).getByRole("button", { name: "Allow shell commands for this project" }));
+  expect(screen.getByRole("dialog", { name: "Trust this project?" })).toBeInTheDocument();
+});
+
+test("problems: with several profiles, the empty state names the selected one", async () => {
+  await open({ project: twoProfiles() });
+  expect(screen.getByText("No builds yet. Press Ctrl+Enter to compile main.tex (Final).")).toBeInTheDocument();
 });

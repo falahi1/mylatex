@@ -81,6 +81,8 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
   const [problem, setProblem] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  /** What waits for "Discard changes to …?" to be answered. */
+  const [pending, setPending] = useState<(() => void) | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const uid = useId();
 
@@ -147,6 +149,10 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
       onClose();
     });
 
+  /** Switching, New, Duplicate and Delete replace the form: unsaved edits are asked about first. */
+  const dirty = shown !== null && JSON.stringify(toBody(form)) !== JSON.stringify(toBody(toForm(shown)));
+  const guard = (then: () => void) => () => (dirty ? setPending(() => then) : then());
+
   const set = <K extends keyof Form>(key: K, value: Form[K]) => setForm((f) => ({ ...f, [key]: value }));
 
   /** A labelled control with its help and the server's message for it, both read as its description. */
@@ -179,7 +185,21 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
     );
   }
 
-  const footer = confirmRemove ? (
+  const footer = pending ? (
+    <>
+      <span className={styles.confirm}>Discard changes to {shown?.name}?</span>
+      <Button onClick={() => setPending(null)}>Keep editing</Button>
+      <Button
+        variant="danger"
+        onClick={() => {
+          setPending(null);
+          pending();
+        }}
+      >
+        Discard
+      </Button>
+    </>
+  ) : confirmRemove ? (
     <>
       <span className={styles.confirm}>
         {main.rel_path} stays in the folder; its {profiles.length === 1 ? "profile goes" : `${profiles.length} profiles go`}.
@@ -212,7 +232,7 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
                   type="button"
                   className={styles.profile}
                   aria-current={p.id === shown?.id ? "true" : undefined}
-                  onClick={() => setShownId(p.id)}
+                  onClick={p.id === shown?.id ? undefined : guard(() => setShownId(p.id))}
                 >
                   {p.name}
                 </button>
@@ -220,10 +240,10 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
             ))}
           </ul>
           <div className={styles.actions}>
-            <Button size="sm" disabled={busy} onClick={create}>
+            <Button size="sm" disabled={busy} onClick={guard(create)}>
               New
             </Button>
-            <Button size="sm" disabled={busy || !shown} onClick={duplicate}>
+            <Button size="sm" disabled={busy || !shown} onClick={guard(duplicate)}>
               Duplicate
             </Button>
             <Button
@@ -241,7 +261,7 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
               variant="danger"
               disabled={busy || profiles.length < 2}
               title={profiles.length < 2 ? "A main file keeps at least one profile." : undefined}
-              onClick={remove}
+              onClick={guard(remove)}
             >
               Delete
             </Button>

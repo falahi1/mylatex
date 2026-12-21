@@ -54,6 +54,12 @@
 .line { flex: none; min-width: 3ch; color: var(--text-secondary); font-variant-numeric: tabular-nums; text-align: right; }
 .message { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .action { flex: none; }
+/* Spec 3.4: under the message, in the muted style; indented to the message (row padding, icon, line column). */
+.explanation {
+  margin: 0;
+  padding: 0 var(--space-3) var(--space-2) calc(var(--space-6) + 14px + 3ch + 2 * var(--space-2));
+  color: var(--text-secondary);
+}
 .chevron {
   display: inline-flex;
   flex: none;

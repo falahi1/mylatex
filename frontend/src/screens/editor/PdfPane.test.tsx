@@ -8,6 +8,7 @@ import { useBuild } from "../../stores/build";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
+import { mainFile, profile, project } from "../../test/fixtures";
 import { requestShowInPdf } from "../../pdf/showInPdf";
 import { toPdf, toSource } from "../../pdf/synctex";
 
@@ -149,6 +150,29 @@ test("pdf pane: no PDF yet hides page controls", async () => {
   expect(screen.queryByRole("textbox", { name: "Page" })).not.toBeInTheDocument();
   expect(screen.queryByRole("combobox", { name: "Zoom" })).not.toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Open in reader" })).not.toBeInTheDocument();
+});
+
+test("pdf pane: after a switch to a main file not built yet, it says to compile it", async () => {
+  await open();
+  set({ projectBuilt: true });
+  const pane = screen.getByRole("region", { name: "PDF preview" });
+  expect(pane).toHaveTextContent("Compile main.tex to see it.");
+  expect(pane).not.toHaveTextContent("No PDF yet");
+  // Built, but its preview went when another profile's build kept the project's one preview.
+  set({ state: "built", buildId: "b1", finished: finished({ errors: 0 }), lastGoodPdfUrl: null });
+  expect(pane).toHaveTextContent("Compile main.tex to see it.");
+});
+
+test("pdf pane: with several profiles, the empty state names the profile too", async () => {
+  const p = project({
+    main_files: [mainFile({ profiles: [profile(), profile({ id: "pr2", name: "Draft" })] })],
+    selected: { root_id: "r1", profile_id: "pr2" },
+  });
+  renderEditor({ project: p });
+  await screen.findByRole("region", { name: "Editor" });
+  await act(async () => {});
+  set({ projectBuilt: true });
+  expect(screen.getByRole("region", { name: "PDF preview" })).toHaveTextContent("Compile main.tex (Draft) to see it.");
 });
 
 test("save pdf disabled before a good build", async () => {
