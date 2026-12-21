@@ -3,6 +3,7 @@
 Sizes are the window's inner size; Windows scaling is the device scale factor (the viewport is size / scaling).
 MyLaTeX's own interface size (ui.scale, CSS zoom) is tried at 150 % at both sizes. A PDF toolbar on two rows passes.
 """
+import re
 import shutil
 import time
 from contextlib import closing
@@ -185,10 +186,9 @@ def _walk(page, seen: list[str]) -> None:
     _check(page, "editor", seen)
     _search_field(page, "editor", seen)
     names = _every_menu(page, "editor", seen)
-    for want in ("Project: citations", "Main file: main.tex", "Compile options", "Actions for main.tex",
-                 "Open .bib file"):
+    for want in ("Project: citations", "Main file and profile: main.tex › Default", "Compile options",
+                 "File tree options", "Actions for main.tex", "Open .bib file"):
         assert want in names, (want, names)
-    assert any(n.startswith("Engine: ") for n in names), names
     for keys, what in (("Control+Shift+P", "Command palette"), ("Control+P", "Quick open")):
         page.keyboard.press(keys)  # bound on the window: no need to click into the editor
         _dialog(page, what, seen)
@@ -232,4 +232,48 @@ def test_pdf_search_field_with_no_searchable_text(studio, edge_factory, tmp_path
     expect(page.locator("[aria-label='PDF pages'] canvas").first).to_be_visible(timeout=FIRST_SCREEN_MS)
     _check(page, "toolbar with Show in PDF and Search", seen)
     _search_field(page, "blank PDF", seen, want_count="This PDF has no searchable text")
+    assert seen == [], "\n".join(seen)
+
+
+# The Main file › Profile control with a long main-file name and a 40-character profile name (the longest allowed),
+# a second profile and a document under "Other documents found"; its menu and the profiles dialog.
+LONG_MAIN = "final-thesis-submitted-to-the-graduate-school.tex"
+LONG_PROFILE = "Examiners copy with Biber and an index 2"
+OTHER_DOC = "appendix-for-the-examiners-only-version.tex"
+
+
+@pytest.mark.parametrize("w,h,s,ui", COMBOS, ids=[f"{w}x{h}@{s}-ui{ui}" for w, h, s, ui in COMBOS])
+def test_main_file_and_profile_with_long_names(studio, edge_factory, tmp_path, w, h, s, ui):
+    folder = tmp_path / "projects" / "long-names"
+    folder.mkdir(parents=True)
+    (folder / LONG_MAIN).write_text(PLAIN, encoding="utf-8", newline="\n")
+    with closing(studio.client()) as c:
+        r = c.post(f"{studio.base}{API}/projects/open", json={"path": str(folder)})
+        assert r.status_code == 200, r.text
+        main = r.json()["main_files"][0]
+        assert main["rel_path"] == LONG_MAIN, r.json()
+        r = c.patch(f"{studio.base}{API}/profiles/{main['profiles'][0]['id']}", json={"name": LONG_PROFILE})
+        assert r.status_code == 200, r.text
+        r = c.post(f"{studio.base}{API}/roots/{main['id']}/profiles", json={"name": "Draft", "engine": "xelatex"})
+        assert r.status_code == 201, r.text
+        if ui != 100:
+            r = c.patch(f"{studio.base}{API}/settings", json={"ui.scale": ui})
+            assert r.status_code == 200, r.text
+    (folder / OTHER_DOC).write_text(PLAIN, encoding="utf-8", newline="\n")  # found, not yet a main file
+
+    page = edge_factory(studio.url, width=w, height=h, scale=s).page
+    seen: list[str] = []
+    page.get_by_role("button", name="long-names", exact=True).click(timeout=FIRST_SCREEN_MS)
+    trigger = page.get_by_role("button", name=f"Main file and profile: {LONG_MAIN} › {LONG_PROFILE}")
+    expect(trigger).to_be_visible(timeout=FIRST_SCREEN_MS)
+    _check(page, "editor with long names", seen)
+
+    trigger.click()
+    menu = page.get_by_role("menu")
+    expect(menu.get_by_role("menuitem", name=OTHER_DOC)).to_be_visible()
+    expect(menu.get_by_role("menuitem", name=re.compile(rf"^{re.escape(LONG_PROFILE)}"))).to_be_visible()
+    _check(page, "Main file › Profile menu with long names", seen)
+    menu.get_by_role("menuitem", name="Edit profiles…").click()
+    expect(page.get_by_role("dialog", name=f"Profiles of {LONG_MAIN}")).to_be_visible()
+    _dialog(page, "Profiles dialog with long names", seen)
     assert seen == [], "\n".join(seen)

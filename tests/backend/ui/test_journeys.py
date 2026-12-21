@@ -1,4 +1,4 @@
-"""The user journeys J1 to J7 (J1 to J5 are the design spec's appendix A.6), in a real Edge against a real backend and MiKTeX.
+"""The user journeys J1 to J8 (J1 to J5 are the design spec's appendix A.6), in a real Edge against a real backend and MiKTeX.
 
 Builds go to the app-data build folder (<data>\\builds), never into the project. J3 installs a real package into
 this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's approval of that run).
@@ -520,4 +520,83 @@ def test_j7_jump_between_source_and_pdf(studio, edge_factory, tmp_path):
     expect(page.get_by_role("button", name="Switch to light theme")).to_be_visible()
     page.locator(".cm-content .cm-line", has_text="Intro text").click()  # back on main.tex's first lines
     _j7_jumps(page, shots, "dark")
+    assert snapshot(project) == before
+
+
+# ---------------------------------------------------------------- J8
+
+# Two documents share a chapter; thesis.tex needs XeLaTeX or LuaLaTeX, and its Automatic profile starts on pdfLaTeX.
+J8_THESIS = ("\\documentclass{article}\n\\usepackage{fontspec}\n\\begin{document}\nThesis title page.\n\n"
+             "\\input{chapters/shared}\n\\end{document}\n")
+J8_SLIDES = "\\documentclass{article}\n\\begin{document}\nSlides title.\n\n\\input{chapters/shared}\n\\end{document}\n"
+J8_SHARED = "A chapter both documents use.\n"
+J8_EXPLANATION = "This document uses system fonts, which pdfLaTeX cannot load. Build it with XeLaTeX or LuaLaTeX."
+
+
+def _main_menu(page):
+    """Opens the Main file › Profile menu and returns it."""
+    page.locator("[aria-haspopup=menu][aria-label^='Main file and profile: ']").click()
+    menu = page.get_by_role("menu")
+    expect(menu).to_be_visible()
+    return menu
+
+
+def test_j8_main_files_profiles_and_errors(studio, edge_factory, tmp_path):
+    project = tmp_path / "thesis"
+    _write(project / "thesis.tex", J8_THESIS)
+    _write(project / "slides.tex", J8_SLIDES)
+    _write(project / "chapters" / "shared.tex", J8_SHARED)
+    _write(project / "notes.txt", "Ideas for later.\n")
+    before = snapshot(project)
+    page = edge_factory(studio.url).page
+
+    # Two documents: opening asks which is the main file.
+    pick_folder(page, project)
+    page.get_by_role("button", name="Open folder").first.click()
+    which = page.get_by_role("dialog", name="Which file is the main file?")
+    which.get_by_role("radio", name=re.compile(r"^thesis\.tex")).check()
+    which.get_by_role("button", name="Open project", exact=True).click()
+    expect(page.get_by_role("tree")).to_be_visible()
+    expect(page.locator("[aria-label^='Main file and profile: thesis.tex › ']")).to_be_visible()
+
+    # pdfLaTeX can't load fontspec: the problem says why and offers the engines that can.
+    _compile(page, "Failed at")
+    row = _problems(page).get_by_role("listitem").filter(has_text="fontspec").filter(
+        has=page.get_by_role("button", name="Use XeLaTeX", exact=True)).last
+    expect(row).to_contain_text(J8_EXPLANATION)
+    expect(row.get_by_role("button", name="Use LuaLaTeX", exact=True)).to_be_visible()
+    row.get_by_role("button", name="Use XeLaTeX", exact=True).click()
+    expect(page.get_by_text("profile now uses XeLaTeX.")).to_be_visible()
+    expect(page.get_by_role("button", name="Undo", exact=True)).to_be_visible()
+    expect(_status(page)).to_contain_text("Built at", timeout=BUILD_MS)
+    expect(_canvas(page)).to_be_visible()
+    assert len(list((studio.data / "builds").rglob("thesis.pdf"))) == 1
+
+    # slides.tex from Other documents found: it becomes a main file and is selected, with no PDF of its own yet.
+    menu = _main_menu(page)
+    expect(menu.get_by_text("Other documents found", exact=True)).to_be_visible()
+    menu.get_by_role("menuitem", name="slides.tex", exact=True).click()
+    expect(page.locator("[aria-label^='Main file and profile: slides.tex › ']")).to_be_visible()
+    empty = page.get_by_text("Compile slides.tex to see it.")
+    expect(empty).to_be_visible()
+    page.keyboard.press("Control+Enter")
+    expect(empty).to_have_count(0, timeout=BUILD_MS)
+    expect(_canvas(page)).to_be_visible(timeout=BUILD_MS)
+    expect(_status(page)).to_contain_text("Built at")
+    assert len(list((studio.data / "builds").rglob("slides.pdf"))) == 1
+
+    # Back to thesis.tex: one preview per project, so slides' build took thesis' PDF away.
+    _main_menu(page).get_by_role("menuitem", name="thesis.tex", exact=True).click()
+    expect(page.locator("[aria-label^='Main file and profile: thesis.tex › ']")).to_be_visible()
+    expect(page.get_by_text("Compile thesis.tex to see it.")).to_be_visible()
+
+    # notes.txt is used by neither document; the shared chapter is used by both.
+    tree = page.get_by_role("tree")
+    expect(tree.get_by_role("treeitem", name=re.compile(r"^notes\.txt, unused"))).to_be_visible()
+    chapters = tree.get_by_role("treeitem", name="chapters", exact=True)
+    if chapters.get_attribute("aria-expanded") == "false":
+        chapters.click()
+    shared = tree.get_by_role("treeitem", name=re.compile(r"^shared\.tex"))
+    expect(shared).to_be_visible()
+    expect(shared).not_to_have_attribute("aria-label", re.compile("unused"))
     assert snapshot(project) == before
