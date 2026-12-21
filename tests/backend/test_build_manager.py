@@ -1783,11 +1783,28 @@ def test_request_build_precedence(mgr, proj, conn):
     with pytest.raises(InvalidRequest):
         mgr.request_build(proj.id, "slides.tex", None, profile_id=final.id)
     assert get(mgr, mgr.request_build(proj.id, "MAIN.TEX", None, profile_id=final.id)).profile_id == final.id
-    with pytest.raises(NotFound):
-        mgr.request_build(proj.id, None, None, profile_id="0" * 32)
+    # an unknown profile with no root falls back to the selected pair (ruling 15, test below)
+    assert get(mgr, mgr.request_build(proj.id, None, None, profile_id="0" * 32)).profile_id == final.id
     # the engine in the request still wins, for that build only
     row = get(mgr, mgr.request_build(proj.id, None, "lualatex", profile_id=final.id))
     assert row.engine == "lualatex" and get_profile(conn, final.id).engine == "xelatex"
+
+
+def test_a_stale_profile_falls_back_to_the_selected_pair(mgr, proj, conn):
+    """Ruling 15 (after ruling 2): a profile_id that no longer exists builds the selected main file with its
+    last profile; with a root given, or with no main file selected, it is still not found."""
+    main = _main(conn, proj)
+    gone = create_profile(conn, main.id, name="Gone")
+    final = create_profile(conn, main.id, name="Final")
+    select_profile(conn, proj.id, final.id)
+    delete_profile(conn, gone.id)
+    row = get(mgr, mgr.request_build(proj.id, None, None, profile_id=gone.id))
+    assert (row.root, row.root_id, row.profile_id) == ("main.tex", main.id, final.id)
+    with pytest.raises(NotFound):
+        mgr.request_build(proj.id, "main.tex", None, profile_id=gone.id)
+    conn.execute("UPDATE projects SET default_root_id = NULL WHERE id = ?", (proj.id,))
+    with pytest.raises(NotFound):
+        mgr.request_build(proj.id, None, None, profile_id=gone.id)
 
 
 def test_other_projects_profile_is_refused(mgr, proj, other_proj, conn):

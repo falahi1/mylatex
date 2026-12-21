@@ -1116,7 +1116,8 @@ def test_build_with_a_profile_and_a_root_that_disagree_is_refused(client, pid, p
     _, profile = handout
     r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": profile.id, "root": "other.tex"})
     assert r.status_code == 400 and r.json()["code"] == "invalid_request"
-    r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": "nope"})
+    # an unknown profile is not found when a root is given; without one it falls back (ruling 15)
+    r = client.post(f"/api/v1/projects/{pid}/builds", json={"profile_id": "nope", "root": "main.tex"})
     assert r.status_code == 404
 
 

@@ -358,11 +358,19 @@ def _main_and_profile(conn, project: Project, root: str | None,
     """What a build request builds (spec 5.2), without writing anything: `profile_id` is that profile and its
     main file (a `root` that names another file is refused); else `root` is that main file with its last
     profile (a file that is not yet a main file becomes one; a file whose `% !TEX root` names another builds
-    that one); else the selected main file with its last profile. Returns (main file or None when it is not
-    stored yet, profile or None when it has none, its path, the file)."""
+    that one); else the selected main file with its last profile. A `profile_id` that no longer exists, with no
+    `root`, falls back to that selected pair (ruling 15). Returns (main file or None when it is not stored yet,
+    profile or None when it has none, its path, the file)."""
     mains = list_main_files(conn, project.id)
     if profile_id is not None:
-        profile = get_profile(conn, profile_id)
+        try:
+            profile = get_profile(conn, profile_id)
+        except NotFound:
+            selected = next((m for m in mains if m.rel_path == project.default_root), None)
+            if root is not None or selected is None:
+                raise
+            rel, target = _check_root(project, selected.rel_path)
+            return selected, _profile_for(selected), rel, target
         main = next((m for m in mains if m.id == profile.root_id), None)
         if main is None:  # another project's profile
             raise NotFound("Profile not found", {"profile_id": profile_id})
