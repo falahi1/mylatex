@@ -13,6 +13,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path, PurePosixPath
 
+from studio.analysis.deps import read_fls_inputs
 from studio.analysis.magic import read_magic
 from studio.analysis.roots import read_prefix, scan_bib_resources, scan_bib_styles, scan_filecontents, scan_inputs
 from studio.build.command import (
@@ -23,7 +24,8 @@ from studio.build.outputs import check_path_limits, output_dir_for, prepare_outp
 from studio.build.profile import Snapshot, allowed_for, check_extra_args, resolve
 from studio.build.runner import RunOutcome, parse_pass, run_build
 from studio.build.store import (
-    create_build, get_build, prune_builds, save_problems, set_status, snapshot_of, synctex_path_for,
+    create_build, get_build, prune_builds, save_inputs, save_problems, set_status, snapshot_of,
+    synctex_path_for,
 )
 from studio.config import AppPaths, links_in_app_data, usable_build_folder
 from studio.db import connect
@@ -911,7 +913,7 @@ class BuildManager:
         else:
             status = classify(problems, pdf_exists)
 
-        preview = None
+        preview, inputs = None, None
         if status in ("succeeded", "succeeded_with_warnings"):
             dest = self.paths.previews / project_id / f"{build_id}.pdf"
             try:
@@ -939,11 +941,15 @@ class BuildManager:
                     pass
                 return
             preview = str(dest)
-        self._record(build_id, project_id, problems, status, failure_code, outcome.exit_code, preview)
+            inputs = read_fls_inputs(cmd.out_dir / f"{cmd.job_name}.fls", project_root=prep.project_root,
+                                     link=prep.link, cwd=cmd.cwd)
+        self._record(build_id, project_id, problems, status, failure_code, outcome.exit_code, preview, inputs)
 
     def _record(self, build_id: str, project_id: str, problems: list[Problem], status: str,
-                failure_code: str | None, exit_code: int | None, preview: str | None) -> None:
-        """Store the result, publish build.finished and prune old builds."""
+                failure_code: str | None, exit_code: int | None, preview: str | None,
+                inputs: set[str] | None = None) -> None:
+        """Store the result (and, for a successful build, the project files it used), publish build.finished
+        and prune old builds."""
         if self._is_forgotten(project_id):
             self._db_step(lambda c: set_status(c, build_id, "cancelled"))
             return
@@ -951,8 +957,16 @@ class BuildManager:
 
         def finish(conn):
             save_problems(conn, build_id, problems)
-            set_status(conn, build_id, status, failure_code=failure_code, exit_code=exit_code,
-                       pdf_preview_path=preview, error_count=errors, warning_count=warnings)
+            conn.execute("BEGIN IMMEDIATE")  # the inputs and the final status together
+            try:
+                if inputs is not None:
+                    save_inputs(conn, build_id, inputs)
+                set_status(conn, build_id, status, failure_code=failure_code, exit_code=exit_code,
+                           pdf_preview_path=preview, error_count=errors, warning_count=warnings)
+                conn.execute("COMMIT")
+            except BaseException:
+                conn.execute("ROLLBACK")
+                raise
 
         self._db_step(finish)
         self._publish("build.finished",

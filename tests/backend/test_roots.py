@@ -110,3 +110,10 @@ def test_detect_roots_skips_conflict_copies(tmp_path, monkeypatch):
     write(tmp_path, "main-LAPTOP7.tex", "\\documentclass{article}")
     assert [c.rel_path for c in detect_roots(tmp_path)] == ["main.tex"]
     assert choose_root(detect_roots(tmp_path)) == "main.tex"
+
+
+def test_scan_graphics_ignores_comments_and_reads_options():
+    from studio.analysis.roots import scan_graphics
+    t = ("\\includegraphics{a}\n% \\includegraphics{b}\n\\includegraphics[width=.5\\textwidth]{fig/c.png}\n"
+         "\\includegraphics*[trim={0 0 1 1},clip] {d}\n")
+    assert scan_graphics(t) == ["a", "fig/c.png", "d"]

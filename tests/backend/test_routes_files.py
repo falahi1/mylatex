@@ -171,6 +171,7 @@ API_ROUTES = [
     ("DELETE", "/api/v1/profiles/{profile_id}"),
     ("DELETE", "/api/v1/projects/{id}"),
     ("GET", "/api/v1/projects/{id}/analysis/roots"),
+    ("GET", "/api/v1/projects/{id}/analysis/dependencies"),
     ("GET", "/api/v1/settings"),
     ("PATCH", "/api/v1/settings"),
     ("GET", "/api/v1/projects/{id}/settings"),

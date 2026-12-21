@@ -76,6 +76,23 @@ def set_status(conn: sqlite3.Connection, id: str, status: str, **fields) -> None
     conn.execute(f"UPDATE builds SET {', '.join(cols)} WHERE id = ?", (status, *fields.values(), id))
 
 
+def save_inputs(conn: sqlite3.Connection, id: str, inputs) -> None:
+    """The project files the build used (project-relative paths). Joins the caller's transaction when one is open."""
+    rows = [(id, rel) for rel in sorted(inputs)]
+    own = not conn.in_transaction
+    if own:
+        conn.execute("BEGIN IMMEDIATE")
+    try:
+        conn.execute("DELETE FROM build_inputs WHERE build_id = ?", (id,))
+        conn.executemany("INSERT INTO build_inputs (build_id, rel_path) VALUES (?, ?)", rows)
+        if own:
+            conn.execute("COMMIT")
+    except BaseException:
+        if own:
+            conn.execute("ROLLBACK")
+        raise
+
+
 def get_build(conn: sqlite3.Connection, id: str) -> BuildRow | None:
     r = conn.execute("SELECT * FROM builds WHERE id = ?", (id,)).fetchone()
     return _row(r) if r else None

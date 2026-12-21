@@ -409,3 +409,37 @@ def test_patch_selected_profile_id(client, project, tmp_path):
     r = client.patch(f"{API}/projects/{p['id']}", json={"selected_profile_id": foreign})
     assert r.status_code == 404 and r.json()["code"] == "not_found"
     assert client.get(f"{API}/projects/{p['id']}").json()["selected"]["profile_id"] == second["id"]
+
+
+def test_patch_with_a_foreign_profile_applies_nothing(client, project, tmp_path, events):
+    p = _open(client, project)
+    other = tmp_path / "other"
+    other.mkdir()
+    (other / "main.tex").write_bytes(b"\\documentclass{article}\n")
+    foreign = client.post(f"{API}/projects/open", json={"path": str(other)}).json()["main_files"][0]["profiles"][0]["id"]
+    r = client.patch(f"{API}/projects/{p['id']}", json={"name": "Renamed", "pinned": True,
+                                                       "selected_profile_id": foreign})
+    assert r.status_code == 404 and r.json()["code"] == "not_found"
+    after = client.get(f"{API}/projects/{p['id']}").json()
+    assert after["name"] == p["name"] and after["pinned"] == p["pinned"]
+    assert _main_events(events, p["id"]) == []
+
+
+def test_selecting_a_profile_publishes_main_files(client, project, events):
+    p = _open(client, project)
+    root = p["main_files"][0]["id"]
+    second = client.post(f"{API}/roots/{root}/profiles", json={"name": "Second"}).json()
+    before = len(_main_events(events, p["id"]))
+    assert client.patch(f"{API}/projects/{p['id']}", json={"selected_profile_id": second["id"]}).status_code == 200
+    assert len(_main_events(events, p["id"])) == before + 1
+    assert client.patch(f"{API}/projects/{p['id']}", json={"name": "Else"}).status_code == 200
+    assert len(_main_events(events, p["id"])) == before + 1  # a rename alone is not a main-files change
+
+
+def test_dependencies_route_lists_unused_files(client, project):
+    (project / "main.tex").write_bytes(b"\\documentclass{article}\\input{ch}\n")
+    (project / "ch.tex").write_bytes(b"x\n")
+    (project / "notes.txt").write_bytes(b"x\n")
+    p = client.post(f"{API}/projects/open", json={"path": str(project)}).json()
+    body = client.get(f"{API}/projects/{p['id']}/analysis/dependencies").json()
+    assert body["unused"] == ["notes.txt"] and body["estimated_for"] == ["main.tex"] and body["last_builds"] == []

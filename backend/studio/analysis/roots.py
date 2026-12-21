@@ -14,6 +14,7 @@ MAX_FILES = 2000
 MAX_BYTES = 64 * 1024
 
 _INPUT_RE = re.compile(r"\\(?:input|include|subfile)(?![A-Za-z])\s*\{([^}]*)\}")
+_GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)\}")
 _DOCCLASS_RE = re.compile(r"\\documentclass(?![A-Za-z])")
 _BIBLIOGRAPHY_RE = re.compile(r"\\bibliography(?![A-Za-z])\s*\{([^}]*)\}")
 _ADDBIBRESOURCE_RE = re.compile(r"\\addbibresource(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
@@ -44,6 +45,11 @@ def _strip_comments(text: str) -> str:
 
 def scan_inputs(text: str) -> list[str]:
     return [m.strip() for m in _INPUT_RE.findall(_strip_comments(text))]
+
+
+def scan_graphics(text: str) -> list[str]:
+    r"""Names from `\includegraphics[...]{name}`, as written; comments ignored."""
+    return [n for m in _GRAPHICS_RE.findall(_strip_comments(text)) if (n := m.strip())]
 
 
 def scan_bib_resources(text: str) -> list[str]:

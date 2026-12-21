@@ -8,6 +8,7 @@ from fastapi import Body, Depends, Request
 from pydantic import BaseModel
 from starlette.responses import Response
 
+from studio.analysis.deps import unused_files
 from studio.analysis.roots import detect_roots
 from studio.api.security import api_router, get_conn
 from studio.build.command import unsupported_root_name
@@ -208,10 +209,12 @@ def get(id: str, request: Request, conn=Depends(get_conn)) -> ProjectOut:
 
 @router.patch("/projects/{id}")
 def patch(id: str, body: PatchBody, request: Request, conn=Depends(get_conn)) -> ProjectOut:
+    if body.selected_profile_id is not None:
+        # First: a profile that is not this project's is a 404 before anything else is applied.
+        select_profile(conn, id, body.selected_profile_id)
     p = update_project(conn, id, name=body.name, pinned=body.pinned, trust=body.trust, default_root=body.default_root)
     if body.selected_profile_id is not None:
-        select_profile(conn, id, body.selected_profile_id)  # NotFound for another project's profile
-        p = get_project(conn, id)
+        _main_files_changed(request, id)
     _changed(request, p.id, "updated")
     return project_out(conn, p, request.app.state.paths)
 
@@ -376,6 +379,11 @@ def remove_profile(profile_id: str, request: Request, conn=Depends(get_conn)) ->
 @router.get("/projects/{id}/analysis/roots")
 def roots(project: Annotated[Project, Depends(live_project)]) -> list[dict]:
     return [asdict(c) for c in detect_roots(Path(project.path))]
+
+
+@router.get("/projects/{id}/analysis/dependencies")
+def dependencies(project: Annotated[Project, Depends(live_project)], conn=Depends(get_conn)) -> dict:
+    return asdict(unused_files(conn, project.id))
 
 
 @router.get("/settings")

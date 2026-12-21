@@ -673,3 +673,56 @@ def test_magic_comments_with_profiles(build, project_with, conn, paths):
     r, _ = build(project, root="chapters/one.tex")  # % !TEX root: main.tex, with its last profile
     assert (r.root, r.profile_id, r.engine) == ("main.tex", fixed.id, "pdflatex")
     assert [m.rel_path for m in list_main_files(conn, proj.id)] == ["main.tex"]
+
+
+# ---- build_inputs ----------------------------------------------------------------------------
+
+def _inputs(paths, build_id):
+    c = connect(paths.db_file)
+    try:
+        return {r["rel_path"] for r in c.execute("SELECT rel_path FROM build_inputs WHERE build_id = ?", (build_id,))}
+    finally:
+        c.close()
+
+
+def test_successful_build_saves_inputs(build, project_with, paths):
+    """A computed name (\\chapterdir/x) is in the .fls but cannot be found by reading the source."""
+    from studio.analysis.deps import static_inputs
+    project = project_with(
+        body="\\def\\chapterdir{chapters}\\input{\\chapterdir/x}", files={"chapters/x.tex": "Computed.\n"})
+    r, ps = build(project)
+    assert r.status == "succeeded", (r.status, [(p.category, p.message) for p in ps])
+    got = _inputs(paths, r.id)
+    assert {"main.tex", "chapters/x.tex"} <= got
+    assert "chapters/x.tex" not in static_inputs(project, "main.tex")
+
+
+def test_inputs_survive_clean(client, project_with):
+    project = project_with(body="\\input{extra}", files={"extra.tex": "E.\n", "unused.txt": "u\n"})
+    p = client.post("/api/v1/projects/open", json={"path": str(project)}).json()
+    bid = client.post(f"/api/v1/projects/{p['id']}/builds").json()["build_id"]
+    end = time.monotonic() + BUILD_WAIT_S
+    while client.get(f"/api/v1/builds/{bid}").json()["status"] not in TERMINAL:
+        assert time.monotonic() < end, "the build did not finish"
+        time.sleep(0.2)
+    assert client.get(f"/api/v1/builds/{bid}").json()["status"] == "succeeded"
+    url = f"/api/v1/projects/{p['id']}/analysis/dependencies"
+    before = client.get(url).json()
+    assert before["unused"] == ["unused.txt"] and before["estimated_for"] == [] and len(before["last_builds"]) == 1
+    assert client.post(f"/api/v1/projects/{p['id']}/clean").status_code == 204
+    assert client.get(url).json() == before
+
+
+def test_failed_build_saves_no_inputs(build, project_with, paths):
+    r, ps = build(project_with(error_in="main.tex", line=4))
+    assert r.status == "failed" and _inputs(paths, r.id) == set()
+
+
+@pytest.mark.parametrize("name", ["Réport", "日本"])
+def test_non_ansi_project_maps_every_input_through_the_link(build, project_with, paths, name):
+    """Review focus 5: the build runs through an ASCII junction; its .fls paths map back to the project."""
+    project = project_with(name=name, root="src/main.tex", body="\\input{shared}\\input{loc}",
+                           files={"shared.tex": "S.\n", "src/loc.tex": "L.\n"})
+    r, ps = build(project)
+    assert r.status == "succeeded", (r.status, [(p.category, p.message) for p in ps])
+    assert {"src/main.tex", "shared.tex", "src/loc.tex"} <= _inputs(paths, r.id)
