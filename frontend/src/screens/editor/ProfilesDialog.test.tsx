@@ -7,8 +7,8 @@ import { mainFile, profile, project } from "../../test/fixtures";
 import { mockApi } from "../../test/mockApi";
 import { ProfilesDialog } from "./ProfilesDialog";
 
-const final = profile({ id: "pf", name: "Final", engine: "xelatex", bib_mode: "biber", resolved_engine: "xelatex" });
-const draft = profile({ id: "pd", name: "Draft", bib_mode: "biber", resolved_engine: "xelatex", job_name: "draft", timeout_s: 300 });
+const final = profile({ id: "pf", name: "Final", engine: "xelatex", bib_mode: "always", resolved_engine: "xelatex" });
+const draft = profile({ id: "pd", name: "Draft", bib_mode: "always", resolved_engine: "xelatex", job_name: "draft", timeout_s: 300 });
 const thesis = (profiles = [final, draft]) => mainFile({ id: "r1", rel_path: "thesis.tex", profile_id: "pf", profiles });
 const withMain = (m = thesis()): ProjectOut =>
   project({ default_root: "thesis.tex", roots: ["thesis.tex"], main_files: [m], selected: { root_id: "r1", profile_id: "pf" } });
@@ -45,14 +45,13 @@ test("profiles dialog: lists the profiles and shows the last-used one's settings
     "XeLaTeX",
     "LuaLaTeX",
   ]);
-  expect(pick("Bibliography")).toHaveValue("biber");
+  expect(pick("Bibliography")).toHaveValue("always");
   expect(within(pick("Bibliography")).getAllByRole("option").map((o) => o.textContent)).toEqual([
     "Automatic",
-    "BibTeX",
-    "Biber",
+    "Always",
     "None",
   ]);
-  expect(dialog).toHaveTextContent("latexmk picks BibTeX or Biber from the document; both choices make it always run.");
+  expect(dialog).toHaveTextContent("The document picks BibTeX or Biber. Automatic runs it while every .bib file exists; Always runs it on every build.");
 });
 
 test("profiles dialog: choosing another profile shows its settings", async () => {
@@ -120,7 +119,7 @@ test("profiles dialog: a number out of range goes to the server, and its refusal
 test("profiles dialog: New and Duplicate add a profile and show it", async () => {
   const user = userEvent.setup();
   const fresh = profile({ id: "pn", name: "New profile" });
-  const copy = profile({ id: "pc", name: "Final copy", engine: "xelatex", bib_mode: "biber", resolved_engine: "xelatex" });
+  const copy = profile({ id: "pc", name: "Final copy", engine: "xelatex", bib_mode: "always", resolved_engine: "xelatex" });
   let current = withMain();
   const { api } = show({
     "POST /roots/r1/profiles": () => {

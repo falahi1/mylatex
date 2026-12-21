@@ -160,7 +160,7 @@ export interface ProfileOut {
   name: string;
   /** "auto": the main file's % !TEX program comment, else compile.default_engine. */
   engine: "auto" | "pdflatex" | "xelatex" | "lualatex";
-  bib_mode: "auto" | "bibtex" | "biber" | "none";
+  bib_mode: "auto" | "always" | "none";
   extra_args: string[];
   /** null: the main file's name. */
   job_name: string | null;

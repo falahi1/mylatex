@@ -224,6 +224,13 @@ events.subscribe("projects.changed", (e) => {
   else void useProjects.getState().load().catch(() => {});
 });
 
+// A file added or deleted by another program (an agent's shell, Explorer) may be a main file: the menu's
+// "missing" mark is read with the project, so read it again. Only projects with main files need it.
+events.subscribe("file.tree_changed", (e) => {
+  const p = useProjects.getState().projects.find((x) => x.id === e.project_id);
+  if (p && p.main_files.length > 0) void useProjects.getState().refresh(e.project_id).catch(() => {});
+});
+
 // The "left in another window" banner belongs to the list it sent the window back to.
 useProjects.subscribe((s, prev) => {
   if (s.current !== null && prev.current === null && useAppNotices.getState().gone) useAppNotices.setState({ gone: null });

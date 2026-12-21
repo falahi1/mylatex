@@ -14,8 +14,8 @@ const thesis = mainFile({
   rel_path: "thesis.tex",
   profile_id: "pf",
   profiles: [
-    profile({ id: "pf", name: "Final", engine: "xelatex", bib_mode: "biber", resolved_engine: "xelatex" }),
-    profile({ id: "pd", name: "Draft", bib_mode: "biber", resolved_engine: "xelatex" }),
+    profile({ id: "pf", name: "Final", engine: "xelatex", bib_mode: "always", resolved_engine: "xelatex" }),
+    profile({ id: "pd", name: "Draft", bib_mode: "always", resolved_engine: "xelatex" }),
   ],
 });
 const slides = mainFile({
@@ -83,8 +83,8 @@ test("main file menu: the trigger names the pair; the menu lists main files, pro
     "DefaultpdfLaTeX",
     "HandoutpdfLaTeX · job handout",
     "thesis.tex",
-    "FinalXeLaTeX · Biber",
-    "DraftXeLaTeX · Biber",
+    "FinalXeLaTeX · Bibliography always",
+    "DraftXeLaTeX · Bibliography always",
     "figures/plot.tex",
     "Edit profiles…",
     "Add main file…",
@@ -205,4 +205,16 @@ test("main file menu: projects.changed with kind main_files refreshes the projec
   await waitFor(() => expect(api.keys()).toContain("GET /projects/p1"));
   const menu = await openMenu(user);
   expect(within(menu).getByRole("menuitem", { name: /^Print/ })).toHaveTextContent("PrintLuaLaTeX");
+});
+
+test("main file menu: a main file deleted by another program shows as missing after file.tree_changed", async () => {
+  const user = userEvent.setup();
+  const api = mockApi({ "GET /projects/p1/analysis/roots": [], "GET /projects/p1": two({ main_files: [{ ...slides, missing: true }, thesis] }) });
+  useProjects.setState({ projects: [two()], current: "p1", loaded: true });
+  render(<Live />);
+  const { emit } = fakeEvents();
+  act(() => emit("file.tree_changed", { project_id: "p1" }));
+  await waitFor(() => expect(api.keys()).toContain("GET /projects/p1"));
+  const menu = await openMenu(user);
+  expect(within(menu).getByRole("menuitem", { name: /^slides\.tex/ })).toHaveTextContent("slides.texmissing");
 });

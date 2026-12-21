@@ -99,13 +99,13 @@ def test_timeout_and_memory_bounds(conn, pid):
 
 def test_engine_bib_and_extra_args_validation(conn, pid):
     a = add_main_file(conn, pid, "a.tex")
-    for field, bad in (("engine", "tex"), ("bib_mode", "x"), ("extra_args", ["a"] * 17),
+    for field, bad in (("engine", "tex"), ("bib_mode", "x"), ("bib_mode", "biber"), ("extra_args", ["a"] * 17),
                        ("extra_args", "a"), ("extra_args", [1]), ("bogus", 1)):
         with pytest.raises(InvalidSetting) as e:
             create_profile(conn, a.id, name="x", **{field: bad})
         assert e.value.detail == {"field": field}
-    p = create_profile(conn, a.id, name="x", engine="xelatex", bib_mode="biber", extra_args=["-8bit"])
-    assert (p.engine, p.bib_mode, p.extra_args) == ("xelatex", "biber", ("-8bit",))
+    p = create_profile(conn, a.id, name="x", engine="xelatex", bib_mode="always", extra_args=["-8bit"])
+    assert (p.engine, p.bib_mode, p.extra_args) == ("xelatex", "always", ("-8bit",))
     assert get_profile(conn, p.id) == p
 
 

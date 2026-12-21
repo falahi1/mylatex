@@ -341,13 +341,13 @@ def test_remove_main_file_of_another_project_is_not_found(client, project, tmp_p
 def test_profile_create_patch_duplicate_delete(client, project, events):
     p = _open(client, project)
     root = p["main_files"][0]["id"]
-    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "Final", "engine": "xelatex", "bib_mode": "biber",
+    r = client.post(f"{API}/roots/{root}/profiles", json={"name": "Final", "engine": "xelatex", "bib_mode": "always",
                                                           "extra_args": ["-halt-on-error"], "job_name": "final",
                                                           "timeout_s": 60, "memory_mb": 2048})
     assert r.status_code == 201
     pr = r.json()
     assert (pr["name"], pr["engine"], pr["bib_mode"], pr["extra_args"], pr["job_name"], pr["timeout_s"],
-            pr["memory_mb"], pr["resolved_engine"]) == ("Final", "xelatex", "biber", ["-halt-on-error"], "final",
+            pr["memory_mb"], pr["resolved_engine"]) == ("Final", "xelatex", "always", ["-halt-on-error"], "final",
                                                         60, 2048, "xelatex")
     assert len(_main_events(events, p["id"])) == 1
     r = client.patch(f"{API}/profiles/{pr['id']}", json={"engine": "auto", "job_name": None, "name": "Final 2"})

@@ -272,8 +272,8 @@ def test_bib_mode_switches(tmp_path, bindir):
                              bib_mode=mode).argv
 
     assert not any(a.startswith("-bibtex") for a in argv("auto"))
-    for mode in ("bibtex", "biber"):  # latexmk picks BibTeX or Biber from the document; the mode makes it run
-        assert "-bibtex" in argv(mode) and "-bibtex-" not in argv(mode)
+    assert "-bibtex" in argv("always") and "-bibtex-" not in argv("always")  # the document picks the tool
     assert "-bibtex-" in argv("none") and "-bibtex" not in argv("none")
-    with pytest.raises(ValueError):
-        argv("other")
+    for gone in ("other", "bibtex", "biber"):  # 0005 merged the old BibTeX and Biber modes into Always
+        with pytest.raises(ValueError):
+            argv(gone)

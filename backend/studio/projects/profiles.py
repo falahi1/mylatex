@@ -12,10 +12,10 @@ from studio.build.profile import check_extra_args
 from studio.errors import InvalidRequest, InvalidSetting, NotFound
 
 Engine = Literal["auto", "pdflatex", "xelatex", "lualatex"]
-BibMode = Literal["auto", "bibtex", "biber", "none"]
+BibMode = Literal["auto", "always", "none"]
 
 _ENGINES = ("auto", "pdflatex", "xelatex", "lualatex")
-_BIB_MODES = ("auto", "bibtex", "biber", "none")
+_BIB_MODES = ("auto", "always", "none")
 _TIMEOUT_S = (10, 3600)      # same bounds as the compile.timeout_s setting
 _MEMORY_MB = (1024, 65536)   # same bounds as the compile.memory_mb setting
 _MAX_EXTRA_ARGS = 16

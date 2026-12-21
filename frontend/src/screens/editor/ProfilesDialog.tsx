@@ -30,8 +30,7 @@ interface Form {
 const ENGINE_CHOICES = [{ value: "auto", label: "Automatic" }, ...ENGINES.map((e) => ({ value: e.id, label: e.label }))];
 const BIB_CHOICES = [
   { value: "auto", label: "Automatic" },
-  { value: "bibtex", label: "BibTeX" },
-  { value: "biber", label: "Biber" },
+  { value: "always", label: "Always" },
   { value: "none", label: "None" },
 ];
 const NEW_NAME = "New profile";
@@ -303,7 +302,7 @@ export function ProfilesDialog({ projectId, rootId, onClose }: ProfilesDialogPro
           {field(
             "bib_mode",
             "Bibliography",
-            "latexmk picks BibTeX or Biber from the document; both choices make it always run.",
+            "The document picks BibTeX or Biber. Automatic runs it while every .bib file exists; Always runs it on every build.",
             (props) => (
               <select {...props} className={styles.select} value={form.bib_mode} onChange={(e) => set("bib_mode", e.target.value as Form["bib_mode"])}>
                 {BIB_CHOICES.map((c) => (

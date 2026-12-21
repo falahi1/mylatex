@@ -57,7 +57,8 @@ _BOX_LINES = re.compile(r"(?:at lines (\d{1,9})(?!\d)--|detected at line (\d{1,9
 _NOT_FOUND = re.compile(r"File `([^']+)' not found")
 _CANT_FIND = re.compile(r"I can't find file `([^']+)'")
 _CANT_WRITE = re.compile(r"I can't write on file `([^']+)'?")  # LuaLaTeX may wrap the name past the quote [T]
-_NEEDS_XETEX = re.compile(r"(fontspec|unicode-math)\b.*requires either XeTeX or")
+# fontspec: "...requires either XeTeX or LuaTeX"; unicode-math 0.8r: "Error: Cannot be run with pdftex!" [T]
+_NEEDS_XETEX = re.compile(r"(fontspec|unicode-math)\b(?:.*requires either XeTeX or| Error: Cannot be run with pdftex)")
 _RUNSYSTEM = re.compile(r"runsystem\((?P<cmd>.*)\)\.\.\.disabled")
 _STATS_HEADER = "Here is how much of TeX's memory you used:"
 _NO_END = "*** (job aborted, no legal \\end found)"

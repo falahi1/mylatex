@@ -567,8 +567,8 @@ Hello \cite{k}.
 def test_switching_profiles_never_reuses_build_files(build, project_with, conn, paths):
     project = project_with(files={"main.tex": SWITCHING_MAIN, "refs.bib": GOOD_BIB})
     _, main = main_of(conn, paths, project)
-    a = create_profile(conn, main.id, name="A", engine="pdflatex", bib_mode="bibtex")
-    b = create_profile(conn, main.id, name="B", engine="xelatex", bib_mode="biber")
+    a = create_profile(conn, main.id, name="A", engine="pdflatex", bib_mode="always")
+    b = create_profile(conn, main.id, name="B", engine="xelatex", bib_mode="always")
     folders = {}
     for profile, engine_banner, tool in [(a, "This is pdfTeX", "BibTeX"), (b, "This is XeTeX", "biber"),
                                          (a, "This is pdfTeX", "BibTeX"), (b, "This is XeTeX", "biber")]:
@@ -643,8 +643,8 @@ BIBER_DOC = ("\\documentclass{article}\\usepackage[backend=biber]{biblatex}\\add
 
 @pytest.mark.parametrize("engine", ENGINES)
 @pytest.mark.parametrize("mode,doc,tool", [
-    ("auto", BIBTEX_DOC, "BibTeX"), ("auto", BIBER_DOC, "biber"), ("bibtex", BIBTEX_DOC, "BibTeX"),
-    ("biber", BIBER_DOC, "biber"), ("none", BIBTEX_DOC, None), ("none", BIBER_DOC, None),
+    ("auto", BIBTEX_DOC, "BibTeX"), ("auto", BIBER_DOC, "biber"), ("always", BIBTEX_DOC, "BibTeX"),
+    ("always", BIBER_DOC, "biber"), ("none", BIBTEX_DOC, None), ("none", BIBER_DOC, None),
 ])
 def test_bib_modes(build, project_with, conn, paths, engine, mode, doc, tool):
     project = project_with(files={"main.tex": doc, "refs.bib": GOOD_BIB})

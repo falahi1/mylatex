@@ -149,7 +149,7 @@ Task 9
 
 ## Open follow-ups
 
-- Raise with the user: the bibliography-mode limit (Ruling 5) and unicode-math not installed (Ruling 10).
+- Raise with the user: the bibliography-mode limit (Ruling 5) and unicode-math not installed (Ruling 10). Both settled by the user on 2026-12-21 in Phase 2c.1 (see `docs/superpowers/project-status.md`): BibTeX and Biber became one Always mode, and unicode-math was installed, which showed its real pdfLaTeX message differs from the hand-built excerpt.
 - The release check (`scripts/release_check.py`) and the release follow `docs/releasing.md`, after the user approves the merge.
 - Merging and every push are the user's.
 

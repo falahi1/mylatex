@@ -20,9 +20,9 @@ interface MainFileMenuProps {
 /** Spec 3.1: at most this many detected documents under Other documents found. */
 const FOUND_LIMIT = 8;
 
-const BIB: Record<ProfileOut["bib_mode"], string | null> = { auto: null, bibtex: "BibTeX", biber: "Biber", none: "No bibliography" };
+const BIB: Record<ProfileOut["bib_mode"], string | null> = { auto: null, always: "Bibliography always", none: "No bibliography" };
 
-/** "XeLaTeX · Biber", "pdfLaTeX · job handout". */
+/** "XeLaTeX · Bibliography always", "pdfLaTeX · job handout". */
 export function profileSummary(p: ProfileOut): string {
   return [engineLabelOf(p.resolved_engine), BIB[p.bib_mode], p.job_name && `job ${p.job_name}`].filter(Boolean).join(" · ");
 }

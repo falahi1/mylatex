@@ -594,6 +594,18 @@ def test_a_package_that_needs_xetex_or_luatex_is_engine_unsupported(package):
     assert [(p.category, p.detail) for p in ps] == [("engine_unsupported", {"package": package})]
 
 
+def test_unicode_math_under_pdflatex_is_engine_unsupported_as_miktex_prints_it():
+    # unicode-math 0.8r's real message under pdfLaTeX [T: MiKTeX, 2026-12-21] differs from fontspec's.
+    text = ("(./main.tex\nPackage: unicode-math 2023/08/13 v0.8r Unicode maths in XeLaTeX and LuaLaTeX\n\n\n"
+            "! Package unicode-math Error: Cannot be run with pdftex!\n"
+            "(unicode-math)                Use XeLaTeX or LuaLaTeX instead.\n\n"
+            "Type <return> to continue.\n ...\n\n"
+            "l.40 ...ror:nn {unicode-math} {unsupported-engine}\n\n"
+            "LaTeX does not know anything more about this error, sorry.\n)\n")
+    ps = parse_log(text, "pdflatex")
+    assert [(p.category, p.detail) for p in ps] == [("engine_unsupported", {"package": "unicode-math"})]
+
+
 def test_an_80_character_open_line_in_a_pdflatex_log_keeps_the_next_warning_in_its_file():
     name = "./chapters/" + "c" * (80 - len("(./chapters/.tex") - 0) + ".tex"
     open_line = "(" + name

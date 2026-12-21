@@ -152,7 +152,8 @@ def _perl_command(path: str, args: str) -> str:
 # latexmk 4.86a has no switch that picks BibTeX or Biber: it runs the one the document asks for (a .bcf from
 # biblatex means Biber, \bibdata in the .aux BibTeX). Its $bibtex_use decides whether it runs either:
 # -bibtex (2) always, -bibtex- (0) never, and by default (1) only while every .bib file exists [T: latexmk.pl].
-_BIB_SWITCH = {"auto": (), "bibtex": ("-bibtex",), "biber": ("-bibtex",), "none": ("-bibtex-",)}
+# So a profile offers Automatic, Always and None (0005 merged the old BibTeX and Biber modes into Always).
+_BIB_SWITCH = {"auto": (), "always": ("-bibtex",), "none": ("-bibtex-",)}
 # What profile.check_extra_args lets through, checked again here: an argument goes into Perl and cmd.exe.
 _ENGINE_ARG = re.compile(r"--?[A-Za-z0-9][A-Za-z0-9-]*(=[A-Za-z0-9._,:+-]*)?")
 # Ruling 14: a job name names the output files and goes into latexmk's command line, so only a conservative set.

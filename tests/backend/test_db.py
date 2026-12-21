@@ -9,11 +9,11 @@ from studio.errors import Conflict
 def test_migrate_fresh_creates_tables(conn):
     names = {r["name"] for r in conn.execute("select name from sqlite_master where type='table'")}
     assert {"projects", "root_files", "settings", "history_entries"} <= names
-    assert conn.execute("pragma user_version").fetchone()[0] == 4
+    assert conn.execute("pragma user_version").fetchone()[0] == 5
 
 
 def test_migrate_is_idempotent(conn):
-    assert migrate(conn) == 4
+    assert migrate(conn) == 5
 
 
 def test_migrate_applies_only_newer_scripts(tmp_path):
@@ -132,7 +132,7 @@ def test_0004_migrates_a_0_2_0_database(tmp_path):
                      "VALUES ('b1', 'A', 'slides.tex', 'pdflatex', 'succeeded', 'x')")
         conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at) "
                      "VALUES ('b2', 'A', 'sub/Deep.name.tex', 'pdflatex', 'failed', 'x')")
-        assert migrate(conn) == 4
+        assert migrate(conn) == 5
         a, b = list_main_files(conn, "A"), list_main_files(conn, "B")
         assert [m.rel_path for m in a] == ["main.tex", "notes.tex", "slides.tex"]
         assert all(p.engine == "xelatex" and p.name == "Default" for m in a for p in m.profiles)
@@ -145,5 +145,41 @@ def test_0004_migrates_a_0_2_0_database(tmp_path):
         assert conn.execute("SELECT profile_id, profile_snapshot FROM builds WHERE id='b1'").fetchone()[:] == (
             slides.profiles[0].id, None)  # the PDF pane pairs a build by (root_id, profile_id)
         assert conn.execute("SELECT root_id, profile_id FROM builds WHERE id='b2'").fetchone()[:] == (None, None)
+    finally:
+        conn.close()
+
+
+def test_0005_merges_bibtex_and_biber_into_always_and_keeps_build_links(tmp_path):
+    import json
+    import shutil
+    from studio.db import MIGRATIONS_DIR
+    old = tmp_path / "m"
+    old.mkdir()
+    for f in MIGRATIONS_DIR.glob("000[1234]_*.sql"):
+        shutil.copy(f, old / f.name)
+    conn = connect(tmp_path / "t.db")
+    try:
+        assert migrate(conn, old) == 4
+        conn.execute("INSERT INTO projects (id, path, name, output_slug, created_at, last_opened_at) "
+                     "VALUES ('A', 'C:/pA', 'A', 'A', 'x', 'x')")
+        conn.execute("INSERT INTO root_files (id, project_id, rel_path, detected) VALUES ('r', 'A', 'main.tex', 'manual')")
+        for pid, mode in (("p1", "auto"), ("p2", "bibtex"), ("p3", "biber"), ("p4", "none")):
+            conn.execute("INSERT INTO build_profiles (id, root_id, name, bib_mode, created_at) VALUES (?, 'r', ?, ?, 'x')",
+                         (pid, pid, mode))
+        conn.execute("UPDATE root_files SET profile_id = 'p3' WHERE id = 'r'")
+        snap = json.dumps({"profile_id": "p3", "bib_mode": "biber"})
+        conn.execute("INSERT INTO builds (id, project_id, root, engine, status, created_at, root_id, profile_id, "
+                     "profile_snapshot) VALUES ('b1', 'A', 'main.tex', 'pdflatex', 'succeeded', 'x', 'r', 'p3', ?)", (snap,))
+        assert migrate(conn) == 5
+        modes = dict(conn.execute("SELECT id, bib_mode FROM build_profiles").fetchall())
+        assert modes == {"p1": "auto", "p2": "always", "p3": "always", "p4": "none"}
+        row = conn.execute("SELECT profile_id, profile_snapshot FROM builds WHERE id = 'b1'").fetchone()
+        assert row[0] == "p3"  # rebuilding the table must not null the build's profile link
+        assert json.loads(row[1])["bib_mode"] == "always"
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("UPDATE build_profiles SET bib_mode = 'biber' WHERE id = 'p1'")
+        conn.execute("DELETE FROM root_files WHERE id = 'r'")  # the cascade from root_files still works
+        assert conn.execute("SELECT count(*) FROM build_profiles").fetchone()[0] == 0
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     finally:
         conn.close()

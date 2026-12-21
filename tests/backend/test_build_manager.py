@@ -1897,7 +1897,7 @@ def test_bib_mode_none_skips_the_bibliography_preflight(mgr, proj, conn, fake, t
     assert r.status == "succeeded" and tree.looked_up == [] and "-bibtex-" in fake.calls[-1][0].argv
 
 
-@pytest.mark.parametrize("mode", ["bibtex", "biber"])
+@pytest.mark.parametrize("mode", ["always"])
 def test_a_forced_bibliography_run_makes_a_missing_bib_an_error_even_with_a_bbl(mgr, proj, conn, fake, tree, mode):
     # The mode makes latexmk run the tool even while a .bib is missing, and Biber would then look the name
     # up with MiKTeX's installer on: the build stops before the compile.
