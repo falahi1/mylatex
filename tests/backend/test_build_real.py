@@ -291,8 +291,8 @@ def test_an_engine_switch_for_one_root_leaves_another_roots_output(mgr, make_pro
     assert build(mgr, proj, root="a.tex")[0].status == "succeeded"
     assert build(mgr, proj, root="b.tex")[0].status == "succeeded"
     assert build(mgr, proj, "xelatex", root="a.tex")[0].status == "succeeded"
-    out = out_of(mgr, proj)
-    assert (out / "b.pdf").exists() and (out / "b.aux").exists() and (out / "a.pdf").exists()
+    assert (out_of(mgr, proj, "b.tex") / "b.pdf").exists() and (out_of(mgr, proj, "b.tex") / "b.aux").exists()
+    assert (out_of(mgr, proj, "a.tex") / "a.pdf").exists()
 
 
 def test_the_stored_preview_survives_a_failed_build(mgr, make_project):
