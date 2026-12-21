@@ -318,7 +318,8 @@ def parse_log(text: str, engine: str, cwd_name: str = "") -> list[Problem]:
     text = text[:MAX_CHARS]
     if "\r" in text:
         text = text.replace("\r\n", "\n")
-    text = _rejoin_wrapped(text)
+    if engine == "lualatex":
+        text = _rejoin_wrapped(text)
 
     problems: list[Problem] = []
     seen: set[tuple] = set()

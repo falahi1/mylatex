@@ -581,7 +581,7 @@ def _engine_error_log(package: str) -> str:
     first = f"C:\\Program Files\\MiKTeX\\tex/latex/{package}\\{package}.sty:101: Fatal Package {package} Error: The"
     full = f"{first} {package} package requires either XeTeX or"
     wrapped = full[:79] + "\n" + full[79:]
-    return ("(main.tex\n" + f"(C:\\Program Files\\MiKTeX\\tex/latex/{package}\\{package}.sty)\n\n" + wrapped + "\n"
+    return ("(main.tex\n" + f"(C:\\Program Files\\MiKTeX\\tex/latex/{package}\\{package}.sty)\n\n" + full + "\n"
             f"({package})                      LuaTeX.\n({package})\n\nType <return> to continue.\n ...\n\n"
             "l.101 \\msg_fatal:nn {" + package + "} {cannot-use-pdftex}\n\n"
             "! Emergency stop.\n<*> main.tex\n\n"
@@ -592,3 +592,12 @@ def _engine_error_log(package: str) -> str:
 def test_a_package_that_needs_xetex_or_luatex_is_engine_unsupported(package):
     ps = parse_log(_engine_error_log(package), "pdflatex")
     assert [(p.category, p.detail) for p in ps] == [("engine_unsupported", {"package": package})]
+
+
+def test_an_80_character_open_line_in_a_pdflatex_log_keeps_the_next_warning_in_its_file():
+    name = "./chapters/" + "c" * (80 - len("(./chapters/.tex") - 0) + ".tex"
+    open_line = "(" + name
+    assert len(open_line) == 80
+    text = f"(./main.tex\n{open_line}\nplain text line\nLaTeX Warning: Reference `k' on page 1 undefined on input line 4.\n"
+    ps = parse_log(text, "pdflatex")
+    assert [(p.category, p.file) for p in ps] == [("undefined_reference", name[2:])]
