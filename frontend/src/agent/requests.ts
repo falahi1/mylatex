@@ -6,7 +6,7 @@ import { notify } from "../screens/Notices";
 import { flushDrafts, needsDecision, useEditor } from "../stores/editor";
 import { checkDisk } from "../stores/editorDisk";
 import { message, nameOf } from "../stores/editorShared";
-import { blockOf, lineHits, lineSpan, locate } from "./anchor";
+import { blockOf, lineHits, lineSpan, locate, trimBlock } from "./anchor";
 import { useAgent } from "./store";
 import { windowId } from "./window";
 
@@ -69,7 +69,7 @@ function applyEdit(r: EditRequest): Record<string, unknown> {
   if (!tab && tabOf(r.project_id, r.path)) return { applied: false, needs_decision: true };
   if (!tab || !r.old || at < 0 || text.indexOf(r.old, at + 1) >= 0) return { applied: false };
   const result = text.slice(0, at) + r.new + text.slice(at + r.old.length);
-  const { before, after, start } = blockOf(result, at, r.old, r.new);
+  const { before, after, start } = trimBlock(result, blockOf(result, at, r.old, r.new));
   const [startLine, endLine] = lineSpan(result, start, after.length);
   const hits = lineHits(result, after);
   const block = { before_text: before, after_text: after, start_line: startLine, end_line: endLine, occurrences: hits.length, occurrence: hits.indexOf(start) };
@@ -87,14 +87,20 @@ function takeBackEdit(r: EditRequest, block: Record<string, unknown>) {
   useAgent.getState().remove(r.change_id);
 }
 
+/** An undo this window did: where the previous text now is, and the tab's whole text before and after it. */
+interface Undone extends Placed {
+  was: string;
+  now: string;
+}
+
 /**
  * Puts the block's previous text back when it is still there as it was; a created file's clean tab closes instead.
  * Returns where the previous text now is (for taking the undo back), or null when refused.
  */
-function applyUndo(r: UndoRequest): Placed | null {
+function applyUndo(r: UndoRequest): Undone | null {
   const tab = editableTab(r.project_id, r.path);
   if (!tab) return null;
-  let placed: Placed = { text: "", occurrences: 0, occurrence: 0 };
+  let placed: Undone = { text: "", occurrences: 0, occurrence: 0, was: tab.text, now: "" };
   if (r.create) {
     if (tab.unsaved || tab.text !== r.after_text) return null;
     useEditor.getState().close(r.path); // the backend sends the file to the Recycle Bin
@@ -104,15 +110,17 @@ function applyUndo(r: UndoRequest): Placed | null {
     const restored = tab.text.slice(0, at) + r.before_text + tab.text.slice(at + r.after_text.length);
     useEditor.getState().setText(r.path, restored);
     const hits = lineHits(restored, r.before_text);
-    placed = { text: r.before_text, occurrences: hits.length, occurrence: hits.indexOf(at) };
+    placed = { text: r.before_text, occurrences: hits.length, occurrence: hits.indexOf(at), was: tab.text, now: restored };
   }
   useAgent.getState().remove(r.change_id);
   return placed;
 }
 
 /** An undo nothing records: the change is still pending, so the agent's text and its mark come back. */
-function takeBackUndo(r: UndoRequest, placed: Placed) {
-  if (!r.create) replaceBlock(r.project_id, r.path, placed, r.after_text);
+function takeBackUndo(r: UndoRequest, placed: Undone) {
+  if (!r.create && r.before_text) replaceBlock(r.project_id, r.path, placed, r.after_text);
+  // Added lines leave nothing behind to find their place by: they come back only into the text the undo left.
+  else if (!r.create && editableTab(r.project_id, r.path)?.text === placed.now) useEditor.getState().setText(r.path, placed.was);
   void useAgent.getState().load(r.project_id);
 }
 

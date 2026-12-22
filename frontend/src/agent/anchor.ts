@@ -1,6 +1,6 @@
 /**
  * How an agent's block is cut and found again: the backend's rules (backend/studio/agent/changes.py `_block`,
- * `_line_span`, `_line_hits`, `_locate`), mirrored here; anchor.cases.json is checked against both.
+ * `_line_span`, `_line_hits`, `_trim`, `_locate`), mirrored here; anchor.cases.json is checked against both.
  * Offsets are into the LF text of a tab; only texts, line numbers and counts go to the backend.
  */
 
@@ -36,6 +36,31 @@ export function lineHits(text: string, part: string): number[] {
     if ((i === 0 || text[i - 1] === "\n") && (part.endsWith("\n") || end === text.length || text[end] === "\n")) hits.push(i);
   }
   return hits;
+}
+
+/** The lines of `s`, each with its newline. */
+export const splitLines = (s: string) => (s === "" ? [] : s.split(/(?<=\n)/));
+
+/**
+ * The block without the unchanged lines at its top and bottom (agents name them to say where), so that two edits around
+ * the same line don't share it. A deletion keeps one line to be found by; a rest that is not unique keeps them all.
+ */
+export function trimBlock(result: string, block: { before: string; after: string; start: number }): { before: string; after: string; start: number } {
+  if (block.before === block.after) return block;
+  const b = splitLines(block.before);
+  const a = splitLines(block.after);
+  const n = Math.min(a.length, b.length);
+  let top = 0;
+  while (top < n && a[top] === b[top]) top++;
+  let bottom = 0;
+  while (bottom < n - top && a[a.length - 1 - bottom] === b[b.length - 1 - bottom]) bottom++;
+  if (top + bottom === a.length) {
+    if (bottom > 0) bottom--;
+    else top--;
+  }
+  const after = a.slice(top, a.length - bottom).join("");
+  if (lineHits(result, after).length !== 1) return block;
+  return { before: b.slice(top, b.length - bottom).join(""), after, start: block.start + a.slice(0, top).join("").length };
 }
 
 /** Where the block is now: the same copy of after_text among as many copies as when it was applied; null when unsure. */

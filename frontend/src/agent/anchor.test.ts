@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import raw from "./anchor.cases.json?raw";
-import { blockOf, lineHits, lineSpan, locate } from "./anchor";
+import { blockOf, lineHits, lineSpan, locate, trimBlock } from "./anchor";
 
 interface Cases {
   lineHits: { text: string; part: string; hits: number[] }[];
@@ -8,6 +8,7 @@ interface Cases {
     text: string; old: string; new: string; result: string; at: number; before: string; after: string;
     start: number; startLine: number; endLine: number; occurrences: number; occurrence: number;
   }[];
+  trims: { result: string; before: string; after: string; start: number; trimmed: [string, string, number] }[];
   locate: { text: string; after: string; occurrences: number; occurrence: number; at: number | null }[];
 }
 const cases = JSON.parse(raw) as Cases;
@@ -27,6 +28,13 @@ test("anchor: an edit's block is the whole lines it touches", () => {
     expect(lineSpan(result, block.start, block.after.length)).toEqual([c.startLine, c.endLine]);
     const hits = lineHits(result, block.after);
     expect([hits.length, hits.indexOf(block.start)]).toEqual([c.occurrences, c.occurrence]);
+  }
+});
+
+test("anchor: the unchanged lines around an edit are left out of its block, unless the rest is not unique", () => {
+  for (const c of cases.trims) {
+    const { before, after, start } = trimBlock(c.result, { before: c.before, after: c.after, start: c.start });
+    expect([before, after, start], JSON.stringify(c)).toEqual(c.trimmed);
   }
 });
 

@@ -1,4 +1,4 @@
-import { blockOf, lineHits, lineSpan } from "./anchor";
+import { blockOf, lineHits, lineSpan, splitLines } from "./anchor";
 import type { AgentChange } from "./store";
 
 /*
@@ -60,8 +60,6 @@ export function lineHunks(a: string[], b: string[]): Hunk[] {
   close();
   return hunks;
 }
-
-const splitLines = (s: string) => (s === "" ? [] : s.split(/(?<=\n)/));
 
 let counter = 0;
 

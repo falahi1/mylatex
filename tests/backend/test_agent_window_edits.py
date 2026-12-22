@@ -9,7 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from studio.agent import changes
-from studio.agent.changes import _block, _line_hits, _line_span, _locate
+from studio.agent.changes import _block, _line_hits, _line_span, _locate, _trim
 
 TOKEN_HEADER = "X-Studio-Agent-Token"
 UI = "/api/v1/agent-ui"
@@ -337,6 +337,8 @@ def test_anchor_cases_shared_with_the_window():
         assert _line_span(result, start, len(after)) == (c["startLine"], c["endLine"])
         hits = _line_hits(result, after)
         assert (len(hits), hits.index(start)) == (c["occurrences"], c["occurrence"])
+    for c in cases["trims"]:
+        assert list(_trim(c["result"], c["before"], c["after"], c["start"])) == c["trimmed"], c
     for c in cases["locate"]:
         change = SimpleNamespace(after_text=c["after"], occurrences=c["occurrences"], occurrence=c["occurrence"])
         assert _locate(c["text"], change) == c["at"], c

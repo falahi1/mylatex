@@ -4,10 +4,12 @@ by the window where that file's tab was most recently active, in its live buffer
 A disk change is recorded before it is applied, so Undo is always possible; a window's change is recorded once the
 window says it applied it (the window keeps the previous text in the meantime). Records live in the app database, so
 they survive a restart. A disk write goes through `save_text`, so History keeps the text before it (and,
-after an Undo, the agent's version too). A block is whole lines; Undo finds it again by its text, as the
+after an Undo, the agent's version too). A block is whole lines, without the unchanged
+ones the edit named around it; Undo finds it again by its text, as the
 same one of the same number of whole-line copies it was when applied, else refuses (nothing is guessed).
 Agent writes leave the file's draft alone: only the user's own save clears it."""
 import os
+import re
 import sqlite3
 import threading
 import uuid
@@ -31,6 +33,7 @@ DRAFT_WAITS = ("This file has unsaved work in MyLaTeX that hasn't been restored.
                "Ask the user to open the project first.")
 UNDO_DRAFT_WAITS = "This file has unsaved work in MyLaTeX that hasn't been restored. Open the project first."
 BLOCK_CHANGED = "This part has changed since. Its old text is under Show old."
+ADDED_CHANGED = "This part has changed since it was added. Nothing was undone."
 CREATED_CHANGED = "This file has changed since it was created. Nothing was undone."
 ALREADY_EXISTS = "That file already exists. Change it with an edit instead."
 TEXT_ONLY = "Agents can create text files only, such as .tex, .bib, .sty, .txt or .md."
@@ -60,22 +63,23 @@ class Change:
     occurrences: int  # whole-line copies of after_text in the file when applied
     occurrence: int  # which of them (0-based) is this block
     state: str
+    created: bool = False  # the agent created the file
 
 
 _COLUMNS = ("id, project_id, rel_path, session_id, label, colour, reason, created_at, before_text, after_text, "
-            "start_line, end_line, occurrences, occurrence, state")
+            "start_line, end_line, occurrences, occurrence, state, created")
 
 
 def _from_row(r: sqlite3.Row) -> Change:
     return Change(r["id"], r["project_id"], r["rel_path"], r["session_id"], r["label"], r["colour"], r["reason"],
                   r["created_at"], r["before_text"], r["after_text"], r["start_line"], r["end_line"],
-                  r["occurrences"], r["occurrence"], r["state"])
+                  r["occurrences"], r["occurrence"], r["state"], bool(r["created"]))
 
 
 def _insert(conn: sqlite3.Connection, c: Change) -> None:
-    conn.execute(f"INSERT INTO agent_changes ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+    conn.execute(f"INSERT INTO agent_changes ({_COLUMNS}) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                  (c.id, c.project_id, c.path, c.session_id, c.label, c.colour, c.reason, c.created_at,
-                  c.before_text, c.after_text, c.start_line, c.end_line, c.occurrences, c.occurrence, c.state))
+                  c.before_text, c.after_text, c.start_line, c.end_line, c.occurrences, c.occurrence, c.state, c.created))
 
 
 def _set_state(conn: sqlite3.Connection, change_id: str, state: str) -> None:
@@ -162,6 +166,30 @@ def _line_hits(text: str, part: str) -> list[int]:
     return hits
 
 
+def _trim(result: str, before: str, after: str, start: int) -> tuple[str, str, int]:
+    """The block without the unchanged lines at its top and bottom (agents name them to say where), so that two edits
+    around the same line don't share it. A deletion keeps one line to be found by; a rest that is not unique in the
+    file keeps them all."""
+    if before == after:
+        return before, after, start
+    b, a = ([x for x in re.split(r"(?<=\n)", s) if x] for s in (before, after))
+    n = min(len(a), len(b))
+    top = bottom = 0
+    while top < n and a[top] == b[top]:
+        top += 1
+    while bottom < n - top and a[-1 - bottom] == b[-1 - bottom]:
+        bottom += 1
+    if top + bottom == len(a):
+        if bottom:
+            bottom -= 1
+        else:
+            top -= 1
+    rest = "".join(a[top:len(a) - bottom])
+    if len(_line_hits(result, rest)) != 1:
+        return before, after, start
+    return "".join(b[top:len(b) - bottom]), rest, start + len("".join(a[:top]))
+
+
 def _locate(text: str, c: Change) -> int | None:
     """Where the block is now: the same copy of after_text among as many copies as when it was applied."""
     hits = _line_hits(text, c.after_text)
@@ -178,12 +206,12 @@ def _event(c: Change) -> dict:
 
 
 def _new_change(session: AgentSession, project: Project, rel: str, reason: str, before: str, after: str,
-                result: str, start: int) -> Change:
+                result: str, start: int, created: bool = False) -> Change:
     """A change whose block `after` starts at offset `start` of the file's new text `result`."""
     first, last = _line_span(result, start, len(after))
     hits = _line_hits(result, after)
     return Change(uuid.uuid4().hex, project.id, rel, session.id, session.label, session.colour, _one_line(reason),
-                  _now(), before, after, first, last, len(hits), hits.index(start), "pending")
+                  _now(), before, after, first, last, len(hits), hits.index(start), "pending", created)
 
 
 def _record_and_save(conn, paths: AppPaths, project: Project, change: Change, content: str,
@@ -263,17 +291,13 @@ def apply_edit(conn: sqlite3.Connection, paths: AppPaths, live: LiveWindows, hub
             return _refused(READ_AGAIN)
         at = f.content.find(old)
         result = f.content[:at] + new + f.content[at + len(old):]
-        before, after, start = _block(result, at, old, new)
+        before, after, start = _trim(result, *_block(result, at, old, new))
         change = _new_change(session, project, rel, reason, before, after, result, start)
         if not _record_and_save(conn, paths, project, change, result, f.hash, f.encoding, f.eol):
             return _refused(READ_AGAIN)
     remember_edit(session, rel, old, new, result)
     hub.publish("agent.change", _event(change))
     return {"applied": True, "change_id": change.id}
-
-
-def _is_create(c: Change) -> bool:
-    return c.before_text == ""  # an edit's block always holds the replaced text, which is never empty
 
 
 def create_file(conn: sqlite3.Connection, paths: AppPaths, hub, session: AgentSession, project: Project,
@@ -289,7 +313,7 @@ def create_file(conn: sqlite3.Connection, paths: AppPaths, hub, session: AgentSe
             return _refused(ALREADY_EXISTS)
         if not target.parent.is_dir():
             return _refused(NO_FOLDER)
-        change = _new_change(session, project, rel, reason, "", text, text, 0)
+        change = _new_change(session, project, rel, reason, "", text, text, 0, created=True)
         if not _record_and_save(conn, paths, project, change, text, None, "utf-8", "lf"):
             return _refused(ALREADY_EXISTS)  # it appeared meanwhile
     remember(session, rel, text)
@@ -327,8 +351,9 @@ def keep_all(conn: sqlite3.Connection, hub, project_id: str) -> list[str]:
 
 
 def _changed(c: Change) -> BlockChanged:
-    """Undo's refusal: a created file has no old text to show."""
-    return BlockChanged(CREATED_CHANGED if _is_create(c) else BLOCK_CHANGED, {"change_id": c.id})
+    """Undo's refusal: a created file and added lines have no old text to show."""
+    message = CREATED_CHANGED if c.created else BLOCK_CHANGED if c.before_text else ADDED_CHANGED
+    return BlockChanged(message, {"change_id": c.id})
 
 
 def _undo_in_window(live: LiveWindows, project: Project, c: Change, window: str) -> None:
@@ -337,7 +362,7 @@ def _undo_in_window(live: LiveWindows, project: Project, c: Change, window: str)
     answers = live.request(project.id, "undo", {
         "project_id": project.id, "path": c.path, "change_id": c.id, "before_text": c.before_text,
         "after_text": c.after_text, "occurrences": c.occurrences, "occurrence": c.occurrence,
-        "create": _is_create(c),
+        "create": c.created,
     }, [window], WINDOW_TIMEOUT_S)
     if (answers.get(window) or {}).get("applied") is not True:
         raise _changed(c)
@@ -353,19 +378,19 @@ def _undo_on_disk(conn: sqlite3.Connection, paths: AppPaths, project: Project, c
         f = read_text(root, c.path)
     except NotFound:
         raise _changed(c) from None
-    if _is_create(c):
+    if c.created:
         if f.content != c.after_text:
             raise _changed(c)
         trash_entries(root, [c.path])
     else:
         at = _locate(f.content, c)
         if at is None:
-            raise BlockChanged(BLOCK_CHANGED, {"change_id": c.id})
+            raise _changed(c)
         restored = f.content[:at] + c.before_text + f.content[at + len(c.after_text):]
         try:
             save_text(conn, paths, project.id, root, c.path, restored, f.hash, f.encoding, f.eol, keep_draft=True)
         except Conflict:
-            raise BlockChanged(BLOCK_CHANGED, {"change_id": c.id}) from None
+            raise _changed(c) from None
     _set_state(conn, c.id, "undone")
     c.state = "undone"
 
@@ -385,7 +410,7 @@ def _undo(conn: sqlite3.Connection, paths: AppPaths, live: LiveWindows, project:
             return c
     _undo_in_window(live, project, c, window)
     with _lock:  # the window has put the text back: the change is undone, whatever happened to it meanwhile
-        if _is_create(c):
+        if c.created:
             _undo_on_disk(conn, paths, project, c)
         else:
             _set_state(conn, c.id, "undone")

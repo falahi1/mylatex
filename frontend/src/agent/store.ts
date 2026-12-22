@@ -20,6 +20,8 @@ export interface AgentChange {
   end_line: number;
   occurrences: number;
   occurrence: number;
+  /** The agent created the file. */
+  created?: boolean;
 }
 
 /** The latest agent activity in this project, for the tab bar's label. */

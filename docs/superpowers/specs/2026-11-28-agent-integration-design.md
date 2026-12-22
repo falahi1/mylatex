@@ -182,7 +182,7 @@ About ten tools, each with a short description. Names are the builder's; the beh
 ### 6.5 What the user sees (A + C, chosen in the mockups)
 
 - **While an agent works:** a label in the editor's tab bar in the agent's colour, e.g. "Claude is editing results.tex, line 41"; it goes after a few seconds without agent activity.
-- **Each change:** the changed lines get a coloured edge in the gutter and a light tint; a bar above the block: agent label, "rewrote 2 lines · 14:32", the agent's reason, **Keep**, **Undo**, **Show old** (shows the previous text read-only below the bar).
+- **Each change:** the changed lines get a coloured edge in the gutter and a light tint; a bar above the block: agent label, "rewrote 2 lines · 14:32", the agent's reason, **Keep**, **Undo**, **Show old** (shows the previous text read-only below the bar; not there for added lines, which replaced nothing). The unchanged lines an agent names around its edit are not part of the change (since 0.3.2), so two edits next to the same line are kept and undone separately; two changes that do share a line each have their own bar.
 - **Changes tab** beside Problems, Build log and History: every pending agent change in this project, grouped by file, each with Keep and Undo and a jump to it; **Keep all** and **Undo all**. The tab is hidden until an agent has connected to this project.
 - **Agent colours:** a small fixed palette added to the Graphite tokens (section 4.1 of the interface design), checked by the existing AA contrast test in both themes; colour is never the only signal (the label always shows the agent's name).
 

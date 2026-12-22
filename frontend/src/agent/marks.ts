@@ -112,14 +112,16 @@ class BarWidget extends WidgetType {
     const size = `${lines} ${lines === 1 ? "line" : "lines"}`;
     const what = [outside ? size : `rewrote ${size}`, time(c.created_at), c.reason].filter(Boolean).join(" · ");
     text.append(label, outside ? ` · ${what}` : ` ${what}`);
-    const show = button(this.open ? "Hide old" : "Show old", () => view.dispatch({ effects: toggleOld.of(c.id) }));
-    show.setAttribute("aria-expanded", String(this.open));
+    // Added lines and a created file replaced nothing: there is no old text.
+    const toggle = () => view.dispatch({ effects: toggleOld.of(c.id) });
+    const show = c.before_text === "" ? null : button(this.open ? "Hide old" : "Show old", toggle);
+    show?.setAttribute("aria-expanded", String(this.open));
     const actions = document.createElement("div");
     actions.className = "cm-agent-actions";
     actions.append(
       button("Keep", () => useAgent.getState().keep(c.id)),
       button("Undo", () => (outside ? undoOutside(view, c.id) : void useAgent.getState().undo(c.id))),
-      show,
+      ...(show ? [show] : []),
     );
     bar.append(text, actions);
     if (this.open) {
@@ -151,27 +153,31 @@ class EdgeMarker extends GutterMarker {
   }
 }
 
-/** The lines of each block, in order: [line start, block]. */
-function blockLines(state: EditorState): [number, Block][] {
-  const out: [number, Block][] = [];
+/** The marked lines, in order: [line start, the blocks on it]. Two changes to one line share it: it is drawn once. */
+function blockLines(state: EditorState): [number, Block[]][] {
+  const out = new Map<number, Block[]>();
   for (const b of state.field(blocksField).blocks) {
     const first = state.doc.lineAt(b.from).number;
     const last = state.doc.lineAt(Math.max(b.from, b.to - 1)).number;
-    for (let n = first; n <= last; n++) out.push([state.doc.line(n).from, b]);
+    for (let n = first; n <= last; n++) {
+      const from = state.doc.line(n).from;
+      out.set(from, [...(out.get(from) ?? []), b]);
+    }
   }
-  return out.sort((a, b) => a[0] - b[0]);
+  return [...out].sort((a, b) => a[0] - b[0]);
 }
 
 const decorations = EditorView.decorations.compute([blocksField], (state): DecorationSet => {
   const { open } = state.field(blocksField);
   const builder = new RangeSetBuilder<Decoration>();
   const barred = new Set<Block>();
-  for (const [from, b] of blockLines(state)) {
-    if (!barred.has(b)) {
+  for (const [from, on] of blockLines(state)) {
+    for (const b of on) {
+      if (barred.has(b)) continue;
       barred.add(b);
       builder.add(from, from, Decoration.widget({ widget: new BarWidget(b.change, open.has(b.change.id)), block: true, side: -1 }));
     }
-    const colour = colourOf(b.change.colour);
+    const colour = colourOf(on[on.length - 1].change.colour);
     const tint = `color-mix(in srgb, ${colour} ${AGENT_TINT_PERCENT}%, var(--bg-editor))`;
     builder.add(from, from, Decoration.line({ class: "cm-agent-line", attributes: { style: `--agent-colour: ${colour}; background-color: ${tint}` } }));
   }
@@ -182,7 +188,7 @@ const edges = gutter({
   class: "cm-agent-gutter",
   markers: (view) => {
     const builder = new RangeSetBuilder<GutterMarker>();
-    for (const [from, b] of blockLines(view.state)) builder.add(from, from, new EdgeMarker(b.change.colour));
+    for (const [from, on] of blockLines(view.state)) builder.add(from, from, new EdgeMarker(on[on.length - 1].change.colour));
     return builder.finish();
   },
 });
@@ -258,13 +264,23 @@ export function syncAgentBlocks(view: EditorView, path: string) {
   /** Agents whose pending block an outside change landed on. */
   const overAgents = new Set<string>();
   const text = state.doc.toString();
-  let kept = blocks.filter((b) => !remove.includes(b.change.id));
+  // Text put in right above a block, starting with the same characters, pulls its start up: back to its own lines.
+  const moved: Block[] = [];
+  let kept = blocks
+    .filter((b) => !remove.includes(b.change.id))
+    .map((b) => {
+      const at = b.change.created || text.slice(b.from, b.to) === b.change.after_text ? null : locate(text, b.change);
+      if (at === null) return b;
+      const back = { ...b, from: at, to: at + b.change.after_text.length };
+      moved.push(back);
+      return back;
+    });
   const overlaps = (a: Block, b: Block) => a.from < Math.max(b.to, b.from + 1) && b.from < Math.max(a.to, a.from + 1);
   for (const c of pending) {
     if (blocks.some((b) => b.change.id === c.id)) continue;
     const outside = isOutside(c.id);
     // An agent's created file is the whole text; another program's inserted lines are placed like any other block.
-    const at = c.before_text === "" && !outside ? (text === c.after_text ? 0 : null) : locate(text, c);
+    const at = c.created ? (text === c.after_text ? 0 : null) : locate(text, c);
     if (at === null) continue;
     const block = { change: c, from: at, to: at + c.after_text.length };
     // Never two bars over the same lines: a mark of another program's change gives way to an agent's block, whichever
@@ -285,6 +301,8 @@ export function syncAgentBlocks(view: EditorView, path: string) {
     }
     add.push(block);
   }
+  add.push(...moved.filter((b) => kept.includes(b)));
+  remove.push(...moved.map((b) => b.change.id));
   if (add.length || remove.length) view.dispatch({ effects: placeBlocks.of({ add, remove }) });
   for (const id of dropped) useAgent.getState().remove(id);
   // The outside mark is gone, but the agent's Undo may now find other text there: say so (once per file per outside change).

@@ -25,6 +25,16 @@
     { "text": "x\ny\n", "old": "x", "new": "", "result": "\ny\n", "at": 0,
       "before": "x\n", "after": "\n", "start": 0, "startLine": 1, "endLine": 1, "occurrences": 1, "occurrence": 0 }
   ],
+  "trims": [
+    { "result": "a\nNew\nend", "before": "end", "after": "New\nend", "start": 2, "trimmed": ["", "New\n", 2] },
+    { "result": "k\nB\nm\n", "before": "k\nb\nm\n", "after": "k\nB\nm\n", "start": 0, "trimmed": ["b\n", "B\n", 2] },
+    { "result": "a\nb\nnew\n", "before": "b\n", "after": "b\nnew\n", "start": 2, "trimmed": ["", "new\n", 4] },
+    { "result": "k\nm\n", "before": "k\nb\nm\n", "after": "k\nm\n", "start": 0, "trimmed": ["b\nm\n", "m\n", 2] },
+    { "result": "k\n", "before": "k\nb\n", "after": "k\n", "start": 0, "trimmed": ["k\nb\n", "k\n", 0] },
+    { "result": "}\nk\n}\nm\n", "before": "k\nm\n", "after": "k\n}\nm\n", "start": 2, "trimmed": ["k\nm\n", "k\n}\nm\n", 2] },
+    { "result": "a\nb\n", "before": "a\n", "after": "a\n", "start": 0, "trimmed": ["a\n", "a\n", 0] },
+    { "result": "a\u2028b\nc\n", "before": "a\u2028x\nc\n", "after": "a\u2028b\nc\n", "start": 0, "trimmed": ["a\u2028x\n", "a\u2028b\n", 0] }
+  ],
   "locate": [
     { "text": "new 1\nnew 2\na\n}\nb\n}\n", "after": "}\n", "occurrences": 2, "occurrence": 1, "at": 18 },
     { "text": "a\n}\n}\nb\n}\n", "after": "}\n", "occurrences": 2, "occurrence": 1, "at": null },

@@ -190,3 +190,38 @@ test("pending changes come back after a reload, anchored by their text", async (
   const editor = editorView();
   expect(editor.state.doc.lineAt(editor.posAtDOM(line!)).number).toBe(4);
 });
+
+
+const END = "\\end{document}";
+const confirm = (r: ReturnType<typeof editRequest>) => ({ change_id: r.change_id, project_id: "p1", path: "main.tex", label: r.label, colour: r.colour, reason: r.reason, start_line: 1, end_line: 1 });
+const reasons = () => bars().map((b) => /change\d/.exec(b.textContent ?? "")?.[0]);
+
+test.each([
+  ["both added before the same line", { old: END, new: `First\n${END}` }, { old: END, new: `Second\n${END}` }, [["First"], ["Second"]], ["change1", "change2"]],
+  ["the second names the first's last line", { old: "alpha\n", new: "A1\nA2\n" }, { old: "A2\nmid\n", new: "A2\nmid\nnew\n" }, [["A1", "A2"], ["new"]], ["change1", "change2"]],
+  ["added above, starting with the same characters", { old: "alpha\n", new: "\\section{A}\n" }, { old: "intro\n", new: "intro\n\\section{B}\n" }, [["\\section{A}"], ["\\section{B}"]], ["change2", "change1"]],
+  ["both rewrite the same line", { old: "alpha\n", new: "A1\nA2\n" }, { old: "A1\n", new: "A9\n" }, [["A9", "A2"], ["A9"]], ["change1", "change2"]],
+])("two pending changes, %s: both are recorded, marked and can be kept", async (_name, one, two, lines, order) => {
+  const user = userEvent.setup();
+  const { api, emit } = await setup({ "POST /agent-ui/changes/c1/keep": { state: "kept" }, "POST /agent-ui/changes/c2/keep": { state: "kept" } }, `intro\nalpha\nmid\nomega\n${END}\n`);
+  for (const [i, e] of [one, two].entries()) {
+    const r = editRequest({ ...e, request_id: `r${i + 1}`, change_id: `c${i + 1}`, reason: `change${i + 1}` });
+    act(() => emit("agent.edit_request", r));
+    await waitFor(() => expect(api.calls.find((c) => c.key === `POST /agent-ui/requests/r${i + 1}/answer`)?.body).toMatchObject({ applied: true }));
+    act(() => emit("agent.change", confirm(r)));
+  }
+  expect(reasons()).toEqual(order);
+  expect(new Set(tinted())).toEqual(new Set(lines.flat()));
+  await user.click(within(bars()[order.indexOf("change1")]).getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(reasons()).toEqual(["change2"]));
+  expect(tinted()).toEqual(lines[1]);
+  await user.click(within(bars()[0]).getByRole("button", { name: "Keep" }));
+  await waitFor(() => expect(bars()).toEqual([]));
+});
+
+test("an added block has no old text to show", async () => {
+  const { emit } = await setup();
+  await agentEdit(emit, { old: "c\n", new: "new\nc\n" });
+  expect(tinted()).toEqual(["new"]);
+  expect(within(bars()[0]).queryByRole("button", { name: "Show old" })).toBeNull();
+});

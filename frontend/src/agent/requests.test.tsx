@@ -281,3 +281,21 @@ test("the event socket carries the window id", () => {
   expect(socket.url).toMatch(new RegExp(`/ws\\?window=${windowId()}$`));
   expect(windowId()).toMatch(/^[A-Za-z0-9_-]{1,64}$/);
 });
+
+
+test("an undo of added lines the backend didn't take puts them back", async () => {
+  const { emit } = await openWith({ "POST /agent-ui/requests/r2/answer": notTaken });
+  act(() => emit("agent.edit_request", editRequest({ old: "c\n", new: "new\nc\n" })));
+  await screen.findByRole("group", { name: "Change by Claude" });
+  const texts: string[] = [];
+  const stop = useEditor.subscribe((s) => texts.push(s.tabs[0].text));
+  act(() =>
+    emit("agent.undo_request", {
+      request_id: "r2", window_ids: [windowId()], project_id: "p1", path: "main.tex", change_id: "c1",
+      before_text: "", after_text: "new\n", occurrences: 1, occurrence: 0, create: false,
+    }),
+  );
+  await waitFor(() => expect(texts.at(-1)).toBe("a\nb\nnew\nc\n"));
+  stop();
+  expect(texts).toContain("a\nb\nc\n");
+});

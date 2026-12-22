@@ -399,3 +399,23 @@ def test_agent_ui_routes_need_session_cookie(anon, agent, sid, pid, app):
         assert anon.request(method, path).status_code == 401
         assert anon.request(method, path, headers={TOKEN_HEADER: app.state.agent_key}).status_code == 401
     assert agent.get(f"/api/v1/agent/{sid}/pending").status_code == 200
+
+
+def test_two_additions_before_the_same_line_are_kept_and_undone_separately(client, agent, sid, pid, project):
+    first = edit(agent, sid, "c\n", "First\nc\n")["change_id"]
+    second = edit(agent, sid, "c\n", "Second\nc\n")["change_id"]
+    assert [(c["before_text"], c["after_text"], c["start_line"], c["end_line"]) for c in pending(client, pid)] == [
+        ("", "First\n", 3, 3), ("", "Second\n", 4, 4)]  # the line both edits name is in neither
+    assert client.post(f"{UI}/changes/{first}/undo").status_code == 200
+    assert (project / "main.tex").read_bytes() == b"a\nb\nSecond\nc\n"
+    assert client.post(f"{UI}/changes/{second}/undo").status_code == 200  # never taken for a created file
+    assert (project / "main.tex").read_bytes() == b"a\nb\nc\n"
+
+
+def test_undo_of_an_addition_refused_once_changed_names_no_old_text(client, agent, sid, pid, project):
+    change = edit(agent, sid, "c\n", "New\nc\n")["change_id"]
+    user_save(client, pid, "a\nb\nNew!\nc\n")
+    r = client.post(f"{UI}/changes/{change}/undo")
+    assert r.status_code == 409 and r.json()["code"] == "block_changed"
+    assert r.json()["message"] == "This part has changed since it was added. Nothing was undone."
+    assert (project / "main.tex").read_bytes() == b"a\nb\nNew!\nc\n"
