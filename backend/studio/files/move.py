@@ -116,6 +116,14 @@ def _through_link(root: Path, rel: str) -> bool:
     return False
 
 
+def _long_name(root: Path, rel: str) -> str:
+    """The path in the spelling on disk if it uses an 8.3 short name, else as it is, its case included."""
+    if not os.path.lexists(root / rel) or _through_link(root, rel):
+        return rel
+    real = canonical_rel(root, rel)
+    return real if _key(real) != _key(rel) else rel
+
+
 def _selected(root: Path, wanted: list[Item]) -> tuple[list[Item], list[Block]]:
     """The items that move, in the spelling on disk, and the links among them, which can't."""
     cleaned = [Item(_clean(i.src), _clean(i.dst)) for i in wanted]
@@ -124,26 +132,29 @@ def _selected(root: Path, wanted: list[Item]) -> tuple[list[Item], list[Block]]:
     folder = posixpath.dirname(cleaned[0].dst) if cleaned else ""
     if _through_link(root, folder):
         return [], [Block("link", folder, False)]
-    sources = _keys(i.src for i in cleaned)
-    items: dict[str, Item] = {}
-    links: list[Block] = []
+    folder = folder and canonical_rel(root, folder)
+    found: dict[str, Item] = {}
+    links: dict[str, Block] = {}
     for item in cleaned:
-        key = _key(item.src)
-        if key in items or _owner(os.path.dirname(key), sources):
-            continue  # it goes along with its folder
         if _through_link(root, item.src):
-            links.append(Block("link", item.src, False))
+            links[_key(item.src)] = Block("link", item.src, False)
             continue
-        source = resolve_in_project(root, item.src, must_exist=True)
-        if source.is_dir() and _key(item.dst) != key and _within(_key(item.dst), key):
+        src = resolve_in_project(root, item.src, must_exist=True).relative_to(root).as_posix()
+        placed = Item(src, _long_name(root, posixpath.join(folder, posixpath.basename(item.dst))))
+        if found.setdefault(_key(src), placed) != placed:
+            raise InvalidRequest("An item can only be moved to one place", {"path": src})
+    items = []
+    for key, item in found.items():
+        if _owner(os.path.dirname(key), found):
+            continue  # it goes along with its folder
+        if _key(item.dst) != key and _within(_key(item.dst), key) and (root / item.src).is_dir():
             raise InvalidRequest("A folder cannot be moved into itself", {"path": item.dst})
-        items[key] = Item(canonical_rel(root, item.src), posixpath.basename(item.dst))
-    if folder:
-        if not resolve_in_project(root, folder).is_dir():
-            raise NotFound("Folder not found", {"path": folder})
-        folder = canonical_rel(root, folder)
-    placed = [Item(i.src, posixpath.join(folder, i.dst)) for i in items.values()]
-    return [i for i in placed if i.src != i.dst], links
+        items.append(item)
+    if folder and not (root / folder).is_dir():
+        raise NotFound("Folder not found", {"path": folder})
+    # A link inside a selected folder is reported with that folder.
+    return ([i for i in items if i.src != i.dst],
+            [block for key, block in links.items() if not _owner(os.path.dirname(key), found)])
 
 
 def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[str]) -> str | None:
@@ -157,7 +168,7 @@ def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[s
         return "A folder can't replace a file."
     if key in moving:
         return "The file with this name is being moved too."
-    if key in in_use.main_files:
+    if key in in_use.main_files:  # the project's own only, not every file that could be one
         return "It is a main file."
     if key in in_use.unsaved:
         return "It has unsaved edits."
@@ -173,7 +184,7 @@ def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[s
 def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
                     in_use: _InUse) -> tuple[list[Item], frozenset[str], list[Clash]]:
     """(the items that move, the files they replace, the clashes still to be decided)."""
-    choices = {_key(_clean(src)): choice for src, choice in on_clash.items()}
+    choices = {_key(_long_name(root, _clean(src))): choice for src, choice in on_clash.items()}
     moving, wanted = _keys(i.src for i in items), _keys(i.dst for i in items)
     settled: list[Item] = []
     replaced: set[str] = set()
@@ -199,6 +210,8 @@ def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
                     return _key(rel) in wanted | claimed or taken(rel, item.src)
                 free = _free_name(root / item.dst, in_the_way, folder=(root / item.src).is_dir())
                 item = Item(item.src, free.relative_to(root).as_posix())
+                if item.src == item.dst:
+                    continue  # the free name is the one it has
             else:
                 why_not = ("Another selected item has the same name." if second
                            else _why_not_replace(root, item, in_use, moving))
@@ -216,19 +229,24 @@ def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
 
 # ---- Reading the project ----------------------------------------------------------------------
 
-def _files(root: Path) -> list[str]:
-    """Every file of the project, links to files included; what a linked folder holds is left out."""
+def _files(root: Path) -> tuple[frozenset[str], list[str]]:
+    """(every file of the project, every link), hidden folders included. A link to a file is in both; what a
+    linked folder holds is left out."""
     found: list[str] = []
+    links: list[str] = []
 
     def walk(node: TreeNode) -> None:
         for child in node.children or []:
             if child.kind == "dir":
                 walk(child)
-            elif child.kind == "file" or (root / child.path).is_file():
+                continue
+            if child.kind == "link":
+                links.append(child.path)
+            if child.kind == "file" or (root / child.path).is_file():
                 found.append(child.path)
 
     walk(build_tree(root, limit=sys.maxsize)[0])
-    return found
+    return frozenset(found), sorted(links)
 
 
 def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], dict[str, str], list[str], list[str]]:
@@ -273,15 +291,18 @@ def _length(path: Path) -> int:
     return len(str(path).encode("utf-16-le")) // 2  # as Windows counts
 
 
-def _move_blocks(root: Path, by_src: dict[str, Item], moved: dict[str, str], unsaved: frozenset[str]) -> list[Block]:
+def _move_blocks(root: Path, by_src: dict[str, Item], moved: dict[str, str], links: list[str],
+                 unsaved: frozenset[str]) -> list[Block]:
     """What stops the move itself; of the paths that get too long, the longest of each item. `moved`: each moved
-    path with the key in `by_src` of the item that takes it along."""
+    path with the key in `by_src` of the item that takes it along. `links`: every link of the project; one in a
+    moved folder stops it, since paths through the link can't be followed."""
     blocks = [Block("unsaved", path.replace("\\", "/"), False) for path in sorted(unsaved)
               if _owner(_key(path), by_src)]
+    blocks += [Block("link", link, False) for link in links if _owner(_key(link), by_src)]
     longest: dict[str, tuple[int, str]] = {}
     for path, owner in moved.items():
         new = _length(root / moved_path(path, [(by_src[owner].src, by_src[owner].dst)]))
-        if new > MAX_FULL_PATH and new > _length(root / path):
+        if new > MAX_FULL_PATH and new > _length(root / path):  # one that is too long already may keep its length
             longest[owner] = max(longest.get(owner, (0, "")), (new, path))
     return blocks + [Block("path_too_long", path, False) for _, path in longest.values()]
 
@@ -346,7 +367,7 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
     unread: list[str] = []
     styles: list[str] = []
     if moving:
-        files = frozenset(_files(root))
+        files, links = _files(root)
         sources, source_hashes, cloud_only, unread = _read_sources(root, files)
         detected = [c.rel_path for c in detect_roots(root, skip=frozenset(cloud_only))]
         path_plan = plan_updates(sources, files, list(dict.fromkeys(main_files + detected)),
@@ -356,7 +377,7 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
         by_src = {_key(i.src): i for i in moving}
         moved = {path: owner for path in [*(i.src for i in moving), *files] if (owner := _owner(_key(path), by_src))}
         styles = sorted(path for path in moved if path in files and path.lower().endswith(PACKAGE_SUFFIXES))
-        stops = _move_blocks(root, by_src, moved, unsaved)
+        stops = _move_blocks(root, by_src, moved, links, unsaved)
         blocked += stops
         blocked += _update_blocks(root, path_plan.edits, sources, in_use, pending,
                                   _keys(b.path for b in stops if b.code == "unsaved"))

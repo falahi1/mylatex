@@ -1,5 +1,6 @@
 """Planning a file move (spec 3.2 to 3.5, 5.2): what moves, clashes, blocks, path updates and the token."""
 import _winapi
+import ctypes
 from pathlib import Path
 
 import pytest
@@ -42,6 +43,16 @@ def put(root: Path, rel: str, data: bytes = b"x") -> None:
     (root / rel).write_bytes(data)
 
 
+def short_name(path: Path) -> str:
+    """The file's 8.3 name; skips the test where the drive makes none."""
+    buffer = ctypes.create_unicode_buffer(1024)
+    ctypes.windll.kernel32.GetShortPathNameW(str(path), buffer, len(buffer))
+    name = Path(buffer.value).name
+    if "~" not in name:
+        pytest.skip("this drive makes no 8.3 short names")
+    return name
+
+
 def draft(paths, project, rel):
     write_draft(paths, project.id, Draft(rel, "unsaved", None, "utf-8", "lf", "2026-12-23T00:00:00+00:00"))
 
@@ -73,6 +84,32 @@ def test_item_already_there_is_dropped(plan):
     p = plan(("plot.png", "plot.png"))
     assert (p.items, p.clashes, p.blocked, p.paths.edits, p.hashes) == ((), (), (), (), {})
     assert p.token
+
+
+def test_same_source_twice(plan, root):
+    put(root, "ch/one.tex")
+    assert plan(("ch", "figures/ch"), ("CH", "Figures/ch")).items == (Item("ch", "figures/ch"),)
+    for again in ("plot.png", "PLOT.png"):
+        with pytest.raises(InvalidRequest):
+            plan(("plot.png", "figures/a.png"), (again, "figures/b.png"))
+
+
+def test_short_names_mean_the_same_file(plan, conn, root):
+    put(root, "averylongname.tex", b"\\relax")
+    put(root, "averylongfolder/one.tex")
+    put(root, "figures/averylongmain.tex")
+    add_main_file(conn, plan.project.id, "figures/averylongmain.tex")
+    file, folder = short_name(root / "averylongname.tex"), short_name(root / "averylongfolder")
+    long = Item("averylongname.tex", "figures/averylongname.tex")
+    assert plan((file, long.dst), (long.src, long.dst)).items == (long,)
+    assert plan((f"{folder}/one.tex", "figures/one.tex"), ("averylongfolder", "figures/f")).items == (
+        Item("averylongfolder", "figures/f"),)
+    assert plan((long.src, file)).items == ()  # its own other name
+    with pytest.raises(InvalidRequest):
+        plan(("averylongfolder", f"{folder}/x"))
+    main = short_name(root / "figures/averylongmain.tex")
+    clash, = plan(("plot.png", f"figures/{main}")).clashes
+    assert clash.dst == "figures/averylongmain.tex" and not clash.can_replace
 
 
 def test_items_must_share_one_destination_folder(plan, root):
@@ -201,6 +238,13 @@ def test_keep_both_avoids_names_that_are_wanted_or_have_a_draft(plan, paths, roo
     assert p.clashes == ()
 
 
+def test_keep_both_that_ends_at_the_items_own_name_moves_nothing(plan, root):
+    put(root, "a.png")
+    put(root, "a (2).png")
+    p = plan(("a (2).png", "a.png"), on_clash={"a (2).png": "keep_both"})
+    assert (p.items, p.clashes, p.blocked, p.paths.edits) == ((), (), (), ())
+
+
 def test_cannot_replace(plan, conn, paths, root, monkeypatch):
     names = {"main2.tex": "main file", "open.tex": "unsaved edits", "draft.tex": "earlier session",
              "agent.tex": "agent", "cloud.png": "OneDrive"}
@@ -322,6 +366,19 @@ def test_links_blocked(plan, root, tmp_path):
     assert plan(("link/x.png", "figures/x.png")).blocked == (Block("link", "link/x.png", False),)
     p = plan(("plot.png", "link/plot.png"), ("main.tex", "link/main.tex"))
     assert (p.items, p.blocked) == ((), (Block("link", "link", False),))
+
+
+def test_a_folder_holding_a_link_is_blocked(plan, root, tmp_path):
+    put(tmp_path / "outside", "plot.png")
+    inside = ("ch/.git/link", "ch/deep/er/link", "ch/link")
+    for link in (*inside, "elsewhere"):
+        (root / link).parent.mkdir(parents=True, exist_ok=True)
+        _winapi.CreateJunction(str(tmp_path / "outside"), str(root / link))
+    put(root, "ch/a.png")
+    blocked = tuple(Block("link", link, False) for link in inside)
+    assert plan(("ch", "figures/ch")).blocked == blocked
+    assert plan(("ch", "figures/ch"), ("ch/link", "figures/link")).blocked == blocked  # each is named once
+    assert plan(("ch/a.png", "figures/a.png")).blocked == ()
 
 
 # ---- Reading the project ----------------------------------------------------------------------
