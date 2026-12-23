@@ -7,6 +7,7 @@ import logging
 import os
 import threading
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO, Literal
@@ -39,12 +40,12 @@ class UploadResult:
     outcome: Literal["written", "replaced", "skipped"]
 
 
-def _free_name(target: Path) -> Path:
+def _free_name(target: Path, taken: Callable[[Path], bool] = Path.exists) -> Path:
     n = 2
     while True:
         candidate = target.with_name(f"{target.stem} ({n}){target.suffix}")
         validate_name(candidate.name)
-        if not candidate.exists():
+        if not taken(candidate):
             return candidate
         n += 1
 

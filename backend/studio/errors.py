@@ -32,6 +32,14 @@ class BlockChanged(StudioError):
     code, status = "block_changed", 409
 
 
+class MoveChanged(StudioError):
+    code, status = "move_changed", 409
+
+
+class MoveBlocked(StudioError):
+    code, status = "move_blocked", 409
+
+
 class FileTooLarge(StudioError):
     code, status = "file_too_large", 413
 
@@ -62,6 +70,11 @@ class TrashFailed(StudioError):
 
 class FileOperationFailed(StudioError):
     code, status = "file_operation_failed", 500
+
+
+class MoveIncomplete(StudioError):
+    """A failed move could not be undone completely."""
+    code, status = "move_incomplete", 500
 
 
 class DiskFull(StudioError):

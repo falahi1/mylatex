@@ -1,0 +1,359 @@
+"""Moving files and folders inside a project (spec 5.2). `plan_move` works out what would happen and changes nothing.
+
+Paths are project-relative with `/`, and those of a plan are the ones before the move unless said otherwise."""
+import hashlib
+import json
+import os
+import posixpath
+import sqlite3
+import sys
+from collections.abc import Container, Iterable
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import Literal
+
+from studio.agent.changes import Change, _locate, list_pending
+from studio.analysis.refs import (PACKAGE_SUFFIXES, STYLE_SUFFIXES, Edit, PathPlan, Source, apply_edits, moved_path,
+                                  plan_updates)
+from studio.analysis.roots import detect_roots
+from studio.config import AppPaths
+from studio.errors import InvalidRequest, NotFound, StudioError
+from studio.files.cloud import is_cloud_only
+from studio.files.drafts import list_drafts
+from studio.files.ops import TreeNode, build_tree
+from studio.files.pathguard import canonical_rel, resolve_in_project, validate_name
+from studio.files.save import _with_lock_retry, read_text
+from studio.files.upload import _free_name
+from studio.projects.profiles import list_main_files
+from studio.projects.registry import Project
+
+MAX_FULL_PATH = 259  # Windows' MAX_PATH of 260 less its ending null; not every TeX tool handles longer paths
+
+OnClash = Literal["replace", "keep_both", "skip"]
+
+
+@dataclass(frozen=True)
+class Item:
+    src: str
+    dst: str  # the full new path
+
+
+@dataclass(frozen=True)
+class Clash:
+    """An item whose new name is taken and for which the user has not chosen yet."""
+    src: str
+    dst: str
+    can_replace: bool
+    why_not: str | None
+
+
+@dataclass(frozen=True)
+class Block:
+    code: Literal["unsaved", "window_silent", "agent_change", "build", "path_too_long", "link", "read_only"]
+    path: str | None
+    only_updates: bool  # the move itself is possible, without the path updates
+
+
+@dataclass(frozen=True)
+class MovePlan:
+    items: tuple[Item, ...]  # what moves: without skipped items, open clashes and links
+    replaced: frozenset[str]  # the files that give way, as they are spelled on disk
+    clashes: tuple[Clash, ...]
+    blocked: tuple[Block, ...]
+    paths: PathPlan  # offsets are into the text `read_text` gives
+    hashes: dict[str, str]  # of each file to be edited or replaced
+    cloud_only: tuple[str, ...]  # files not searched for paths, because reading would download them
+    moved_styles: tuple[str, ...]  # moved .sty and .cls files: lines that load them are not checked
+    token: str  # stands for all of the above that decides what is written; not for `blocked`
+
+
+@dataclass(frozen=True)
+class _InUse:
+    """Paths the app holds work for, by `_key`."""
+    main_files: frozenset[str]
+    unsaved: frozenset[str]
+    drafts: frozenset[str]
+    agent: frozenset[str]
+
+
+def _key(rel: str) -> str:
+    return os.path.normcase(rel)  # Windows ignores case; also makes every separator the same
+
+
+def _keys(rels: Iterable[str]) -> frozenset[str]:
+    return frozenset(map(_key, rels))
+
+
+def _within(key: str, folder: str) -> bool:
+    """Whether the path is `folder` or below it (both as `_key` gives them)."""
+    return key == folder or key.startswith(folder + os.sep)
+
+
+def _owner(key: str, items: Container[str]) -> str | None:
+    """The one of `items` that takes the path along: itself, or the nearest folder above it (all by `_key`)."""
+    while key and key not in items:
+        key = key.rpartition(os.sep)[0]
+    return key or None
+
+
+# ---- What moves, and where to -----------------------------------------------------------------
+
+def _clean(rel: str) -> str:
+    """The path without `.` and `..`, checked before anything is looked up on disk."""
+    norm = posixpath.normpath(rel.replace("\\", "/"))
+    for part in norm.split("/"):
+        validate_name(part)
+    return norm
+
+
+def _through_link(root: Path, rel: str) -> bool:
+    here = root
+    for part in rel.split("/"):
+        here /= part
+        if here.is_symlink() or here.is_junction():
+            return True
+    return False
+
+
+def _selected(root: Path, wanted: list[Item]) -> tuple[list[Item], list[Block]]:
+    """The items that move, in the spelling on disk, and the links among them, which can't."""
+    cleaned = [Item(_clean(i.src), _clean(i.dst)) for i in wanted]
+    if len({_key(posixpath.dirname(i.dst)) for i in cleaned}) > 1:
+        raise InvalidRequest("Items can only be moved to one folder at a time")
+    folder = posixpath.dirname(cleaned[0].dst) if cleaned else ""
+    if _through_link(root, folder):
+        return [], [Block("link", folder, False)]
+    sources = _keys(i.src for i in cleaned)
+    items: dict[str, Item] = {}
+    links: list[Block] = []
+    for item in cleaned:
+        key = _key(item.src)
+        if key in items or _owner(os.path.dirname(key), sources):
+            continue  # it goes along with its folder
+        if _through_link(root, item.src):
+            links.append(Block("link", item.src, False))
+            continue
+        source = resolve_in_project(root, item.src, must_exist=True)
+        if source.is_dir() and _key(item.dst) != key and _within(_key(item.dst), key):
+            raise InvalidRequest("A folder cannot be moved into itself", {"path": item.dst})
+        items[key] = Item(canonical_rel(root, item.src), posixpath.basename(item.dst))
+    if folder:
+        if not resolve_in_project(root, folder).is_dir():
+            raise NotFound("Folder not found", {"path": folder})
+        folder = canonical_rel(root, folder)
+    placed = [Item(i.src, posixpath.join(folder, i.dst)) for i in items.values()]
+    return [i for i in placed if i.src != i.dst], links
+
+
+def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[str]) -> str | None:
+    """Why the file at the item's new path can't be replaced; None if it can."""
+    target, key = root / item.dst, _key(item.dst)
+    if not os.path.lexists(target):
+        return "A deleted file with this name still has unsaved work."
+    if target.is_dir() or target.is_symlink() or target.is_junction():
+        return "A folder or link can't be replaced."
+    if (root / item.src).is_dir():
+        return "A folder can't replace a file."
+    if key in moving:
+        return "The file with this name is being moved too."
+    if key in in_use.main_files:
+        return "It is a main file."
+    if key in in_use.unsaved:
+        return "It has unsaved edits."
+    if key in in_use.drafts:
+        return "It has unsaved work from an earlier session."
+    if key in in_use.agent:
+        return "It has a change by an agent that is waiting for you."
+    if is_cloud_only(target):  # neither its History entry nor its hash can be made without downloading it
+        return "It is only in OneDrive, not on this computer."
+    return None
+
+
+def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
+                    in_use: _InUse) -> tuple[list[Item], frozenset[str], list[Clash]]:
+    """(the items that move, the files they replace, the clashes still to be decided)."""
+    choices = {_key(_clean(src)): choice for src, choice in on_clash.items()}
+    moving, wanted = _keys(i.src for i in items), _keys(i.dst for i in items)
+    settled: list[Item] = []
+    replaced: set[str] = set()
+    clashes: list[Clash] = []
+    claimed: set[str] = set()  # new names of the items so far
+
+    def taken(dst: str, src: str) -> bool:
+        key, own = _key(dst), _key(src)
+        if key == own:  # only the case of its name changes
+            return False
+        return os.path.lexists(root / dst) or any(
+            _within(held, key) and not _within(held, own) for held in in_use.drafts | in_use.unsaved)
+
+    for item in items:
+        second = _key(item.dst) in claimed
+        if second or taken(item.dst, item.src):
+            choice = choices.get(_key(item.src))
+            if choice == "skip":
+                continue
+            if choice == "keep_both":
+                def in_the_way(path: Path) -> bool:
+                    rel = path.relative_to(root).as_posix()
+                    return _key(rel) in wanted | claimed or taken(rel, item.src)
+                item = Item(item.src, _free_name(root / item.dst, in_the_way).relative_to(root).as_posix())
+            else:
+                why_not = ("Another selected item has the same name." if second
+                           else _why_not_replace(root, item, in_use, moving))
+                if choice is None:
+                    clashes.append(Clash(item.src, item.dst, why_not is None, why_not))
+                    claimed.add(_key(item.dst))
+                    continue
+                if why_not:
+                    raise InvalidRequest(f"{item.dst} can't be replaced. {why_not}", {"path": item.dst})
+                replaced.add(canonical_rel(root, item.dst))
+        claimed.add(_key(item.dst))
+        settled.append(item)
+    return settled, frozenset(replaced), clashes
+
+
+# ---- Reading the project ----------------------------------------------------------------------
+
+def _files(root: Path) -> list[str]:
+    """Every file of the project, links to files included; what a linked folder holds is left out."""
+    found: list[str] = []
+
+    def walk(node: TreeNode) -> None:
+        for child in node.children or []:
+            if child.kind == "dir":
+                walk(child)
+            elif child.kind == "file" or (root / child.path).is_file():
+                found.append(child.path)
+
+    walk(build_tree(root, limit=sys.maxsize)[0])
+    return found
+
+
+def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], dict[str, str], list[str]]:
+    """(texts, their files' hashes, cloud-only files) of the files searched for paths. The text is
+    `read_text(root, path).content`: line ends as LF, no BOM. A file that can't be read as text is left out."""
+    sources: dict[str, Source] = {}
+    hashes: dict[str, str] = {}
+    cloud_only: list[str] = []
+    for rel in files:
+        if not rel.lower().endswith((".tex", *STYLE_SUFFIXES)):
+            continue
+        if is_cloud_only(root / rel):
+            cloud_only.append(rel)
+            continue
+        if (root / rel).is_symlink():
+            continue  # its text belongs to another file
+        try:
+            text = read_text(root, rel)
+        except (StudioError, OSError):
+            continue
+        sources[rel] = Source(text.content, text.encoding)
+        hashes[rel] = text.hash
+    return sources, hashes, sorted(cloud_only)
+
+
+def _hash_file(root: Path, rel: str) -> str:
+    """The same as `hash_bytes` of its content, without holding a large file in memory."""
+    def digest(path: Path) -> str:
+        with open(path, "rb") as f:
+            return hashlib.file_digest(f, "sha256").hexdigest()
+    try:
+        return _with_lock_retry(root / rel, digest, rel)
+    except FileNotFoundError:
+        raise NotFound("File not found", {"path": rel}) from None
+
+
+# ---- Blocks -----------------------------------------------------------------------------------
+
+def _length(path: Path) -> int:
+    return len(str(path).encode("utf-16-le")) // 2  # as Windows counts
+
+
+def _move_blocks(root: Path, by_src: dict[str, Item], moved: dict[str, str], unsaved: frozenset[str]) -> list[Block]:
+    """What stops the move itself; of the paths that get too long, the longest of each item. `moved`: each moved
+    path with the key in `by_src` of the item that takes it along."""
+    blocks = [Block("unsaved", path.replace("\\", "/"), False) for path in sorted(unsaved)
+              if _owner(_key(path), by_src)]
+    longest: dict[str, tuple[int, str]] = {}
+    for path, owner in moved.items():
+        new = _length(root / moved_path(path, [(by_src[owner].src, by_src[owner].dst)]))
+        if new > MAX_FULL_PATH and new > _length(root / path):
+            longest[owner] = max(longest.get(owner, (0, "")), (new, path))
+    return blocks + [Block("path_too_long", path, False) for _, path in longest.values()]
+
+
+def _undo_lost(text: str, edits: list[Edit], change: Change) -> bool:
+    """Whether the agent's block, found in `text` now, would not be found in its place after the edits: one of
+    them is inside it, or makes another line the same as it."""
+    at = _locate(text, change)
+    if at is None:
+        return False  # it can't be undone as it is
+    shifted = at + sum(len(e.new_name) - (e.end - e.start) for e in edits if e.end <= at)
+    return _locate(apply_edits(text, edits), change) != shifted
+
+
+def _update_blocks(root: Path, edits: tuple[Edit, ...], sources: dict[str, Source], in_use: _InUse,
+                   pending: list[Change], moved_unsaved: frozenset[str]) -> list[Block]:
+    """What stops only the path updates. `moved_unsaved`: unsaved files that already stop the move."""
+    by_file: dict[str, list[Edit]] = {}
+    for edit in edits:
+        by_file.setdefault(edit.path, []).append(edit)
+    blocks = []
+    for path, own in by_file.items():
+        key = _key(path)
+        if key in in_use.unsaved | in_use.drafts and key not in moved_unsaved:
+            blocks.append(Block("unsaved", path, True))
+        if any(_key(c.path) == key and _undo_lost(sources[path].text, own, c) for c in pending):
+            blocks.append(Block("agent_change", path, True))
+        if not os.access(root / path, os.W_OK):
+            blocks.append(Block("read_only", path, True))
+    return blocks
+
+
+# ---- The plan ---------------------------------------------------------------------------------
+
+def _token(items: list[Item], replaced: frozenset[str], edits: tuple[Edit, ...], hashes: dict[str, str]) -> str:
+    decided = {"items": sorted((i.src, i.dst) for i in items), "replaced": sorted(replaced),
+               "edits": [asdict(e) for e in edits], "hashes": hashes}
+    return hashlib.sha256(json.dumps(decided, sort_keys=True).encode("ascii")).hexdigest()
+
+
+def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items: list[Item],
+              on_clash: dict[str, OnClash], unsaved: frozenset[str] = frozenset(), silent: bool = False,
+              building: bool = False) -> MovePlan:
+    """What moving `items` would do. `on_clash` holds the user's choices by the item's old path; `unsaved` the
+    paths open windows report, `silent` whether one did not answer, `building` whether a build runs or waits.
+
+    An item with an open clash is left out of the rest of the plan until the user has chosen."""
+    root = Path(project.path).resolve()
+    selected, blocked = _selected(root, items)
+    pending = list_pending(conn, project.id)
+    main_files = [m.rel_path for m in list_main_files(conn, project.id)]
+    in_use = _InUse(_keys(main_files), _keys(unsaved), _keys(d.rel_path for d in list_drafts(paths, project.id)),
+                    _keys(c.path for c in pending))
+    moving, replaced, clashes = _settle_clashes(root, selected, on_clash, in_use)
+    if silent:
+        blocked.append(Block("window_silent", None, False))
+    if building:
+        blocked.append(Block("build", None, False))
+
+    path_plan, hashes = PathPlan((), (), 0), {}
+    cloud_only: list[str] = []
+    styles: list[str] = []
+    if moving:
+        files = frozenset(_files(root))
+        sources, source_hashes, cloud_only = _read_sources(root, files)
+        detected = [c.rel_path for c in detect_roots(root, skip=frozenset(cloud_only))]
+        path_plan = plan_updates(sources, files, list(dict.fromkeys(main_files + detected)),
+                                 [(i.src, i.dst) for i in moving], replaced)
+        hashes = {e.path: source_hashes[e.path] for e in path_plan.edits}
+        hashes.update((path, _hash_file(root, path)) for path in replaced)
+        by_src = {_key(i.src): i for i in moving}
+        moved = {path: owner for path in [*(i.src for i in moving), *files] if (owner := _owner(_key(path), by_src))}
+        styles = sorted(path for path in moved if path in files and path.lower().endswith(PACKAGE_SUFFIXES))
+        stops = _move_blocks(root, by_src, moved, unsaved)
+        blocked += stops
+        blocked += _update_blocks(root, path_plan.edits, sources, in_use, pending,
+                                  _keys(b.path for b in stops if b.code == "unsaved"))
+    return MovePlan(tuple(moving), replaced, tuple(clashes), tuple(blocked), path_plan, hashes, tuple(cloud_only),
+                    tuple(styles), _token(moving, replaced, path_plan.edits, hashes))

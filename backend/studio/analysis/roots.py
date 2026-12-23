@@ -100,14 +100,15 @@ def read_prefix(path: Path) -> str | None:
         return None
 
 
-def detect_roots(project_root: Path) -> list[RootCandidate]:
+def detect_roots(project_root: Path, skip: frozenset[str] = frozenset()) -> list[RootCandidate]:
+    """`skip`: project-relative files not to open."""
     texts: dict[str, str] = {}
     magic_roots: dict[str, str | None] = {}
     from studio.files.cloud import conflict_copies  # here: cloud.py imports this module
     tex_files = _tex_files(project_root)
     copies = {copy for copy, _original in conflict_copies(tex_files)}  # OneDrive's other version of a file is not a second root
     for rel in tex_files:
-        if rel in copies:
+        if rel in copies or rel in skip:
             continue
         text = read_prefix(project_root / rel)
         if text is not None:
