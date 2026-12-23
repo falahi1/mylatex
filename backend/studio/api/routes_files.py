@@ -11,19 +11,20 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import FileResponse, JSONResponse, Response
 
+from studio.api.routes_move import rename_one
 from studio.api.routes_projects import _main_files_changed, live_project
 from studio.api.security import api_router, get_conn
 from studio.errors import FileTooLarge, NotFound
 from studio.files.cloud import conflict_copies
 from studio.files.drafts import Draft, clear_draft, list_drafts, record_project, write_draft
 from studio.files.history import list_entries, read_entry
-from studio.files.ops import TreeNode, build_tree, create_entry, rename_entry, trash_entries
+from studio.files.ops import TreeNode, build_tree, create_entry, trash_entries
 from studio.files.pathguard import canonical_rel, resolve_in_project
 from studio.files.restore import check_drafts
 from studio.files.save import SaveItem, ensure_readable, read_text, save_all, save_text
 from studio.files.textcodec import Encoding, Eol, decode
 from studio.files import upload as uploads
-from studio.projects.profiles import follow_rename, touches_main_file
+from studio.projects.profiles import touches_main_file
 from studio.projects.registry import Project, get_project
 
 router = api_router("/api/v1")
@@ -161,11 +162,7 @@ def create(project: Live, body: CreateBody) -> Response:
 
 @router.post("/projects/{id}/file/rename")
 def rename(project: Live, body: RenameBody, request: Request, conn=Depends(get_conn)) -> Response:
-    root = Path(project.path)
-    src = canonical_rel(root, body.src)  # the stored spelling, read before the rename
-    rename_entry(root, body.src, body.dst)
-    if follow_rename(conn, project.id, src, canonical_rel(root, body.dst)):
-        _main_files_changed(request, project.id)  # every window's main-file menu follows the new path
+    rename_one(request, conn, project, body.src, body.dst)
     return Response(status_code=200)
 
 

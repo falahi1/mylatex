@@ -23,7 +23,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from studio.agent.live import LiveWindows
 from studio.agent.sessions import AgentSessions
-from studio.api import routes_agent, routes_agent_ui, routes_app, routes_builds, routes_files, routes_projects
+from studio.api import (routes_agent, routes_agent_ui, routes_app, routes_builds, routes_files, routes_move,
+                        routes_projects)
 from studio.api.events import EventHub
 from studio.api.security import (
     SESSION_COOKIE,
@@ -285,6 +286,7 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
     app.include_router(routes_agent_ui.router)
     app.include_router(routes_projects.router)
     app.include_router(routes_files.router)
+    app.include_router(routes_move.router)
     app.include_router(routes_builds.router)
     app.include_router(routes_app.router)
     app.state.frontend_dir = frontend_dir

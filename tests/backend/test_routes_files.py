@@ -181,6 +181,8 @@ API_ROUTES = [
     ("GET", "/api/v1/projects/{id}/raw"),
     ("PUT", "/api/v1/projects/{id}/file"),
     ("POST", "/api/v1/projects/{id}/files/save-all"),
+    ("POST", "/api/v1/projects/{id}/files/move/preview"),
+    ("POST", "/api/v1/projects/{id}/files/move"),
     ("PUT", "/api/v1/projects/{id}/upload"),
     ("POST", "/api/v1/projects/{id}/file/create"),
     ("POST", "/api/v1/projects/{id}/file/rename"),
