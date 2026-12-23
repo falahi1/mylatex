@@ -16,7 +16,7 @@ afterEach(() => {
 
 const PREVIEW = "POST /projects/p1/files/move/preview";
 const MOVE = "POST /projects/p1/files/move";
-const nothing: MoveUnchecked = { macro_paths: 0, cloud_only: [], unread: [], moved_styles: [] };
+const nothing: MoveUnchecked = { macro_paths: 0, cloud_only: [], unread: [], moved_styles: [], mentions: [] };
 const preview = (over: Partial<MovePreview> = {}): MovePreview => ({
   items: [{ from: "plot.png", to: "figures/plot.png" }],
   clashes: [],
@@ -166,7 +166,7 @@ const full = preview({
   // The first two are two names on one line.
   edits: [edit, edit, { ...edit, path: "chapters/intro.tex", line: 3 }],
   unfixable: [{ path: "own.cls", line: 7, text: "\\includegraphics{logo}", reason: "Style files are not changed." }],
-  unchecked: { macro_paths: 2, cloud_only: ["old.tex"], unread: ["locked.tex"], moved_styles: ["my.sty"] },
+  unchecked: { macro_paths: 2, cloud_only: ["old.tex"], unread: ["locked.tex"], moved_styles: ["my.sty"], mentions: [{ path: "main.tex", line: 30, text: "\\addplot table {logo.pdf};" }] },
 });
 
 test("the preview dialog lists each line, and what can't be updated or checked", async () => {
@@ -184,7 +184,7 @@ test("the preview dialog lists each line, and what can't be updated or checked",
   expect(broken[0]).toHaveTextContent("own.cls:7");
   expect(broken[0]).toHaveTextContent("Style files are not changed.");
   expect(dialog).toHaveTextContent("Paths built by macros can't be checked.");
-  for (const name of ["old.tex", "locked.tex", "my.sty"]) expect(dialog).toHaveTextContent(name);
+  for (const name of ["old.tex", "locked.tex", "my.sty", "Also named here, not updated: main.tex, line 30."]) expect(dialog).toHaveTextContent(name);
   expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
   // What was said here is not said again.
   await t.press("Move and update");
@@ -204,6 +204,24 @@ test.each([
   await waitFor(() => expect(t.done).toHaveBeenCalled());
   expect(t.sent(MOVE).map((b) => b.update_paths)).toEqual(sent);
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("lines that only name a moved file open no dialog; the notice says where they are, a long list cut", async () => {
+  const mentions = (n: number) => Array.from({ length: n }, (_, i) => ({ path: "main.tex", line: 12 + i, text: "x" }));
+  const unchecked = (n: number) => ({ ...nothing, mentions: mentions(n) });
+  const t = show({ [PREVIEW]: preview({ unchecked: unchecked(1) }), [MOVE]: inTurn(...[1, 5, 7].map((n) => result({ unchecked: unchecked(n) }))) });
+  for (let i = 0; i < 3; i++) {
+    await t.start();
+    await waitFor(() => expect(t.done).toHaveBeenCalledTimes(i + 1));
+  }
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  const five = "main.tex, line 12; main.tex, line 13; main.tex, line 14; main.tex, line 15; main.tex, line 16";
+  expect(notices()).toMatchObject(
+    ["main.tex, line 12", five, `${five}; and 2 more`].map((where) => ({
+      text: `plot.png moved to figures/. Also named here, not updated: ${where}.`,
+      persistent: true,
+    })),
+  );
 });
 
 test("with no line to update there is no Move and update", async () => {
@@ -326,7 +344,8 @@ test("the notice names what could not be checked when the dialog was not needed"
           "plot.png moved to figures/. Paths built by macros can't be checked. " +
           "Not searched for paths, because they are only in OneDrive: old.tex. " +
           "Not searched for paths, because they couldn't be read: locked.tex. " +
-          "Lines that load these moved files aren't checked: my.sty.",
+          "Lines that load these moved files aren't checked: my.sty. " +
+          "Also named here, not updated: main.tex, line 30.",
         persistent: true,
       },
     ]),

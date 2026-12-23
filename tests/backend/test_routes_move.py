@@ -20,7 +20,7 @@ from studio.projects.profiles import add_main_file, list_main_files
 MAIN = b"\\documentclass{article}\n\\begin{document}\n\\input{ch/one}\n\\includegraphics{plot}\n\\end{document}\n"
 ONE = ("ch/one.tex", "parts/one.tex")
 PLOT = ("plot.png", "parts/plot.png")
-NOTHING_UNCHECKED = {"macro_paths": 0, "cloud_only": [], "unread": [], "moved_styles": []}
+NOTHING_UNCHECKED = {"macro_paths": 0, "cloud_only": [], "unread": [], "moved_styles": [], "mentions": []}
 
 
 @pytest.fixture
@@ -117,6 +117,17 @@ def test_move_then_event(client, pid, root, conn, events):
     assert r.json() == {**done, "kept_aside": [], "unchecked": NOTHING_UNCHECKED}
     assert files(root) == {"main.tex": text, "parts/one.tex": b"one\n", "parts/plot.png": b"plot"}
     assert events == [("files.moved", {"project_id": pid, **done})]  # no main file moved
+
+
+def test_line_that_only_names_a_moved_file_is_mentioned(client, pid, root):
+    put(root, "main.tex", MAIN + b"% data/x.dat\n  \\addplot table {data/x.dat};\n")
+    put(root, "data/x.dat")
+    item = ("data/x.dat", "parts/x.dat")
+    p = preview(client, pid, item)
+    want = {**NOTHING_UNCHECKED,
+            "mentions": [{"path": "main.tex", "line": 7, "text": "\\addplot table {data/x.dat};"}]}
+    assert p["edits"] == [] and p["unfixable"] == [] and p["unchecked"] == want
+    assert post_move(client, pid, item, token=p["token"]).json()["unchecked"] == want
 
 
 def test_moved_main_file_publishes_both_events(client, pid, conn, events):

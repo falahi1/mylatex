@@ -5,7 +5,7 @@ import time
 
 import pytest
 
-from studio.analysis.refs import Edit, Source, apply_edits, find_refs, moved_path, plan_updates
+from studio.analysis.refs import Edit, Mention, Source, apply_edits, find_refs, moved_path, plan_updates
 
 
 def plan(texts, moves, extra=(), mains=("main.tex",), replaced=(), encoding="utf-8"):
@@ -69,7 +69,8 @@ def test_escaped_percent_is_not_a_comment():
 @pytest.mark.parametrize("piece", [
     r"\includegraphics[", r"\includegraphics[a]", r"\input{", r"\graphicspath{{a}   ", r"\%", "\\", "%", " ",
     r"\bibliography{a,", r"\input{a}", "\\bibliography{a," * 200 + "}", "\\includegraphics[" * 200 + "]{a}",
-    "\\addbibresource" + " " * 4000 + "}", "\\input ", "\\documentclass[", "\\newcommand" + " " * 60 + "\\input"])
+    "\\addbibresource" + " " * 4000 + "}", "\\input ", "\\documentclass[", "\\newcommand" + " " * 60 + "\\input",
+    r"\begin{verbatim}", r"\verb|a", r"\lstinline{", r"\lstinline[", r"\mintinline{a}{", r"\mintinline[a"])
 def test_long_hostile_lines_are_read_quickly(piece):
     text = "% !TEX root = a" + " " * 200_000 + "b\n" + piece * (400_000 // len(piece))
     start = time.perf_counter()
@@ -656,3 +657,123 @@ def test_file_no_main_reaches():
         ("ch/one.tex", "two"): "x/two",  # found beside the file: stays relative to it
         ("ch/one.tex", "fig/a"): "img/a",  # found from the project root: stays relative to that
         ("ch/one.tex", "refs.bib"): "bib/refs.bib"}, [])
+
+
+# ---- Names compared as Windows does ---------------------------------------------------------------
+
+@pytest.mark.parametrize("moved, other", [("strasse", "straße"), ("straße", "strasse"), ("fi", "ﬁ")])
+def test_names_that_windows_tells_apart_are_two_files(moved, other):
+    texts = {"main.tex": rf"\input{{{other}}}\input{{{moved}}}", f"{moved}.tex": "", f"{other}.tex": ""}
+    assert outcome(texts, [(f"{moved}.tex", f"ch/{moved}.tex")]) == ({("main.tex", moved): f"ch/{moved}"}, [])
+    assert moved_path(f"{other}/a.tex", [(moved, "x")]) == f"{other}/a.tex"
+
+
+@pytest.mark.parametrize("written, name", [("ÉCRAN", "écran"), ("ДОМ", "дом")])
+def test_names_that_differ_only_in_case_are_one_file(written, name):
+    texts = {"main.tex": rf"\input{{{written}}}", f"{name}.tex": ""}
+    assert outcome(texts, [(f"{name}.tex", f"ch/{name}.tex")]) == ({("main.tex", written): f"ch/{name}"}, [])
+
+
+# ---- Text that is only shown ----------------------------------------------------------------------
+
+@pytest.mark.parametrize("shown", [
+    r"\verb|\input{one}|", r"\verb*+\input{one}+", r"\verb|%|", r"\lstinline|\input{one}|",
+    r"\lstinline[language=TeX]!\input{one}!", r"\lstinline{\input{one}}", r"\mintinline{latex}|\input{one}|",
+    r"\mintinline[bgcolor=x]{latex}{\input{one}}",
+    *(rf"\begin{{{e}}}" + "\n% \\input{one}\n\\input{one} one.tex\n" + rf"\end{{{e}}}"
+      for e in ("verbatim", "verbatim*", "Verbatim", "lstlisting", "minted", "comment"))])
+def test_shown_text_is_skipped_and_what_follows_is_read(shown):
+    text = f"a\n{shown} \\input{{one}}\n"
+    got = plan({"main.tex": text}, [("one.tex", "ch/one.tex")], ["one.tex"])
+    assert apply_edits(text, got.edits) == f"a\n{shown} \\input{{ch/one}}\n"
+    assert len(got.edits) == 1 and got.unfixable == () and got.mentions == () and got.macro_paths == 0
+    assert got.edits[0].line == 2 + shown.count("\n")
+
+
+@pytest.mark.parametrize("before", [
+    r"\verb|", "\\verb|\n|", r"\\verb|", r"\verbatiminput", r"\let\old\verb", r"\newcommand{\v}{\verb}",
+    r"\newcommand{\v}{\lstinline[a]}", r"\lstinline{", r"\mintinline{latex}{", r"% \begin{verbatim}" + "\n",
+    r"\begin{verbatim}", r"\begin{verbatim} \end{verbatim*}", r"\begin{itemize}", r"\\begin{comment}"])
+@pytest.mark.parametrize("after", ["", "\n\\end{itemize}"])
+def test_text_that_is_not_closed_is_still_read(before, after):
+    text = f"{before}\\input{{one}}{after}"
+    assert apply_edits(text, plan({"main.tex": text}, [("one.tex", "ch/one.tex")], ["one.tex"]).edits) == (
+        f"{before}\\input{{ch/one}}{after}")
+
+
+def test_begin_and_end_in_definitions_hide_nothing():
+    text = r"\def\b{\begin{verbatim}}\input{one}\def\e{\end{verbatim}}"
+    edits, _ = outcome({"main.tex": text}, [("one.tex", "ch/one.tex")], ["one.tex"])
+    assert edits == {("main.tex", "one"): "ch/one"}
+
+
+@pytest.mark.parametrize("definition", [
+    r"\newenvironment{comment}{\itshape}{}", r"\newtheorem{comment}{Comment}", r"\includecomment{comment}",
+    r"\newtcolorbox[auto counter]{comment}{}", r"\NewDocumentEnvironment{comment}{m}{}{}"])
+def test_comment_environment_of_the_projects_own_is_read(definition):
+    texts = {"main.tex": "\\input{pre}\\begin{comment}\\input{one}\\end{comment}", "pre.tex": definition}
+    assert outcome(texts, [("one.tex", "ch/one.tex")], ["one.tex"]) == ({("main.tex", "one"): "ch/one"}, [])
+
+
+# ---- Mentions -------------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("line", [
+    r"\addplot table {data/x.dat};", r"\addplot table[x=a, y=b] {data/x.dat};", r"\csvreader{data/x.dat}{}{\a}",
+    r"\lstinputlisting{data/x.dat}", r"\import{data/}{x.dat}", r"\addplot table {Data/X.DAT};", r"\foo{./data/x.dat}",
+    r"\foo{../data/x.dat}", r"\foo{\dir/x.dat}", r"\foo{\dir/data/x.dat}", r"\foo{{\dir}/x.dat}", r'\foo{"data/x.dat"}',
+    r'\includegraphics{"data/x.dat"}', "see data/x.dat.", r"file=data/x.dat,", r"\input data/x.dat", r"Data~x.dat"])
+def test_other_line_that_names_a_moved_file_is_mentioned(line):
+    got = plan({"main.tex": f"a\n  {line}\n"}, [("data", "in/data")], ["data/x.dat"])
+    assert got.mentions == (Mention("main.tex", 2, line),)
+    assert got.edits == () and got.unfixable == ()
+
+
+@pytest.mark.parametrize("line", [
+    r"\foo{other/x.dat}", r"\foo{mydata/x.dat}", r"\foo{my-data/x.dat}", r"\foo{/home/data/x.dat}", r"\foo{ax.dat}",
+    r"\foo{a.x.dat}", r"\foo{x.data}", r"\foo{x.dat.bak}", r"\foo{x.dat/y}", r"\foo{data/x}", r"\foo{data}",
+    r"% \foo{data/x.dat}", r"\verb|data/x.dat|", r"\foo{data/y.dat}", r"\foo{\other data/y.dat}"])
+def test_line_that_names_no_moved_file_is_not_mentioned(line):
+    assert plan({"main.tex": line}, [("data/x.dat", "in/x.dat")], ["data/x.dat", "data/y.dat"]).mentions == ()
+
+
+@pytest.mark.parametrize("name", ["plot (2).png", "my data, new.dat", "İ é.dat", "a[1]=b.dat"])
+def test_mentioned_name_may_hold_any_character(name):
+    line = rf"\foo{{my dir/{name}}}"
+    assert plan({"main.tex": line}, [("my dir", "x")], [f"my dir/{name}"]).mentions == (Mention("main.tex", 1, line),)
+
+
+def test_line_already_listed_or_still_right_is_not_mentioned():
+    main = ("\\includegraphics{a.png} \\foo{a.png}\n"  # an edit
+            "\\bibliographystyle{mine} \\foo{mine.bst}\n"  # can't be updated
+            "\\graphicspath{{pics/}}\\includegraphics{b.png}\n"  # still found
+            "\\foo{b.png}\\foo{b.png}\n")  # mentioned once
+    got = plan({"main.tex": main}, [("a.png", "x/a.png"), ("mine.bst", "x/mine.bst"), ("b.png", "pics/b.png")],
+               ["a.png", "mine.bst", "b.png"])
+    assert [e.line for e in got.edits] == [1] and [u.line for u in got.unfixable] == [2]
+    assert got.mentions == (Mention("main.tex", 4, r"\foo{b.png}\foo{b.png}"),)
+
+
+def test_name_that_finds_its_file_after_the_move_is_not_mentioned():
+    texts = {"paper/main.tex": "\\foo{data/x.dat}\n\\foo{x.dat}"}
+    assert plan(texts, [("paper", "old/paper")], ["paper/data/x.dat"], mains=["paper/main.tex"]).mentions == (
+        Mention("paper/main.tex", 2, r"\foo{x.dat}"),)
+    assert plan({"main.tex": r"\foo{x.dat}"}, [("x.dat", "X.dat")], ["x.dat"]).mentions == ()
+
+
+def test_name_of_an_unmoved_file_hides_no_mention():
+    texts = {"main.tex": r"\import{data/}{x.dat}"}
+    assert len(plan(texts, [("data", "in")], ["x.dat", "data/x.dat"]).mentions) == 1
+
+
+def test_replaced_file_mentions_nothing():
+    texts = {"main.tex": "", "a.tex": "", "ch/a.tex": r"\foo{x.dat}"}
+    assert plan(texts, [("a.tex", "ch/a.tex"), ("x.dat", "ch/x.dat")], ["x.dat"], replaced=["ch/a.tex"]).mentions == ()
+
+
+def test_many_moved_files_and_lines_are_searched_quickly():
+    files = [f"data/{i}/x.dat" for i in range(10_000)] + [f"data/{'n' * (i % 60)}{i}.dat" for i in range(10_000)]
+    text = "".join(f"\\foo{{data/{i}.dat}} \\foo{{none/{i}/x.dat}}\n" for i in range(20_000, 40_000))
+    start = time.perf_counter()
+    got = plan({"main.tex": text + r"\foo{data/7/x.dat}"}, [("data", "in")], files)
+    assert time.perf_counter() - start < 5  # files times lines is 400 million
+    assert [m.line for m in got.mentions] == [20_001]

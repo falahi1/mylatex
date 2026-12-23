@@ -1,5 +1,6 @@
 r"""Which `\input`, `\includegraphics` and similar lines a move of files breaks, and their new text (spec 5.3).
 No disk access: the caller gives the texts and the list of files. Paths are project-relative with `/`."""
+import os
 import posixpath
 import re
 from collections.abc import Callable, Iterable
@@ -46,7 +47,19 @@ _UNREAD: dict[str, RefKind] = {
 # One of the commands, or any other escaped character, so that `\\input` and `\%` are read as TeX reads them.
 _COMMAND_RE = re.compile(
     rf"\\(?:({'|'.join([*_COMMANDS, *_UNREAD])}|input@path|documentclass)(?![A-Za-z@])|.)", re.DOTALL)
-_COMMENT_RE = re.compile(r"\\.|%[^\n]*", re.DOTALL)
+# What TeX does not run: comments, and text that is only shown, if it is closed (on the same line for the short forms).
+# A character that may follow the bare command in a definition or in running text is not taken for a delimiter.
+_DELIMITED = r"(?P<{0}>[^\sA-Za-z*{{}}\[\]\\%#])[^\n]{{0,1000}}?(?P={0})"
+_BRACED = r"\{(?:[^{}\n]|\{[^{}\n]{0,1000}\}){0,1000}\}"
+_OPTIONS = r"(?:\[[^\]\n]{0,1000}\])?"
+_HIDDEN_RE = re.compile(
+    rf"%[^\n]*|\\verb\*?{_DELIMITED.format('a')}"
+    rf"|\\lstinline{_OPTIONS}(?:{_DELIMITED.format('b')}|{_BRACED})"
+    rf"|\\mintinline{_OPTIONS}\{{[^{{}}\n]{{0,100}}\}}(?:{_DELIMITED.format('c')}|{_BRACED})"
+    r"|\\begin\{(?P<env>verbatim\*?|Verbatim|lstlisting|minted|comment)\}(?![ \t]*\})|\\.", re.DOTALL)
+# A `comment` environment of the project's own, such as \newtheorem{comment}{Comment}, whose text is not left out.
+_OWN_COMMENT_RE = re.compile(r"\\(?!(?:begin|end|usepackage|RequirePackage|excludecomment)\b)[A-Za-z]+\*?\s*"
+                             r"(?:\[[^\]]{0,200}\]\s*)?\{comment\}")
 
 # A chapter of the subfiles package, compiled on its own, loads the preamble of the file in the brackets.
 _SUBFILES_CLASS_RE = re.compile(r"\\documentclass\s*\[[^\]]*\]\s*\{\s*subfiles\s*\}")
@@ -62,6 +75,15 @@ _FIXED_SUFFIX = {"include": ".tex", "includeonly": ".tex", "bibliography": ".bib
                  "magic_root": ".tex"}
 _LOADS = ("input", "include", "subfile")
 _BIB_KINDS = ("bibliography", "addbibresource", "bibstyle")
+
+_SUFFIX_RE = re.compile(r"\.\w+\b(?![\w/-]|\.\w)")  # the end of a file name
+# What stands before a path: nothing that belongs to a longer name. `macro`: a folder that a macro gives.
+_PATH_START_RE = re.compile(r"(?:^|[^\w./\\-]|(?P<macro>(?:\}|\\[A-Za-z@]+)/))(?P<up>(?:\.\.?/)*)\Z")
+
+
+def _key(path: str) -> str:
+    """Equal for two paths that Windows takes for the same; each character stays in its place."""
+    return os.path.normcase(path).replace("\\", "/")
 
 
 @dataclass(frozen=True)
@@ -100,16 +122,40 @@ class Unfixable:
 
 
 @dataclass(frozen=True)
+class Mention:
+    """A line that names a moved file in a way that is not understood, so nothing is known of what becomes of it."""
+    path: str
+    line: int
+    text: str
+
+
+@dataclass(frozen=True)
 class PathPlan:
     edits: tuple[Edit, ...]
     unfixable: tuple[Unfixable, ...]
     macro_paths: int  # names and commands that could not be checked
+    mentions: tuple[Mention, ...] = ()  # lines not listed above
 
 
 # ---- Finding references -----------------------------------------------------------------------
 
-def _blank_comments(text: str) -> str:
-    return _COMMENT_RE.sub(lambda m: m[0] if m[0][0] == "\\" else " " * len(m[0]), text)
+def _blank_hidden(text: str, own_comment: bool = False) -> str:
+    """The text with spaces for all that TeX does not run. `own_comment`: `comment` is an ordinary environment here."""
+    out, at, copied = [], 0, 0
+    not_closed = {"comment"} if own_comment else set()
+    while m := _HIDDEN_RE.search(text, at):
+        at = m.end()
+        if env := m["env"]:
+            end = -1 if env in not_closed else text.find(f"\\end{{{env}}}", at)
+            if end == -1:
+                not_closed.add(env)
+                continue
+            at = end
+        elif m[0][0] == "\\" and len(m[0]) == 2:
+            continue
+        out += [text[copied:m.start()], re.sub(r"[^\n]", " ", text[m.start():at])]
+        copied = at
+    return "".join([*out, text[copied:]])
 
 
 def _names(kind: RefKind, m: re.Match[str]) -> Iterable[tuple[str, int]]:
@@ -153,13 +199,15 @@ def _match(pattern: re.Pattern[str], text: str, at: int) -> re.Match[str] | None
     return None
 
 
-def find_refs(text: str) -> list[Ref]:
-    """Every reference in `text`, in order. Comments are blanked, not removed, so positions hold."""
+def find_refs(text: str, blanked: str | None = None) -> list[Ref]:
+    """Every reference in `text`, in order. Comments and shown text are blanked, not removed, so positions hold;
+    `blanked` is the text after that, if the caller has it."""
     found: dict[int, tuple[RefKind, str, bool]] = {}  # by position: nested commands can share one argument
     if magic := _magic_root(text):
         found[magic[0]] = ("magic_root", *magic[1:])
     argument = range(0)
-    blanked = _blank_comments(text)
+    if blanked is None:
+        blanked = _blank_hidden(text)
     for command in _COMMAND_RE.finditer(blanked):
         at = command.start()
         if command[1] is None or at in argument:
@@ -196,13 +244,13 @@ def find_refs(text: str) -> list[Ref]:
 # ---- Moving paths -----------------------------------------------------------------------------
 
 def _move_map(moves: Iterable[tuple[str, str]]) -> dict[str, str]:
-    return {old.casefold(): new for old, new in moves}
+    return {_key(old): new for old, new in moves}
 
 
 def _moved(path: str, moves: dict[str, str]) -> str:
     parts = path.split("/")
     for n in range(len(parts), 0, -1):
-        new = moves.get("/".join(parts[:n]).casefold())
+        new = moves.get(_key("/".join(parts[:n])))
         if new is not None:
             return "/".join([new, *parts[n:]])
     return path
@@ -217,7 +265,7 @@ def moved_path(path: str, moves: list[tuple[str, str]]) -> str:
 
 @dataclass(frozen=True)
 class _Tree:
-    """The project's files and folders by case-folded path; the values are in the disk's case."""
+    """The project's files and folders by `_key`; the values are in the disk's case."""
     files: dict[str, str]
     folders: dict[str, str]
 
@@ -248,12 +296,12 @@ class _Context:
 
 
 def _tree(files: Iterable[str], folders: Iterable[str] = ()) -> _Tree:
-    by_key = {f.casefold(): f for f in files}
-    dirs = {"": "", **{d.casefold(): d for d in folders}}
+    by_key = {_key(f): f for f in files}
+    dirs = {"": "", **{_key(d): d for d in folders}}
     for f in by_key.values():
         d = posixpath.dirname(f)
-        while d.casefold() not in dirs:
-            dirs[d.casefold()] = d
+        while (key := _key(d)) not in dirs:
+            dirs[key] = d
             d = posixpath.dirname(d)
     return _Tree(by_key, dirs)
 
@@ -286,7 +334,7 @@ def _lookup(view: _View, kind: RefKind, name: str) -> _Hit | None:
         tries = product(places, suffixes)
     for (folder, full), suffix in tries:
         path = posixpath.normpath(posixpath.join(folder, full + suffix))
-        hit = known.get("" if path == "." else path.casefold())
+        hit = known.get("" if path == "." else _key(path))
         if hit is not None:
             return _Hit(hit, suffix, folder != view.folder)
     return None
@@ -317,7 +365,7 @@ def _reach(main: str, packages: list[str], view: _View, refs: dict[str, list[Ref
             if ref.kind in _LOADS and (near := _lookup(own, ref.kind, ref.name)) and not near.from_root:
                 beside = beside or near != _lookup(view, ref.kind, ref.name)
             if ref.kind in _LOADS and (hit := _lookup(view, ref.kind, ref.name)):
-                path = by_key.get(hit.path.casefold())
+                path = by_key.get(_key(hit.path))
                 if path is None:
                     all_read = False
                 elif path not in reached:
@@ -373,10 +421,10 @@ def _plan_ref(ref: Ref, path: str, encoding: str, contexts: list[_Context], move
     wanted = []
     for context in contexts:
         if hit := _lookup(context.before, ref.kind, ref.name):
-            wanted.append((context, hit, hit.path if hit.path.casefold() in gone else _moved(hit.path, moves)))
+            wanted.append((context, hit, hit.path if _key(hit.path) in gone else _moved(hit.path, moves)))
 
     def works(name: str) -> bool:
-        return all((found := _lookup(context.after, ref.kind, name)) and found.path.casefold() == want.casefold()
+        return all((found := _lookup(context.after, ref.kind, name)) and _key(found.path) == _key(want)
                    for context, _, want in wanted)
 
     if works(ref.name):  # also when no main file found it before: it was already broken
@@ -398,7 +446,7 @@ def _contexts(refs: dict[str, list[Ref]], unclear: set[str], mains: list[str], b
     """For each source, the main files that reach it; a file none reaches is looked up from its own folder.
     `unclear` are the sources that load files in a way that is not followed.
     Every main file is taken to load every .sty and .cls file, and their image folders count for every source."""
-    by_key = {path.casefold(): path for path in refs}
+    by_key = {_key(path): path for path in refs}
     used_by: dict[str, list[_Context]] = {path: [] for path in refs}
     packages = [path for path in refs if path.lower().endswith(PACKAGE_SUFFIXES)]
 
@@ -409,7 +457,7 @@ def _contexts(refs: dict[str, list[Ref]], unclear: set[str], mains: list[str], b
         return _View(tree, posixpath.dirname(start), from_main)
 
     from_mains: list[tuple[str, str, Ref]] = []
-    for main in dict.fromkeys(by_key[m.casefold()] for m in mains if m.casefold() in by_key):
+    for main in dict.fromkeys(by_key[_key(m)] for m in mains if _key(m) in by_key):
         reached, all_read = _reach(main, packages, view(before, main, True), refs, by_key)
         context = _Context(view(before, main, True), view(after, _moved(main, moves), True),
                            image_folders(main, reached), frozenset(reached),
@@ -432,13 +480,15 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
                  replaced: frozenset[str]) -> PathPlan:
     """The references that `moves` breaks: those that found a project file and would now find another, or none.
     `replaced` holds the destinations whose old file goes; a line naming one of those is meant to find the new
-    file, so it is left out."""
+    file, so it is left out. Lines that name a moved file in another way are mentioned."""
     move_map = _move_map(moves)
-    gone = {path.casefold() for path in replaced}
+    gone = {_key(path) for path in replaced}
     before = _tree(files)
-    after = _tree((_moved(f, move_map) for f in files if f.casefold() not in gone),
+    after = _tree((_moved(f, move_map) for f in files if _key(f) not in gone),
                   (_moved(d, move_map) for d in before.folders.values()))  # a folder left empty still exists
-    every = {path: find_refs(sources[path].text) for path in sorted(sources)}
+    own_comment = any(_OWN_COMMENT_RE.search(source.text) for source in sources.values())
+    blanked = {path: _blank_hidden(sources[path].text, own_comment) for path in sorted(sources)}
+    every = {path: find_refs(sources[path].text, blanked[path]) for path in blanked}
     refs = {path: [ref for ref in found if not _uncheckable(ref)] for path, found in every.items()}
     unclear = {path for path, found in every.items() if any(r.kind in _LOADS and _uncheckable(r) for r in found)}
     contexts = _contexts(refs, unclear, mains, before, after, move_map)
@@ -447,13 +497,13 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
     includes: dict[str, list[tuple[str, Ref]]] = {}
     for path, found in refs.items():
         for ref in found:
-            if ref.kind == "include" and path.casefold() not in gone:
+            if ref.kind == "include" and _key(path) not in gone:
                 includes.setdefault(_without_tex(ref.name), []).append((path, ref))
 
-    texts = {path.casefold() for path in sources}
+    texts = {_key(path) for path in sources}
     unread = {path for path in before.files if path not in texts}
     all_seen = (all(c.all_seen for used_by in contexts.values() for c in used_by)
-                and unread.isdisjoint(m.casefold() for m in mains)
+                and unread.isdisjoint(_key(m) for m in mains)
                 and not any(path.endswith(PACKAGE_SUFFIXES) for path in unread))
     matched: dict[tuple[str, frozenset[int] | None], set[tuple[str | None, str | None]]] = {}
 
@@ -509,14 +559,18 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
 
     edits: list[Edit] = []
     unfixable: list[Unfixable] = []
+    mentions: list[Mention] = []
+    names_moved = _moved_finder(files, move_map)
     for path, found in refs.items():
-        if path.casefold() in gone:
+        if _key(path) in gone:
             continue  # this file is replaced, and its lines go with it
         text = sources[path].text
+        listed: set[int] = set()
         for line, group in groupby(found, key=lambda ref: ref.line):
             planned = [(ref, *results[path, ref.start]) for ref in group]
             if not any(new or reason for _, new, reason in planned):
                 continue
+            listed.add(line)
             start = text.rfind("\n", 0, planned[0][0].start) + 1
             end = text.find("\n", start)
             whole = text[start:end if end != -1 else len(text)]
@@ -526,8 +580,47 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
                       for ref, new, _ in planned if new]
             unfixable += [Unfixable(path, line, before_line, reason)
                           for reason in dict.fromkeys(reason for _, _, reason in planned if reason)]
+        others = _replace_spans(blanked[path], [(r.start, r.end, " " * (r.end - r.start)) for r in found])
+        named = [n for n, line in enumerate(others.split("\n"))
+                 if n + 1 not in listed and names_moved(line, contexts[path])]
+        if named:
+            lines = text.split("\n")
+            mentions += [Mention(path, n + 1, lines[n].strip()) for n in named]
     return PathPlan(tuple(edits), tuple(unfixable),
-                    sum(len(found) - len(refs[path]) for path, found in every.items()))
+                    sum(len(found) - len(refs[path]) for path, found in every.items()), tuple(mentions))
+
+
+def _moved_finder(files: Iterable[str], moves: dict[str, str]) -> Callable[[str, list[_Context]], bool]:
+    """A function telling whether a line names a moved file, by its name with extension and any folders before it, in
+    a way that finds it no more. It looks up each possible length of a name, so its time does not grow with the
+    number of files."""
+    moved = {key for f in files if (key := _key(f)) != _key(_moved(f, moves))}
+    endings: set[str] = set()  # of the moved paths, each from the start of a name on
+    lengths: dict[str, set[int]] = {}  # by extension
+    for path in moved:
+        if suffix := posixpath.splitext(path)[1]:
+            parts = path.split("/")
+            own = {"/".join(parts[n:]) for n in range(len(parts))}
+            endings |= own
+            lengths.setdefault(suffix, set()).update(map(len, own))
+
+    def still_found(name: str, contexts: list[_Context]) -> bool:
+        hits = [(c, hit) for c in contexts if (hit := _lookup(c.before, "other", name)) and _key(hit.path) in moved]
+        return bool(hits) and all((now := _lookup(c.after, "other", name)) and
+                                  _key(now.path) == _key(_moved(hit.path, moves)) for c, hit in hits)
+
+    def names_moved(line: str, contexts: list[_Context]) -> bool:
+        key = None
+        for m in _SUFFIX_RE.finditer(line):
+            for length in lengths.get(_key(m[0]), ()):
+                key = key or _key(line)
+                at = m.end() - length
+                if at >= 0 and key[at:m.end()] in endings and (
+                        start := _PATH_START_RE.search(line, max(0, at - _LOOK_BACK), at)):
+                    if start["macro"] or not still_found(line[start.start("up"):m.end()], contexts):
+                        return True
+        return False
+    return names_moved
 
 
 def _replace_spans(text: str, changes: list[tuple[int, int, str]]) -> str:

@@ -103,6 +103,8 @@ export interface MoveUnchecked {
   cloud_only: string[];
   unread: string[];
   moved_styles: string[];
+  /** Other lines that name a moved file. */
+  mentions: { path: string; line: number; text: string }[];
 }
 
 export interface MoveBlock {

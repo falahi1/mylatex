@@ -49,12 +49,22 @@ function blockText({ code, path, only_updates }: MoveBlock, verb: Verb): string 
   }
 }
 
+/** So many lines are named; the rest are counted. */
+const MAX_MENTIONS = 5;
+
+function mentionsText(mentions: MoveUnchecked["mentions"]): string {
+  const where = mentions.slice(0, MAX_MENTIONS).map((m) => `${m.path}, line ${m.line}`);
+  if (mentions.length > MAX_MENTIONS) where.push(`and ${mentions.length - MAX_MENTIONS} more`);
+  return `Also named here, not updated: ${where.join("; ")}.`;
+}
+
 function uncheckedTexts(u: MoveUnchecked): string[] {
   return [
     u.macro_paths > 0 && "Paths built by macros can't be checked.",
     u.cloud_only.length > 0 && `Not searched for paths, because they are only in OneDrive: ${u.cloud_only.join(", ")}.`,
     u.unread.length > 0 && `Not searched for paths, because they couldn't be read: ${u.unread.join(", ")}.`,
     u.moved_styles.length > 0 && `Lines that load these moved files aren't checked: ${u.moved_styles.join(", ")}.`,
+    u.mentions.length > 0 && mentionsText(u.mentions),
   ].filter((t) => t !== false);
 }
 
@@ -62,7 +72,7 @@ function uncheckedTexts(u: MoveUnchecked): string[] {
 function tellResult({ kept_aside, unchecked }: MoveResult, done: string, always: boolean, toldBefore: boolean) {
   const texts = toldBefore ? [] : uncheckedTexts(unchecked);
   if (!always && !texts.length && !kept_aside.length) return;
-  const namesFiles = !toldBefore && [unchecked.cloud_only, unchecked.unread, unchecked.moved_styles].some((l) => l.length > 0);
+  const namesFiles = !toldBefore && [unchecked.cloud_only, unchecked.unread, unchecked.moved_styles, unchecked.mentions].some((l) => l.length > 0);
   notify({
     text: [done, ...texts].join(" "),
     details: kept_aside.length

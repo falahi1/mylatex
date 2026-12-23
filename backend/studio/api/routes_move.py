@@ -74,11 +74,18 @@ class UnfixableOut(BaseModel):
     reason: str
 
 
+class MentionOut(BaseModel):
+    path: str
+    line: int
+    text: str
+
+
 class UncheckedOut(BaseModel):
     macro_paths: int
     cloud_only: list[str]
     unread: list[str]
     moved_styles: list[str]
+    mentions: list[MentionOut]
 
 
 class BlockOut(BaseModel):
@@ -116,7 +123,8 @@ class MoveOut(BaseModel):
 
 def _unchecked(plan: MovePlan) -> UncheckedOut:
     return UncheckedOut(macro_paths=plan.paths.macro_paths, cloud_only=list(plan.cloud_only),
-                        unread=list(plan.unread), moved_styles=list(plan.moved_styles))
+                        unread=list(plan.unread), moved_styles=list(plan.moved_styles),
+                        mentions=[MentionOut(**asdict(m)) for m in plan.paths.mentions])
 
 
 def _items(body: PreviewBody) -> list[Item]:

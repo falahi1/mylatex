@@ -93,7 +93,7 @@ test("file tree: a refused New folder says so", async () => {
 const PREVIEW = "POST /projects/p1/files/move/preview";
 const MOVE = "POST /projects/p1/files/move";
 type Items = { items: { from: string; to: string }[] };
-const nothing = { macro_paths: 0, cloud_only: [], unread: [], moved_styles: [] };
+const nothing = { macro_paths: 0, cloud_only: [], unread: [], moved_styles: [], mentions: [] };
 /** The backend's answers to a move that has nothing to ask; `over` changes the preview. */
 const moveRoutes = (over: Record<string, unknown> = {}) => ({
   [PREVIEW]: (b: unknown) => ({ items: (b as Items).items, clashes: [], edits: [], unfixable: [], unchecked: nothing, blocked: [], token: "t", ...over }),
