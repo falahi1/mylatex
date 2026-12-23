@@ -1,0 +1,277 @@
+import time
+
+import pytest
+
+from studio.analysis.refs import Edit, Source, apply_edits, find_refs, moved_path, plan_updates
+
+
+def plan(texts, moves, extra=(), mains=("main.tex",), replaced=(), encoding="utf-8"):
+    """The plan for a project of `texts` (path: source) and `extra` files without a source."""
+    sources = {path: Source(text, encoding) for path, text in texts.items()}
+    files = frozenset(texts) | frozenset(extra)
+    return plan_updates(sources, files, list(mains), list(moves), frozenset(replaced))
+
+
+def outcome(texts, moves, extra=(), **kw):
+    """({(path, name before): new name}, [reason])"""
+    got = plan(texts, moves, extra, **kw)
+    edits = {(e.path, texts[e.path][e.start:e.end]): e.new_name for e in got.edits}
+    assert len(edits) == len(got.edits)
+    return edits, [u.reason for u in got.unfixable]
+
+
+# ---- find_refs --------------------------------------------------------------------------------
+
+def test_find_refs_kinds_names_and_spans():
+    text = ("% !TEX root = ../main.tex\n"
+            "\\input{ one }\\include{two}\\subfile{three}\n"
+            "\\graphicspath{{a/} {b/}}\n"
+            "\\includegraphics*[width=1cm][x]{plot}\n"
+            "\\bibliography{r1, % not, these\n r2}\n"
+            "\\addbibresource[label=x]{r3.bib}\\bibliographystyle{mine}\n")
+    refs = find_refs(text)
+    assert [(r.kind, r.name, r.line) for r in refs] == [
+        ("magic_root", "../main.tex", 1), ("input", "one", 2), ("include", "two", 2), ("subfile", "three", 2),
+        ("graphicspath", "a/", 3), ("graphicspath", "b/", 3), ("graphics", "plot", 4),
+        ("bibliography", "r1", 5), ("bibliography", "r2", 6), ("addbibresource", "r3.bib", 7),
+        ("bibstyle", "mine", 7)]
+    assert all(text[r.start:r.end] == r.name for r in refs)
+
+
+def test_find_refs_skips_empty_names_other_commands_and_escaped_backslashes():
+    assert find_refs(r"\input{} \bibliography{,} \inputs{a} \\input{b} \includeonly{c}") == []
+
+
+def test_find_refs_reads_each_name_once_when_commands_are_nested():
+    text = r"\includegraphics[\includegraphics[a]{plot} \input{a\input{b} \input{c}"
+    assert [(r.kind, r.name) for r in find_refs(text)] == [
+        ("graphics", "plot"), ("input", r"a\input{b"), ("input", "c")]
+
+
+def test_only_the_first_magic_root_near_the_top_counts():
+    assert [r.name for r in find_refs("% !TeX root = a.tex\n% !TeX root = b.tex\n")] == ["a.tex"]
+    assert find_refs("\n" * 20 + "% !TeX root = a.tex\n") == []
+
+
+def test_commented_reference_ignored():
+    texts = {"main.tex": "% \\input{one}\n\\\\% \\input{one}\n"}
+    assert outcome(texts, [("one.tex", "ch/one.tex")], ["one.tex"]) == ({}, [])
+
+
+def test_escaped_percent_is_not_a_comment():
+    texts = {"main.tex": "5\\% \\input{one}"}
+    assert outcome(texts, [("one.tex", "ch/one.tex")], ["one.tex"]) == ({("main.tex", "one"): "ch/one"}, [])
+
+
+@pytest.mark.parametrize("piece", [
+    r"\includegraphics[", r"\includegraphics[a]", r"\input{", r"\graphicspath{{a}   ", r"\%", "\\", "%", " ",
+    r"\bibliography{a,", r"\input{a}", "\\bibliography{a," * 200 + "}", "\\includegraphics[" * 200 + "]{a}"])
+def test_long_hostile_lines_are_read_quickly(piece):
+    text = "% !TEX root = a" + " " * 200_000 + "b\n" + piece * (400_000 // len(piece))
+    start = time.perf_counter()
+    find_refs(text)
+    assert time.perf_counter() - start < 10  # a scan that grows with the square of the length takes minutes
+
+
+# ---- moved_path and apply_edits ---------------------------------------------------------------
+
+@pytest.mark.parametrize("path, want", [
+    ("figures/a/b.png", "img/a/b.png"), ("Figures/b.png", "img/b.png"), ("figures", "img"),
+    ("figures2/b.png", "figures2/b.png"), ("one.tex", "ch/one.tex"), ("other.tex", "other.tex")])
+def test_moved_path(path, want):
+    assert moved_path(path, [("figures", "img"), ("one.tex", "ch/one.tex")]) == want
+
+
+def test_apply_edits_changes_only_the_names():
+    text = "a\n  \\input{one} é \\includegraphics[width=1cm]{plot} % one plot\nb\n"
+    moves = [("one.tex", "ch/one.tex"), ("plot.png", "fig/plot.png")]
+    got = plan({"main.tex": text}, moves, ["one.tex", "plot.png"])
+    after = "\\input{ch/one} é \\includegraphics[width=1cm]{fig/plot} % one plot"
+    assert apply_edits(text, list(reversed(got.edits))) == f"a\n  {after}\nb\n"
+    assert got.edits[0] == Edit("main.tex", 2, text.split("\n")[1].strip(), after, 11, 14, "ch/one")
+    assert got.edits[1].after == after
+
+
+# ---- plan_updates -----------------------------------------------------------------------------
+
+@pytest.mark.parametrize("src, files, moves, want", [
+    (r"\includegraphics[width=1cm]{plot}", ["plot.png"], [("plot.png", "figures/plot.png")], "figures/plot"),
+    (r"\includegraphics{plot.png}", ["plot.png"], [("plot.png", "figures/plot.png")], "figures/plot.png"),
+    (r"\includegraphics{Figures/Plot}", ["figures/plot.png"], [("figures", "img")], "img/plot"),
+    (r"\input{ch/one}", ["ch/one.tex"], [("ch", "parts/ch")], "parts/ch/one"),
+    (r"\include{one}", ["one.tex"], [("one.tex", "ch/one.tex")], "ch/one"),
+    (r"\bibliography{a,refs}", ["a.bib", "refs.bib"], [("refs.bib", "bib/refs.bib")], "bib/refs"),
+    (r"\addbibresource{refs.bib}", ["refs.bib"], [("refs.bib", "bib/refs.bib")], "bib/refs.bib"),
+    (r"\input{one}", ["one.tex"], [("one.tex", "one.txt")], "one.txt"),
+    (r"\includegraphics{my plot}", ["my plot.png"], [("my plot.png", "my figs/my plot.png")], "my figs/my plot"),
+])
+def test_reference_from_main_is_updated(src, files, moves, want):
+    got = plan({"main.tex": src}, moves, files)
+    assert [e.new_name for e in got.edits] == [want]
+    assert got.unfixable == () and got.macro_paths == 0
+
+
+def test_nothing_to_do_for_other_files_broken_names_and_case_only_renames():
+    texts = {"main.tex": r"\input{one}\input{missing}\includegraphics{plot}"}
+    assert outcome(texts, [("plot.png", "Plot.png"), ("x.txt", "missing.txt")],
+                   ["one.tex", "plot.png", "x.txt"]) == ({}, [])
+
+
+def test_moved_chapter_keeps_its_own_inputs():
+    texts = {"main.tex": r"\input{ch/one}", "ch/one.tex": r"\input{ch/two}", "ch/two.tex": ""}
+    assert outcome(texts, [("ch/one.tex", "parts/one.tex")]) == ({("main.tex", "ch/one"): "parts/one"}, [])
+
+
+def test_moved_main_file_updates_what_it_names():
+    texts = {"main.tex": r"\input{ch/one}\includegraphics{fig/a}\addbibresource{refs.bib}\bibliography{refs}"
+                         r"\bibliographystyle{mine}\bibliographystyle{plain}", "ch/one.tex": ""}
+    edits, reasons = outcome(texts, [("main.tex", "src/main.tex")], ["fig/a.png", "refs.bib", "mine.bst"])
+    assert edits == {("main.tex", "refs.bib"): "../refs.bib"}
+    assert len(reasons) == 2 and "BibTeX" in reasons[0] and ".bst" in reasons[1]
+
+
+def test_name_starting_with_a_dot_is_found_from_the_main_folder_only():
+    # kpathsea and MiKTeX do not search TEXINPUTS for ./x or ../x, so the project root does not help here.
+    texts = {"main.tex": r"\graphicspath{{./fig/}}\input{./ch/one}\includegraphics{a}", "ch/one.tex": ""}
+    assert outcome(texts, [("main.tex", "src/main.tex")], ["fig/a.png"]) == (
+        {("main.tex", "./fig/"): "../fig/", ("main.tex", "./ch/one"): "../ch/one"}, [])
+
+
+def test_main_in_subfolder_target_outside():
+    texts = {"src/main.tex": r"\input{one}", "src/one.tex": ""}
+    moves = [("src/one.tex", "shared/one.tex")]
+    assert outcome(texts, moves, mains=["src/main.tex"]) == ({("src/main.tex", "one"): "../shared/one"}, [])
+    texts["src/main.tex"] = r"\include{one}"
+    assert outcome(texts, moves, mains=["src/main.tex"]) == ({("src/main.tex", "one"): "shared/one"}, [])
+
+
+def test_graphicspath_entry_follows_its_folder():
+    texts = {"main.tex": r"\graphicspath{{figures/}}\includegraphics{plot}"}
+    assert outcome(texts, [("figures", "assets/figures")], ["figures/plot.png"]) == (
+        {("main.tex", "figures/"): "assets/figures/"}, [])
+
+
+def test_image_moved_out_of_graphicspath_folder():
+    texts = {"main.tex": r"\graphicspath{{figures/}}\includegraphics{plot}"}
+    for others in ([], ["figures/b.png"]):  # the entry stays, even when its folder is left empty
+        assert outcome(texts, [("figures/plot.png", "old/plot.png")], ["figures/plot.png", *others]) == (
+            {("main.tex", "plot"): "old/plot"}, [])
+
+
+def test_magic_root_is_relative_to_its_own_file():
+    texts = {"main.tex": r"\input{ch/one}", "ch/one.tex": "% !TEX root = ../main.tex\n"}
+    assert outcome(texts, [("ch/one.tex", "parts/deep/one.tex")]) == (
+        {("main.tex", "ch/one"): "parts/deep/one", ("ch/one.tex", "../main.tex"): "../../main.tex"}, [])
+
+
+def test_magic_root_with_a_backslash_is_a_path():
+    texts = {"main.tex": "", "ch/one.tex": "% !TEX root = ..\\main\n"}
+    assert outcome(texts, [("main.tex", "a & b/main.tex")]) == (
+        {("ch/one.tex", "..\\main"): "../a & b/main"}, [])  # a comment: TeX never reads the &
+
+
+def test_other_file_would_be_found():
+    texts = {"main.tex": r"\includegraphics{plot}"}
+    assert outcome(texts, [("plot.pdf", "figures/plot.pdf")], ["plot.pdf", "plot.png"]) == (
+        {("main.tex", "plot"): "figures/plot"}, [])
+
+
+def test_extension_written_out_when_the_short_name_is_ambiguous():
+    texts = {"main.tex": r"\includegraphics{plot}"}
+    assert outcome(texts, [("plot.png", "figures/plot.png")], ["plot.png", "figures/plot.pdf"]) == (
+        {("main.tex", "plot"): "figures/plot.png"}, [])
+
+
+def test_replaced_file_is_not_listed():
+    texts = {"main.tex": r"\includegraphics{figures/plot}\includegraphics{new/plot}"}
+    assert outcome(texts, [("new/plot.png", "figures/plot.png")], ["new/plot.png", "figures/plot.png"],
+                   replaced=["figures/plot.png"]) == ({("main.tex", "new/plot"): "figures/plot"}, [])
+
+
+def test_lines_of_a_replaced_file_are_not_listed():
+    texts = {"main.tex": r"\input{one}", "one.tex": r"\includegraphics{plot}", "new/one.tex": ""}
+    assert outcome(texts, [("new/one.tex", "one.tex"), ("plot.png", "fig/plot.png")], ["plot.png"],
+                   replaced=["one.tex"]) == ({}, [])
+
+
+def test_two_mains_needing_different_text_is_unfixable():
+    texts = {"a/main.tex": r"\input{shared/pre}", "b/main.tex": r"\input{shared/pre}",
+             "shared/pre.tex": r"\includegraphics{plot}"}
+    edits, reasons = outcome(texts, [("a/plot.png", "a/fig/plot.png")], ["a/plot.png", "b/plot.png"],
+                             mains=["a/main.tex", "b/main.tex"])
+    assert edits == {} and len(reasons) == 1 and "main files" in reasons[0]
+
+
+def test_two_mains_agreeing_is_one_edit():
+    texts = {"main.tex": r"\input{shared/pre}", "src/main.tex": r"\input{shared/pre}",
+             "shared/pre.tex": r"\includegraphics{fig/a}"}
+    assert outcome(texts, [("fig", "img")], ["fig/a.png"], mains=["src/main.tex", "main.tex"]) == (
+        {("shared/pre.tex", "fig/a"): "img/a"}, [])
+
+
+@pytest.mark.parametrize("char", list("%#$&~^{}"))
+def test_special_characters_unfixable(char):
+    texts = {"main.tex": r"\includegraphics{plot}"}
+    edits, reasons = outcome(texts, [("plot.png", f"a{char}b/plot.png")], ["plot.png"])
+    assert edits == {} and len(reasons) == 1 and char in reasons[0]
+
+
+@pytest.mark.parametrize("folder", ["my bib", "a,b"])
+def test_space_or_comma_in_bibliography_unfixable(folder):
+    moves = [("refs.bib", f"{folder}/refs.bib")]
+    edits, reasons = outcome({"main.tex": r"\bibliography{refs}"}, moves, ["refs.bib"])
+    assert edits == {} and len(reasons) == 1 and "comma" in reasons[0]
+    assert outcome({"main.tex": r"\addbibresource{refs.bib}"}, moves, ["refs.bib"]) == (
+        {("main.tex", "refs.bib"): f"{folder}/refs.bib"}, [])
+
+
+@pytest.mark.parametrize("src, name, new", [
+    (r"\include{one}", "one.tex", "one.txt"), (r"\bibliography{refs}", "refs.bib", "refs.txt")])
+def test_command_that_fixes_the_extension_cannot_name_another(src, name, new):
+    edits, reasons = outcome({"main.tex": src}, [(name, new)], [name])
+    assert edits == {} and len(reasons) == 1
+
+
+def test_name_the_encoding_cannot_hold_is_unfixable():
+    texts = {"main.tex": r"\includegraphics{plot}"}
+    moves = [("plot.png", "图/plot.png")]
+    edits, reasons = outcome(texts, moves, ["plot.png"], encoding="latin-1")
+    assert edits == {} and len(reasons) == 1 and "latin-1" in reasons[0]
+    assert outcome(texts, moves, ["plot.png"]) == ({("main.tex", "plot"): "图/plot"}, [])
+
+
+def test_style_files_are_listed_never_edited():
+    texts = {"main.tex": r"\input{d.tikz}", "t.cls": "\n \\includegraphics{logo}", "d.tikz": r"\input{data}"}
+    got = plan(texts, [("logo.pdf", "img/logo.pdf"), ("data.tex", "img/data.tex")], ["logo.pdf", "data.tex"])
+    assert got.edits == ()
+    assert [(u.path, u.line, u.text) for u in got.unfixable] == [
+        ("d.tikz", 1, r"\input{data}"), ("t.cls", 2, r"\includegraphics{logo}")]
+    assert all("style" in u.reason for u in got.unfixable)
+
+
+def test_macro_names_are_counted_not_guessed():
+    got = plan({"main.tex": r"\input{\dir/x}\input{#1}"}, [("x.tex", "a/x.tex")], ["x.tex"])
+    assert got.macro_paths == 2 and got.edits == () and got.unfixable == ()
+
+
+def test_reference_five_inputs_deep_is_updated():
+    # From its own folder the last file finds nothing: only following the inputs from src/main.tex does.
+    texts = {"src/main.tex": r"\input{c/1}", **{f"src/c/{i}.tex": rf"\input{{c/{i + 1}}}" for i in range(1, 5)},
+             "src/c/5.tex": r"\includegraphics{plot}"}
+    assert outcome(texts, [("src/plot.png", "src/fig/plot.png")], ["src/plot.png"], mains=["src/main.tex"]) == (
+        {("src/c/5.tex", "plot"): "fig/plot"}, [])
+
+
+def test_inputs_that_loop_end():
+    texts = {"main.tex": r"\input{a}", "a.tex": r"\input{b}", "b.tex": r"\input{a}\input{main}"}
+    assert outcome(texts, [("a.tex", "c/a.tex")]) == ({("main.tex", "a"): "c/a", ("b.tex", "a"): "c/a"}, [])
+
+
+def test_file_no_main_reaches():
+    texts = {"main.tex": "", "ch/one.tex": r"\input{two}\includegraphics{fig/a}\addbibresource{refs.bib}",
+             "ch/two.tex": ""}
+    moves = [("ch/two.tex", "ch/x/two.tex"), ("fig", "img"), ("refs.bib", "bib/refs.bib")]
+    assert outcome(texts, moves, ["fig/a.png", "refs.bib"]) == ({
+        ("ch/one.tex", "two"): "x/two",  # found beside the file: stays relative to it
+        ("ch/one.tex", "fig/a"): "img/a",  # found from the project root: stays relative to that
+        ("ch/one.tex", "refs.bib"): "bib/refs.bib"}, [])

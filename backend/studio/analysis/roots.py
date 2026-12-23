@@ -13,12 +13,12 @@ MAX_DEPTH = 4  # subfolders below the project root
 MAX_FILES = 2000
 MAX_BYTES = 64 * 1024
 
-_INPUT_RE = re.compile(r"\\(?:input|include|subfile)(?![A-Za-z])\s*\{([^}]*)\}")
-_GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)\}")
+INPUT_RE = re.compile(r"\\(?:input|include|subfile)(?![A-Za-z])\s*\{([^}]*)\}")
+GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)\}")
 _DOCCLASS_RE = re.compile(r"\\documentclass(?![A-Za-z])")
-_BIBLIOGRAPHY_RE = re.compile(r"\\bibliography(?![A-Za-z])\s*\{([^}]*)\}")
-_ADDBIBRESOURCE_RE = re.compile(r"\\addbibresource(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
-_BIBSTYLE_RE = re.compile(r"\\bibliographystyle(?![A-Za-z])\s*\{([^}]*)\}")
+BIBLIOGRAPHY_RE = re.compile(r"\\bibliography(?![A-Za-z])\s*\{([^}]*)\}")
+ADDBIBRESOURCE_RE = re.compile(r"\\addbibresource(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+BIBSTYLE_RE = re.compile(r"\\bibliographystyle(?![A-Za-z])\s*\{([^}]*)\}")
 _FILECONTENTS_RE = re.compile(r"\\begin\s*\{filecontents\*?\}\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
 
 
@@ -44,25 +44,25 @@ def _strip_comments(text: str) -> str:
 
 
 def scan_inputs(text: str) -> list[str]:
-    return [m.strip() for m in _INPUT_RE.findall(_strip_comments(text))]
+    return [m.strip() for m in INPUT_RE.findall(_strip_comments(text))]
 
 
 def scan_graphics(text: str) -> list[str]:
     r"""Names from `\includegraphics[...]{name}`, as written; comments ignored."""
-    return [n for m in _GRAPHICS_RE.findall(_strip_comments(text)) if (n := m.strip())]
+    return [n for m in GRAPHICS_RE.findall(_strip_comments(text)) if (n := m.strip())]
 
 
 def scan_bib_resources(text: str) -> list[str]:
     r"""Names from `\bibliography{a,b}` and `\addbibresource{a.bib}`, as written; comments ignored."""
     text = _strip_comments(text)
-    names = [n.strip() for m in _BIBLIOGRAPHY_RE.findall(text) for n in m.split(",")]
-    names += [m.strip() for m in _ADDBIBRESOURCE_RE.findall(text)]
+    names = [n.strip() for m in BIBLIOGRAPHY_RE.findall(text) for n in m.split(",")]
+    names += [m.strip() for m in ADDBIBRESOURCE_RE.findall(text)]
     return [n for n in names if n]
 
 
 def scan_bib_styles(text: str) -> list[str]:
     r"""Names from `\bibliographystyle{x}`, as written; comments ignored."""
-    return [n for m in _BIBSTYLE_RE.findall(_strip_comments(text)) if (n := m.strip())]
+    return [n for m in BIBSTYLE_RE.findall(_strip_comments(text)) if (n := m.strip())]
 
 
 def scan_filecontents(text: str) -> list[str]:
