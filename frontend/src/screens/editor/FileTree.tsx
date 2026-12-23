@@ -19,15 +19,16 @@ import {
 import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { api, ApiError } from "../../api/client";
 import { events } from "../../api/events";
-import type { DependenciesOut, ProjectOut, TreeNode, TreeOut } from "../../api/types";
+import type { DependenciesOut, MoveItem, ProjectOut, TreeNode, TreeOut } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu, type MenuItem } from "../../components/Menu";
-import { isWithin, nameOf } from "../../stores/editorShared";
+import { isWithin } from "../../stores/editorShared";
 import { useProjects } from "../../stores/projects";
 import { notify } from "../Notices";
 import { useAddFiles } from "./AddFiles";
 import styles from "./FileTree.module.css";
+import { join, MoveToPicker, parentOf, renamedBy, useMoveFiles, useTreeDrag } from "./MoveFiles";
 import { topItems, useTreeSelection } from "./useTreeSelection";
 
 interface FileTreeProps {
@@ -86,8 +87,8 @@ function filesBelow(node: TreeNode): string[] {
 const itemsBelow = (node: TreeNode): TreeNode[] => (node.children ?? []).flatMap((c) => [c, ...itemsBelow(c)]);
 
 const overlap = (a: string, b: string) => isWithin(a, b) || isWithin(b, a);
-const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
-const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
+const overlapsMove = (path: string, m: MoveItem) => overlap(path, m.from) || overlap(path, m.to);
+const tellChanged = (verb: "delete" | "move") => notify({ text: `The files changed. Check the selection and ${verb} again.` });
 const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
 
 export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOpenFile }: FileTreeProps) {
@@ -96,12 +97,18 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   const [renaming, setRenaming] = useState<string | null>(null);
   /** What the Delete dialog asks about; `moved` once a move has touched any of it. */
   const [deleting, setDeleting] = useState<{ nodes: TreeNode[]; moved: boolean } | null>(null);
+  /** What the "Move to…" list is open for, likewise. */
+  const [moving, setMoving] = useState<typeof deleting>(null);
+  /** Where items have just arrived, to be selected and focused once their rows are there. */
+  const [arrived, setArrived] = useState<string[] | null>(null);
+  /** The moves told of since the tree was last read, and the reading under way: until it is in, a row may stand for another file. */
+  const told = useRef<{ moves: MoveItem[]; read: Promise<void> } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
   const picker = useRef<HTMLInputElement>(null);
-  const [dropTarget, setDropTarget] = useState<string | null>(null);
   const add = useAddFiles(project.id, reload);
+  const moves = useMoveFiles(project.id, reload);
   const [deps, setDeps] = useState<DependenciesOut | null>(null);
   const [hideUnused, setHideUnused] = useState(false);
 
@@ -160,19 +167,57 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     events.subscribe("files.moved", (e) => {
       if (e.project_id !== project.id) return;
       e.moves.forEach((m) => sel.rename(m.from, m.to));
-      const touched = (n: TreeNode) => e.moves.some((m) => overlap(n.path, m.from) || overlap(n.path, m.to));
-      setDeleting((d) => d && { ...d, moved: d.moved || d.nodes.some(touched) });
+      const touched = (by: typeof overlapsMove) => (n: TreeNode) => e.moves.some((m) => by(n.path, m));
+      setDeleting((d) => d && { ...d, moved: d.moved || d.nodes.some(touched(overlapsMove)) });
+      setMoving((d) => d && { ...d, moved: d.moved || d.nodes.some(touched(renamedBy)) });
+      told.current = { moves: [...(told.current?.moves ?? []), ...e.moves], read: reload() };
     }),
   );
+  useLayoutEffect(() => {
+    told.current = null;
+  }, [tree]);
 
-  // The Delete dialog closes when what it asks about changes. The tree alone can't tell: another file may have taken a name.
+  /** Waits until the tree is as the last move left it. False if a move told of meanwhile touched any of `paths`. */
+  async function stillThere(paths: string[], touches: (path: string, m: MoveItem) => boolean): Promise<boolean> {
+    let there = true;
+    let seen: typeof told.current = null;
+    while (told.current && told.current !== seen) {
+      seen = told.current;
+      await seen.read;
+      there &&= !paths.some((p) => seen!.moves.some((m) => touches(p, m)));
+    }
+    return there;
+  }
+
+  // The Delete dialog and the "Move to…" list close when what they are for changes. The tree alone can't tell: another file may have taken a name.
   useEffect(() => {
-    if (!deleting) return;
+    if (!deleting && !moving) return;
     const kinds = new Map(tree && itemsBelow(tree.root).map((n) => [n.path, n.kind]));
-    if (!deleting.moved && deleting.nodes.every((n) => kinds.get(n.path) === n.kind)) return;
-    setDeleting(null);
-    notify({ text: "The files changed. Check the selection and delete again." });
-  }, [deleting, tree]);
+    const changed = (d: typeof deleting) => d !== null && (d.moved || d.nodes.some((n) => kinds.get(n.path) !== n.kind));
+    if (changed(deleting)) {
+      setDeleting(null);
+      tellChanged("delete");
+    }
+    if (changed(moving)) {
+      setMoving(null);
+      tellChanged("move");
+    }
+  }, [deleting, moving, tree]);
+
+  // Moved items are selected at their new place, and the first gets the focus, unless the user is busy elsewhere by now.
+  useEffect(() => {
+    if (!arrived) return;
+    setArrived(null);
+    if (renaming !== null) return;
+    const shown = nodeRows.map((r) => r.node.path).filter((p) => arrived.includes(p));
+    if (!shown.length) shown.push(parentOf(arrived[0])); // hidden: its folder
+    if (!nodeRows.some((r) => r.node.path === shown[0])) return;
+    sel.one(shown[0]);
+    shown.slice(1).forEach((p) => sel.pick(p, { ctrl: true }));
+    const at = document.activeElement;
+    if (at === null || at === document.body || list.current?.contains(at)) focusRow(shown[0], sel.focus);
+    else sel.focus(shown[0]);
+  }, [arrived]); // eslint-disable-line react-hooks/exhaustive-deps
 
   async function attempt(work: Promise<unknown>) {
     setError(null);
@@ -215,10 +260,33 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   }
   const forSeveral = (path: string) => several && sel.selected.has(path);
 
-  function askDelete(node: TreeNode) {
+  /** What a command on a row is for. */
+  function chosen(node: TreeNode): TreeNode[] {
     selectFor(node.path);
-    const nodes = forSeveral(node.path) ? nodeRows.flatMap((r) => (top.has(r.node.path) ? r.node : [])) : [node];
-    setDeleting({ nodes, moved: false });
+    return forSeveral(node.path) ? nodeRows.flatMap((r) => (top.has(r.node.path) ? r.node : [])) : [node];
+  }
+
+  async function askDelete(node: TreeNode) {
+    const nodes = chosen(node);
+    setDeleting({ nodes, moved: !(await stillThere(nodes.map((n) => n.path), overlapsMove)) });
+  }
+
+  async function askMove(node: TreeNode) {
+    const nodes = chosen(node);
+    setMoving({ nodes, moved: !(await stillThere(nodes.map((n) => n.path), renamedBy)) });
+  }
+
+  async function moveTo(paths: string[], folder: string) {
+    if (!(await stillThere([...paths, folder], renamedBy))) return tellChanged("move");
+    let moved: MoveItem[] = [];
+    await attempt(moves.move(paths, folder).then((m) => (moved = m)));
+    arrive(moved.map((m) => m.to));
+  }
+
+  function arrive(paths: string[]) {
+    if (!paths.length) return;
+    for (const p of paths) for (let dir = parentOf(p); dir; dir = parentOf(dir)) toggle(dir, true);
+    setArrived(paths);
   }
 
   function startAdding(kind: "file" | "folder") {
@@ -235,33 +303,26 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     return !node ? "" : node.kind === "dir" ? node.path : parentOf(node.path);
   }
 
-  /** The folder a drop at `target` lands in: a folder row, the folder of a file row, else the root. */
-  function dropFolder(target: EventTarget): string {
-    const path = (target as HTMLElement).closest<HTMLElement>("[data-path]")?.dataset.path;
-    const node = nodeRows.find((r) => r.node.path === path)?.node;
-    return !node ? "" : node.kind === "dir" ? node.path : parentOf(node.path);
-  }
+  const drag = useTreeDrag({
+    projectId: project.id,
+    nodeAt: (target) => {
+      const path = (target as HTMLElement).closest<HTMLElement>("[data-path]")?.dataset.path;
+      return nodeRows.find((r) => r.node.path === path)?.node;
+    },
+    isOpen: (folder) => open.has(folder),
+    openFolder: (folder) => toggle(folder, true),
+    onMove: (paths, folder, moved) => (moved ? tellChanged("move") : void moveTo(paths, folder)),
+    onFiles: addDropped,
+  });
 
-  const hasFiles = (e: DragEvent) => Array.from(e.dataTransfer.types ?? []).includes("Files");
-
-  function onDragOver(e: DragEvent<HTMLDivElement>) {
-    if (!hasFiles(e)) return;
-    e.preventDefault(); // allows the drop
-    e.dataTransfer.dropEffect = "copy";
-    setDropTarget(dropFolder(e.target));
-  }
-
-  function onDrop(e: DragEvent<HTMLDivElement>) {
-    if (!hasFiles(e)) return;
-    e.preventDefault();
-    setDropTarget(null);
+  function addDropped(e: DragEvent, folder: string) {
     // A dropped folder shows up as a "file" that cannot be read, so it is left out.
     const items = Array.from(e.dataTransfer.items ?? []).filter((i) => i.kind === "file");
     const files = items.length
       ? items.filter((i) => !i.webkitGetAsEntry?.()?.isDirectory).flatMap((i) => i.getAsFile() ?? [])
       : Array.from(e.dataTransfer.files);
     if (items.length > files.length) notify({ text: "Folders can't be added yet. Add the files inside them instead." });
-    void add.addFiles(files, dropFolder(e.target));
+    void add.addFiles(files, folder);
   }
 
   async function create(name: string) {
@@ -277,18 +338,12 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   async function rename(node: TreeNode, name: string) {
     const trimmed = name.trim();
     if (!trimmed || trimmed === node.name) return setRenaming(null);
-    // Drafts stay under the old path: a file with unsaved edits (open or closed), or a folder holding one, waits for a save.
-    const blocked = [...unsavedPaths].find((p) => p === node.path || p.startsWith(`${node.path}/`));
-    if (blocked) {
-      setRenaming(null);
-      setError(`Save ${nameOf(blocked)} first, then rename.`);
-      return;
-    }
-    const to = join(parentOf(node.path), trimmed);
-    const ok = await attempt(api.post(`/projects/${project.id}/file/rename`, { from: node.path, to }));
-    if (!ok) return;
-    setRenaming(null);
-    await reload();
+    if (moves.busy) return; // Enter pressed twice
+    let moved: MoveItem[] = [];
+    const ok = await attempt(moves.rename(node.path, join(parentOf(node.path), trimmed)).then((m) => (moved = m)));
+    if (ok) setRenaming(null);
+    // A dialog took the focus from the name field, which is gone; a refused name can still be changed there.
+    arrive([moved[0]?.to ?? node.path]);
   }
 
   async function trash(nodes: TreeNode[]) {
@@ -313,7 +368,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           ]
         : []),
       { label: "Rename", kbd: "F2", disabled, onSelect: () => setRenaming(node.path) },
-      { label: "Delete", kbd: "Del", danger: true, onSelect: () => askDelete(node) },
+      { label: "Move to…", disabled: moves.busy || (node.kind === "link" && !disabled), onSelect: () => void askMove(node) },
+      { label: "Delete", kbd: "Del", danger: true, onSelect: () => void askDelete(node) },
       "separator",
       {
         label: "Copy path",
@@ -363,7 +419,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         setRenaming(node.path);
         break;
       case "Delete":
-        askDelete(node);
+        void askDelete(node);
         break;
       case " ":
         if (e.ctrlKey) sel.toggleFocused();
@@ -448,8 +504,9 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         data-path={node.path}
         tabIndex={node.path === tabbable ? 0 : -1}
         title={leftover ? LEFTOVER_TIP : unused && deps ? unusedTip(deps, isDir) : undefined}
-        className={`${styles.row} ${sel.selected.has(node.path) ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${unused ? styles.unused : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
+        className={`${styles.row} ${sel.selected.has(node.path) ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${unused ? styles.unused : ""} ${isDir && drag.folder === node.path ? styles.dropTarget : ""}`}
         style={{ paddingLeft: 8 + depth * 16 }}
+        {...(node.kind !== "link" && renaming !== node.path && drag.rowProps(() => chosen(node).map((n) => n.path)))}
         onClick={(e) => onClick(e, node)}
         onFocus={(e) => e.target === e.currentTarget && sel.focus(node.path)}
         onKeyDown={(e) => onKeyDown(e, node)}
@@ -552,10 +609,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           role="tree"
           aria-label="Project files"
           aria-multiselectable="true"
-          className={`${styles.list} ${dropTarget === "" ? styles.dropTarget : ""}`}
-          onDragOver={onDragOver}
-          onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
-          onDrop={onDrop}
+          className={`${styles.list} ${drag.folder === "" ? styles.dropTarget : ""}`}
+          {...drag.listProps}
         >
           {rows.map(renderRow)}
           {tree.root.children?.length === 0 && !adding && <p className={styles.note}>This folder is empty.</p>}
@@ -565,7 +620,17 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         {top.size > 0 && `${top.size} ${top.size === 1 ? "item" : "items"} selected`}
       </p>
       {tree?.truncated && <p className={styles.note}>Only the first files are shown: the folder is very large.</p>}
+      {drag.label}
       {add.dialog}
+      {moves.dialog}
+      {moving && tree && (
+        <MoveToPicker
+          root={tree.root}
+          paths={moving.nodes.map((n) => n.path)}
+          onPick={(folder) => void moveTo(moving.nodes.map((n) => n.path), folder)}
+          onClose={() => setMoving(null)}
+        />
+      )}
       <Dialog
         title={deleting ? `Delete ${deleting.nodes.length === 1 ? deleting.nodes[0].name : `${deleting.nodes.length} items`}?` : "Delete"}
         open={deleting !== null}

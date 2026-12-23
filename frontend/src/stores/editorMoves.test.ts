@@ -31,7 +31,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const PATHS = ["a.tex", "b.tex", "main.tex", "ch/a.tex", "ch/b.tex", "parts/a.tex", "parts/b.tex", "sub/a.tex", "sub/main.tex", "A.tex"];
+const PATHS = ["a.tex", "b.tex", "main.tex", "ch/a.tex", "ch/b.tex", "parts/a.tex", "parts/b.tex", "sub/a.tex", "sub/main.tex", "A.tex", "sub/A.tex"];
 const hashOf = (text: string) => `h:${text}`;
 const failure = (status: number, code: string) => new Response(JSON.stringify({ code, message: code }), { status });
 const wait = (ms = 0) => vi.advanceTimersByTimeAsync(ms);
@@ -447,6 +447,43 @@ test("a moved file takes the place of the open file it replaced", async () => {
   await wait();
   expect(ed().tabs.map((t) => [t.path, t.text])).toEqual([["sub/a.tex", "A\n"]]);
   expect(ed().active).toBe("sub/a.tex");
+});
+
+// Windows sees one file in both spellings; after a replacement it has the moved file's.
+test("a moved file takes the place of the open file it replaced under another spelling", async () => {
+  const b = backend({ "A.tex": "A\n", "sub/a.tex": "old\n" });
+  await openAll("A.tex", "sub/a.tex");
+  delete b.files["sub/a.tex"];
+  b.move("A.tex", "sub/A.tex");
+  await wait();
+  expect(ed().tabs.map((t) => [t.path, t.text, t.state])).toEqual([["sub/A.tex", "A\n", "normal"]]);
+  expect(ed().active).toBe("sub/A.tex");
+});
+
+test("an open file replaced under another spelling takes the new one, so that it isn't opened twice", async () => {
+  const b = backend({ "A.tex": "A\n", "sub/a.tex": "old\n" });
+  await openAll("sub/a.tex");
+  delete b.files["sub/a.tex"];
+  b.move("A.tex", "sub/A.tex");
+  await wait();
+  await ed().open("sub/A.tex");
+  expect(ed().tabs.map((t) => [t.path, t.text, t.state])).toEqual([["sub/A.tex", "A\n", "normal"]]);
+  expect(ed().active).toBe("sub/A.tex");
+});
+
+test.each([false, true])("typing in a file replaced under another spelling loses neither text (tab closed: %s)", async (closed) => {
+  const b = backend({ "A.tex": "A\n", "sub/a.tex": "old\n" });
+  await openAll("A.tex", "sub/a.tex");
+  ed().setText("A.tex", "A2\n");
+  ed().setText("sub/a.tex", "old mine\n");
+  if (closed) ed().close("sub/a.tex");
+  delete b.files["sub/a.tex"];
+  b.move("A.tex", "sub/A.tex");
+  await wait(10_000);
+  expect(tab("A.tex")).toMatchObject({ text: "A2\n", unsaved: true, state: "deleted" });
+  if (closed) await ed().open("sub/A.tex");
+  expect(tab("sub/A.tex")).toMatchObject({ text: "old mine\n", unsaved: true });
+  expect(ed().tabs).toHaveLength(2);
 });
 
 test("an open file replaced by one that isn't open reloads with no marks", async () => {

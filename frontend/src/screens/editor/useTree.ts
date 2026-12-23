@@ -18,17 +18,23 @@ export function useTree(projectId: string) {
   const [tree, setTree] = useState<TreeOut | null>(null);
   const [error, setError] = useState(false);
   const request = useRef(0);
+  const latest = useRef(Promise.resolve());
 
-  const reload = useCallback(async () => {
+  /** Resolves once the tree is in; if a newer reading overtook this one, once that one is. */
+  const reload = useCallback(() => {
     const mine = ++request.current;
-    try {
-      const t = await api.get<TreeOut>(`/projects/${projectId}/tree`);
-      if (mine !== request.current) return;
-      setTree(t);
-      setError(false);
-    } catch {
-      if (mine === request.current) setError(true);
-    }
+    const read = async () => {
+      try {
+        const t = await api.get<TreeOut>(`/projects/${projectId}/tree`);
+        if (mine !== request.current) return latest.current;
+        setTree(t);
+        setError(false);
+      } catch {
+        if (mine !== request.current) return latest.current;
+        setError(true);
+      }
+    };
+    return (latest.current = read());
   }, [projectId]);
 
   useEffect(() => {
@@ -44,6 +50,7 @@ export function useTree(projectId: string) {
       off();
       offConnection();
       request.current++;
+      latest.current = Promise.resolve();
     };
   }, [projectId, reload]);
 

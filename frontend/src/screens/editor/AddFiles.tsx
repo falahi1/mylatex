@@ -7,7 +7,7 @@ import { notify } from "../Notices";
 import { formatBytes } from "../projects/format";
 import styles from "./AddFiles.module.css";
 
-type Answer = "replace" | "keep_both" | "skip";
+export type Answer = "replace" | "keep_both" | "skip";
 interface Upload {
   path: string;
   outcome: "written" | "replaced" | "skipped";
@@ -38,7 +38,15 @@ function summary(added: number, replaced: number, skipped: number, failed: numbe
     .join(", ");
 }
 
-function ClashDialog({ name, onAnswer }: { name: string; onAnswer: (a: Answer, all: boolean) => void }) {
+interface ClashDialogProps {
+  name: string;
+  onAnswer: (a: Answer, all: boolean) => void;
+  canReplace?: boolean;
+  /** Why not, as a sentence. */
+  whyNot?: string | null;
+}
+
+export function ClashDialog({ name, onAnswer, canReplace = true, whyNot }: ClashDialogProps) {
   const [all, setAll] = useState(false);
   const skip = useRef<HTMLButtonElement>(null);
   return (
@@ -49,7 +57,7 @@ function ClashDialog({ name, onAnswer }: { name: string; onAnswer: (a: Answer, a
       initialFocus={skip}
       footer={
         <>
-          <Button onClick={() => onAnswer("replace", all)}>Replace</Button>
+          {canReplace && <Button onClick={() => onAnswer("replace", all)}>Replace</Button>}
           <Button onClick={() => onAnswer("keep_both", all)}>Keep both</Button>
           <Button ref={skip} onClick={() => onAnswer("skip", all)}>
             Skip
@@ -58,8 +66,10 @@ function ClashDialog({ name, onAnswer }: { name: string; onAnswer: (a: Answer, a
       }
     >
       <p className={styles.text}>
-        Replace puts the old file in the file's history if it is a text file, otherwise in the Recycle Bin. Keep both adds the new one
-        under another name. Skip leaves the old file alone.
+        {canReplace
+          ? "Replace puts the old file in the file's history if it is a text file, otherwise in the Recycle Bin."
+          : `Replace isn't available. ${whyNot ?? ""}`}{" "}
+        Keep both adds the new one under another name. Skip leaves the old {canReplace ? "file" : "one"} alone.
       </p>
       <label className={styles.tick}>
         <input type="checkbox" checked={all} onChange={(e) => setAll(e.target.checked)} />

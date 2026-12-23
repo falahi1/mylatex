@@ -1,11 +1,12 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import { events } from "../../api/events";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
 import { useNotices } from "../Notices";
+import { ClashDialog } from "./AddFiles";
 
 beforeEach(() => useNotices.setState({ items: [] }));
 afterEach(() => {
@@ -215,4 +216,14 @@ test("add files: a text drag in the editor still reaches CodeMirror's own drop h
     dataTransfer: { files: [], types: ["text/plain"], getData },
   });
   expect(getData).toHaveBeenCalled();
+});
+
+test("clash dialog: without canReplace there is no Replace, and the reason shows", () => {
+  const onAnswer = vi.fn();
+  render(<ClashDialog name="plot.png" canReplace={false} whyNot="It is a main file." onAnswer={onAnswer} />);
+  const dialog = screen.getByRole("dialog", { name: "plot.png already exists" });
+  expect(within(dialog).queryByRole("button", { name: "Replace" })).not.toBeInTheDocument();
+  expect(dialog).toHaveTextContent("It is a main file.");
+  fireEvent.click(within(dialog).getByRole("button", { name: "Keep both" }));
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("keep_both", false);
 });

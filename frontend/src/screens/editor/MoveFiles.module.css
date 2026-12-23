@@ -1,0 +1,33 @@
+.text { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
+.text:last-child { margin-bottom: 0; }
+
+.blocks { margin: 0 0 var(--space-3); padding: var(--space-2) var(--space-3); background: var(--error-bg); color: var(--error); overflow-wrap: anywhere; }
+.blocks:last-child { margin-bottom: 0; }
+.blocks p { margin: 0; }
+
+.scroll { max-height: 320px; margin: 0 0 var(--space-3); overflow: auto; overscroll-behavior: contain; }
+.scroll:last-child { margin-bottom: 0; }
+.left { padding-left: var(--space-4); overflow-wrap: anywhere; }
+
+.heading { margin: 0 0 var(--space-1); }
+.lines { margin: 0 0 var(--space-3); padding: 0; list-style: none; }
+.lines:last-child { margin-bottom: 0; }
+.lines li { display: flex; flex-direction: column; padding: var(--space-1) 0; overflow-wrap: anywhere; }
+.where { color: var(--text-secondary); }
+.code { padding-left: var(--space-3); font-family: var(--font-code); }
+.reason { padding-left: var(--space-3); color: var(--text-secondary); }
+
+/* Over the end of the tree, so that it shows wherever the folder's row is. */
+.dropLabel {
+  position: absolute;
+  right: var(--space-2);
+  bottom: var(--space-2);
+  left: var(--space-2);
+  margin: 0;
+  padding: var(--space-1) var(--space-2);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-sm);
+  background: var(--bg-elevated);
+  overflow-wrap: anywhere;
+  pointer-events: none;
+}

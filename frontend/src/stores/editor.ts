@@ -368,15 +368,18 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (!projectId) return;
       moves.push({ from, to });
       const moved = (p: string) => movedPath(p, from, to);
+      /** The new path, for a file that was replaced under another spelling of it: Windows takes both for one file. */
+      const respelled = (p: string) => (moved(p) === null && p !== to && samePath(p, to) ? to : null);
       for (const [p, gate] of [...saving]) {
-        const n = moved(p);
+        const n = moved(p) ?? respelled(p);
         if (n === null) continue;
         saving.delete(p);
         saving.set(n, gate);
       }
       // Unsaved text at a new path (typed at the last moment in a file that was replaced) stays there. A clean tab that
       // should go there closes; an unsaved one keeps its old path, as a deleted file's, so that neither text is lost.
-      const taken = new Set([...tabs, ...closed.values()].filter((t) => t.unsaved && moved(t.path) === null).map((t) => t.path));
+      const held = [...tabs, ...closed.values()].filter((t) => t.unsaved && moved(t.path) === null);
+      const taken = (path: string) => held.some((t) => samePath(t.path, path));
       const follow = (t: Tab, path: string): Tab => ({
         ...t,
         path,
@@ -384,46 +387,62 @@ export const useEditor = create<EditorStore>((set, get) => {
         // Being recreated at the old path at this moment: at the new one it is the file it was before.
         ...(t.recreated && t.baseHash === null ? { baseHash: t.recreated.baseHash, recreated: undefined } : {}),
       });
-      const arrived = new Set<string>();
+      const arrived: string[] = [];
+      const replaced = (path: string) => arrived.some((p) => samePath(p, path));
       const drafts: [from: string, to: string, text: string][] = [];
       const stayed: string[] = [];
       for (const [p, t] of [...closed]) {
         const n = moved(p);
         if (n === null) continue;
-        if (taken.has(n) && t.unsaved) {
+        if (taken(n) && t.unsaved) {
           closed.set(p, { ...t, state: "deleted" });
           stayed.push(p);
           continue;
         }
         closed.delete(p);
-        if (taken.has(n)) continue;
+        if (taken(n)) continue;
         closed.set(n, follow(t, n));
         if (!t.unsaved) continue;
-        arrived.add(n);
+        arrived.push(n);
+        drafts.push([p, n, t.text]);
+      }
+      for (const [p, t] of [...closed]) {
+        const n = respelled(p);
+        if (n === null) continue;
+        closed.delete(p);
+        if (!t.unsaved) continue;
+        closed.set(n, { ...t, path: n });
         drafts.push([p, n, t.text]);
       }
       const next = tabs.flatMap((t): Tab[] => {
         const n = moved(t.path);
         if (n === null) return [t];
-        if (taken.has(n)) {
+        if (taken(n)) {
           if (!t.unsaved) return [];
           stayed.push(t.path);
           return [{ ...t, state: "deleted" }];
         }
-        arrived.add(n);
+        arrived.push(n);
         if (t.unsaved) drafts.push([t.path, n, t.text]);
         return [follow(t, n)];
       });
       // A clean tab of a file that was replaced gives way to the tab that comes to its path.
-      const gone = new Set(tabs.filter((t) => arrived.has(t.path)));
+      const gone = new Set(tabs.filter((t) => replaced(t.path)));
+      const left = next
+        .filter((t) => !gone.has(t))
+        .map((t) => {
+          const n = respelled(t.path);
+          if (n === null) return t;
+          if (t.unsaved) drafts.push([t.path, n, t.text]);
+          return { ...t, path: n };
+        });
       // Before the tabs: the editor drops the marks of files that aren't open.
       useAgent.getState().retargetOutside(from, to);
       set((s) => {
-        const left = next.filter((t) => !gone.has(t));
         const markers = { ...s.markers };
-        for (const p of Object.keys(markers)) if (moved(p) !== null || arrived.has(p)) delete markers[p];
-        const choices = active === null ? [] : [active, moved(active), left[0]?.path];
-        const jumpTo = s.jump && moved(s.jump.path);
+        for (const p of Object.keys(markers)) if (moved(p) !== null || respelled(p) !== null || replaced(p)) delete markers[p];
+        const choices = active === null ? [] : [active, moved(active), respelled(active), left[0]?.path];
+        const jumpTo = s.jump && (moved(s.jump.path) ?? respelled(s.jump.path));
         return {
           tabs: left,
           markers,
