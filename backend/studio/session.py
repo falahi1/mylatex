@@ -60,11 +60,12 @@ def save_session(paths: AppPaths, s: Session) -> None:
     atomic_write_bytes(paths.session_file, s.model_dump_json().encode("utf-8"))
 
 
-def move_session_paths(paths: AppPaths, project_id: str, moves: list[tuple[str, str]]) -> None:
-    """Point the project's stored tabs at the new paths. A damaged file is left for `load_session`."""
+def move_session_paths(paths: AppPaths, project_id: str, moves: list[tuple[str, str]], stored: bytes) -> None:
+    """Point the project's tabs in `stored`, the session file's content, at the new paths and write it if that changes
+    anything. A damaged file is left for `load_session`."""
     try:
-        session = Session.model_validate_json(paths.session_file.read_bytes())
-    except (FileNotFoundError, ValidationError):
+        session = Session.model_validate_json(stored)
+    except ValidationError:
         return
     move = path_mover(moves)
     changed = False

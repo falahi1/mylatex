@@ -1,6 +1,7 @@
 """Carrying out a planned move (spec 5.2): everything follows, and any failure puts everything back."""
 import os
 import sqlite3
+import threading
 from dataclasses import replace
 from pathlib import Path
 
@@ -285,6 +286,21 @@ def test_replaced_file_that_cannot_be_removed_is_kept(run, monkeypatch, root, na
     (path, aside), = result.kept_aside
     assert path == f"parts/{name}" and (root / aside).read_bytes() == b"replaced"
     assert not (root / src).exists() and (root / "parts" / name).read_bytes() != b"replaced"
+
+
+def test_replaced_file_can_be_recognised_in_the_recycle_bin(run, root, recycled):
+    folder = root / "parts"
+    room = move.MAX_FULL_PATH - len(str(folder)) - 1
+    # A dot, the name, a dot, 12 digits and the ending; one character more leaves room for the short form only.
+    fits, too_long = "a" * (room - 29) + ".png", "b" * (room - 28) + ".png"
+    for name in ("plot.png", fits, too_long):
+        put(root, name, b"new")
+        put(folder, name, b"replaced")
+        run((name, f"parts/{name}"), on_clash={name: "replace"})
+    for (sent, data), start in zip(recycled, (".plot.png.", f".{fits}.", "."), strict=True):
+        assert data == b"replaced" and sent.startswith(start) and sent.endswith(".studio-old")
+    assert len(recycled[1][0]) == room and len(recycled[2][0]) == 24
+    assert names(folder) == sorted(["plot.png", fits, too_long])
 
 
 def test_replace_needs_a_recycle_bin(monkeypatch, conn, paths, project, root):
@@ -621,6 +637,19 @@ def test_undo_leaves_another_programs_file_at_the_new_name(monkeypatch, conn, pa
     assert state(project, conn, paths) == before
 
 
+def test_undo_of_an_interrupted_rename_leaves_another_programs_file(monkeypatch, conn, paths, project, root):
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {})
+
+    def rename(src, dst):
+        put(root, "parts/plot.png", b"another program's")
+        src.unlink()
+        raise KeyboardInterrupt
+    monkeypatch.setattr(move, "_rename_retrying", rename)
+    with pytest.raises(KeyboardInterrupt):
+        apply_move(conn, paths, project, plan, False)
+    assert (root / "parts/plot.png").read_bytes() == b"another program's" and not (root / "plot.png").exists()
+
+
 @pytest.mark.parametrize("lost", [False, True], ids=["never set aside", "set aside, then lost"])
 def test_undo_of_setting_a_file_aside_goes_by_what_happened(monkeypatch, conn, paths, project, root, lost):
     """Another program puts a file at the replaced file's name, before or after that one was set aside."""
@@ -719,6 +748,18 @@ def test_edit_that_was_never_written_needs_no_undo(monkeypatch, conn, paths, pro
         assert (root / "main.tex").read_bytes() == b"newer"
 
 
+def test_interrupted_edit_of_a_file_that_changed_needs_no_undo(monkeypatch, conn, paths, project, root):
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+
+    def write(path, data):
+        put(root, "main.tex", b"newer")
+        raise KeyboardInterrupt
+    monkeypatch.setattr(move, "atomic_write_bytes", write)
+    with pytest.raises(KeyboardInterrupt):
+        apply_move(conn, paths, project, plan, True)
+    assert (root / "main.tex").read_bytes() == b"newer" and (root / "ch/one.tex").exists()
+
+
 def test_draft_that_cannot_be_written_is_named(monkeypatch, conn, paths, project):
     keep_work(conn, paths, project, "ch/one.tex")
     plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
@@ -763,15 +804,17 @@ def test_failed_undo_of_an_edit_keeps_its_old_text_in_history(monkeypatch, conn,
     assert read_entry(conn, paths, project.id, entry.id)[1] == b"\\input{ch/deep/two}\n"
 
 
-def test_failed_undo_of_a_draft_names_it(monkeypatch, conn, paths, project):
+@pytest.mark.parametrize("error", [OSError(5, "injected"), KeyboardInterrupt()], ids=["error", "interrupt"])
+def test_failed_undo_of_a_draft_names_it(monkeypatch, conn, paths, project, root, error):
     keep_work(conn, paths, project, "ch/one.tex")
     plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
-    monkeypatch.setattr(move, "undo_move_draft", raise_(OSError(5, "injected")))
+    monkeypatch.setattr(move, "undo_move_draft", raise_(error))
     fail_on(monkeypatch, move, "move_session_paths", 1, OSError(5, "injected"))
     with pytest.raises(MoveIncomplete) as e:
         apply_move(conn, paths, project, plan, True)
     assert e.value.detail == {"files": [], "tabs": False,
                               "drafts": [{"path": "ch/one.tex", "now": "parts/one.tex"}]}
+    assert (root / "ch/one.tex").exists() and (root / "main.tex").read_bytes() == MAIN.encode()  # the rest is undone
 
 
 def test_failed_undo_of_the_tabs_is_told(monkeypatch, conn, paths, project, root):
@@ -782,6 +825,62 @@ def test_failed_undo_of_the_tabs_is_told(monkeypatch, conn, paths, project, root
         apply_move(FailingCommit(conn), paths, project, plan, False)
     assert e.value.detail == {"files": [], "drafts": [], "tabs": True}
     assert (root / "ch/one.tex").exists() and held(conn, paths, project, "ch/one.tex")["drafts"] == ["unsaved é"]
+
+
+class LockingCommit(FailingCommit):
+    """Another program holds the session file for a moment as the commit fails."""
+
+    def __init__(self, conn, hold):
+        super().__init__(conn)
+        self._hold = hold
+
+    def execute(self, sql, *args):
+        if sql == "COMMIT":
+            self._hold()
+        return super().execute(sql, *args)
+
+
+@pytest.fixture
+def hold_session(paths, share_lock):
+    lock, release = share_lock
+
+    def hold(seconds=None):
+        lock(paths.session_file)
+        if seconds:
+            threading.Timer(seconds, release).start()
+    hold.release = release
+    return hold
+
+
+def test_tabs_follow_when_the_session_file_is_busy_for_a_moment(run, conn, paths, project, hold_session):
+    keep_work(conn, paths, project, "ch/one.tex")
+    hold_session(0.2)
+    run(("ch/one.tex", "parts/one.tex"))
+    assert held(conn, paths, project, "parts/one.tex") == ALL
+
+
+def test_session_file_that_stays_busy_does_not_stop_the_move(run, conn, paths, project, hold_session, caplog):
+    keep_work(conn, paths, project, "ch/one.tex")
+    before = paths.session_file.read_bytes()
+    hold_session()
+    run(("ch/one.tex", "parts/one.tex"))
+    hold_session.release()
+    assert paths.session_file.read_bytes() == before and "session" in caplog.text
+    assert held(conn, paths, project, "parts/one.tex") == {**ALL, "tabs": [], "active": 0}
+
+
+@pytest.mark.parametrize("busy_from", ["start", "commit"])
+def test_undo_with_a_busy_session_file(conn, paths, project, hold_session, busy_from):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+    before = state(project, conn, paths)
+    failing = LockingCommit(conn, lambda: hold_session(0.2)) if busy_from == "commit" else FailingCommit(conn)
+    if busy_from == "start":
+        hold_session()
+    with pytest.raises(sqlite3.OperationalError):
+        apply_move(failing, paths, project, plan, True)
+    hold_session.release()
+    assert state(project, conn, paths) == before
 
 
 # ---- Drafts and the session file ----------------------------------------------------------------
@@ -837,13 +936,11 @@ def test_list_drafts_strict(paths, share_lock):
 
 def test_move_session_paths(paths):
     moves = [("ch", "parts/ch")]
-    move_session_paths(paths, "p", moves)
-    assert not paths.session_file.exists()
     for data in (b"damaged", b'{"windows": [ {"project_id": "p", "tabs": [], "active_tab": null}]}'):
         atomic_write_bytes(paths.session_file, data)
-        move_session_paths(paths, "p", moves)
+        move_session_paths(paths, "p", moves, data)
         assert paths.session_file.read_bytes() == data  # not even rewritten
     window = WindowState(project_id="p", active_tab="CH/a.tex", tabs=[])
     save_session(paths, Session(windows=[window]))
-    move_session_paths(paths, "p", moves)
+    move_session_paths(paths, "p", moves, paths.session_file.read_bytes())
     assert load_session(paths).windows[0].active_tab == "parts/ch/a.tex"

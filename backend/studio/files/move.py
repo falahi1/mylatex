@@ -81,7 +81,7 @@ class MovePlan:
     cloud_only: tuple[str, ...]  # files not searched for paths, because reading would download them
     unread: tuple[str, ...]  # files not searched either: locked, too large or not text
     moved_styles: tuple[str, ...]  # moved .sty and .cls files: lines that load them are not checked
-    token: str  # stands for all of the above that decides what is written; not for `blocked` or `unread`
+    token: str  # stands for all of the above that decides what is written; not for `blocked`, `unread` or mentions
 
 
 @dataclass(frozen=True)
@@ -527,6 +527,27 @@ def _read_expected(root: Path, rel: str, expected: str) -> bytes:
     return data
 
 
+def _aside_name(root: Path, rel: str) -> str:
+    """Where the replaced file is set aside: under a name that shows in the Recycle Bin which file it was, if that
+    fits, else under the short one that `_side_blocks` made sure of."""
+    folder, name = posixpath.split(rel)
+    short = side_name(_ASIDE_SUFFIX)
+    long = posixpath.join(folder, f".{name}{short}")
+    return long if _length(root / long) <= MAX_FULL_PATH else posixpath.join(folder, short)
+
+
+def _read_session(paths: AppPaths) -> bytes | None:
+    """The stored window sessions; None if there are none, or if they can't be read, which is no reason to refuse a
+    move: the next start then doesn't find the moved files' tabs."""
+    try:
+        return _read_bytes_with_retry(paths.session_file)
+    except FileNotFoundError:
+        return None
+    except (OSError, StudioError):
+        log.warning("could not read the session file; its tabs do not follow the move", exc_info=True)
+        return None
+
+
 def _write(root: Path, rel: str, data: bytes) -> None:
     with _naming(root, rel):
         recent_writes.note(root / rel, hash_bytes(data))
@@ -575,7 +596,7 @@ class _Undo:
         for step in reversed(self._steps):
             try:
                 step[0]()
-            except Exception:
+            except BaseException:  # whatever stops one step, the others are still undone
                 log.exception("could not undo a step of a move: %s", step[1] or "stored window sessions")
                 failed.append(step)
         if not failed:
@@ -641,7 +662,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
     asides: dict[str, str] = {}
     edited: list[tuple[str, str]] = []
     unmoved: set[str] = set()  # new paths of renames that failed
-    refused: set[str] = set()  # files whose edit failed: a failed atomic write has not touched the file
+    refused: set[str] = set()  # files whose edit failed: at most an interrupted one was written
 
     def rename(src: str, dst: str) -> None:
         with _naming(root, src, dst):
@@ -649,7 +670,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
             undo.add(lambda: rename_back(src, dst, itself), src, dst)
             try:
                 _rename_retrying(root / src, root / dst)
-            except Exception:
+            except BaseException:
                 unmoved.add(dst)
                 raise
 
@@ -678,7 +699,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
         _write(root, rel, before)
 
     def restore_session(before: bytes) -> None:
-        if paths.session_file.read_bytes() != before:
+        if _read_bytes_with_retry(paths.session_file) != before:
             atomic_write_bytes(paths.session_file, before)
 
     def committed() -> bool:
@@ -701,7 +722,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                     new_blobs.append(blob)
                 record(conn, paths, project.id, path, data, "before_move")
             for path in replaced:
-                asides[path] = posixpath.join(posixpath.dirname(path), side_name(_ASIDE_SUFFIX))
+                asides[path] = _aside_name(root, path)
                 rename(path, asides[path])
                 with _naming(root, path):  # checked once nothing can open it by its name any more
                     if _with_lock_retry(root / asides[path], _digest) != plan.hashes[path]:
@@ -715,7 +736,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                 undo.add(partial(restore, new, _signature(root / new), hash_bytes(after), before), path)
                 try:
                     _write(root, new, after)
-                except Exception:
+                except BaseException:
                     refused.add(new)
                     raise
                 edited.append((new, hash_bytes(after)))
@@ -728,9 +749,9 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                         undo.add(partial(undo_move_draft, paths, project.id, draft, new), old, new, draft=True)
                         with _naming_draft(old):
                             move_draft(paths, project.id, old, new)
-                if paths.session_file.exists():
-                    undo.add(partial(restore_session, paths.session_file.read_bytes()))
-                    move_session_paths(paths, project.id, moves)
+                if (stored := _read_session(paths)) is not None:
+                    undo.add(partial(restore_session, stored))
+                    move_session_paths(paths, project.id, moves, stored)
         except BaseException as exc:
             if not committed():
                 if left := undo.run():  # history entries stay: one may hold the only copy of a file's old text

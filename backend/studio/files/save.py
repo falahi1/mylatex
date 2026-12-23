@@ -99,9 +99,12 @@ def read_text(project_root: Path, rel_path: str) -> TextFile:
     target = resolve_in_project(project_root, rel_path, must_exist=True)
     if target.is_dir():
         raise NotText("A folder is not a text file", {"path": rel_path})
-    if target.stat().st_size > MAX_TEXT_BYTES:
-        raise FileTooLarge("File is too large to open as text", {"path": rel_path})
-    data = _read_bytes_with_retry(target, canonical_rel(project_root, rel_path))
+    try:
+        if target.stat().st_size > MAX_TEXT_BYTES:
+            raise FileTooLarge("File is too large to open as text", {"path": rel_path})
+        data = _read_bytes_with_retry(target, canonical_rel(project_root, rel_path))
+    except FileNotFoundError:  # it went after the check above
+        raise NotFound("File not found", {"path": rel_path}) from None
     if len(data) > MAX_TEXT_BYTES:
         raise FileTooLarge("File is too large to open as text", {"path": rel_path})
     decoded = decode(data)

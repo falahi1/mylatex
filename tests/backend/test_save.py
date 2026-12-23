@@ -1,6 +1,7 @@
 import os
 import stat
 import threading
+from pathlib import Path
 
 import pytest
 
@@ -8,6 +9,7 @@ from conftest import insert_project
 from studio.db import connect
 from studio.errors import (Conflict, FileLocked, FileTooLarge, NotFound, NotText,
                            PathOutsideProject, TargetExists, Unencodable)
+from studio.files import save as save_module
 from studio.files.atomic import hash_bytes
 from studio.files.drafts import Draft, list_drafts, write_draft
 from studio.files.save import (MAX_TEXT_BYTES, ConflictInfo, SaveItem, read_text, recent_writes, save_all,
@@ -26,6 +28,25 @@ def save(conn, paths, project, rel, text, base, enc="utf-8", eol="lf"):
 def test_read_returns_raw_byte_hash(project):
     f = read_text(project, "main.tex")
     assert f.content == "hello\n" and f.hash == hash_bytes(b"hello\n")
+
+
+@pytest.mark.parametrize("step", ["stat", "read"])
+def test_file_that_vanishes_while_it_is_read_is_not_found(project, monkeypatch, step):
+    target = project / "main.tex"
+
+    def gone(real):
+        def wrapper(path, *args, **kwargs):
+            if path == target:
+                target.unlink(missing_ok=True)
+            return real(path, *args, **kwargs)
+        return wrapper
+    if step == "read":
+        monkeypatch.setattr(save_module, "_read_bytes_with_retry", gone(save_module._read_bytes_with_retry))
+    else:
+        monkeypatch.setattr(Path, "is_dir", gone(Path.is_dir))
+    with pytest.raises(NotFound) as e:
+        read_text(project, "main.tex")
+    assert e.value.detail == {"path": "main.tex"}
 
 
 def test_save_replaces_and_returns_new_hash(conn, paths, project):
