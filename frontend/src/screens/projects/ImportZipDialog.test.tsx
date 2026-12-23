@@ -17,7 +17,7 @@ const imported = project({ id: "z1", name: "thesis-main", path: `${LATEX}\\thesi
 beforeAll(() => void vi.useFakeTimers({ shouldAdvanceTime: true, toFake: ["setTimeout", "clearTimeout"] }));
 afterAll(() => void vi.useRealTimers());
 beforeEach(() => {
-  useProjects.setState({ projects: [], current: null });
+  useProjects.setState({ projects: [], loaded: true, current: null });
   useNotices.setState({ items: [] });
   useSettings.setState({ values: { "general.default_project_dir": { value: LATEX, source: "default" } } });
 });
@@ -25,7 +25,7 @@ afterEach(async () => {
   events.disconnect();
   vi.restoreAllMocks();
   // An import that still ran was cancelled as its dialog went: its look at the list must not reach the next test.
-  await vi.advanceTimersByTimeAsync(5000);
+  await vi.advanceTimersByTimeAsync(10_000);
 });
 
 const settle = () => act(async () => {});
@@ -172,18 +172,93 @@ test.each(["Cancel", "Close", "Escape"])("import zip: %s while it runs cancels, 
   expect(useNotices.getState().items).toEqual([]);
 });
 
+const FINISHED = "The import had already finished. thesis-main is in the project list.";
+const noticeTexts = () => useNotices.getState().items.map((n) => n.text);
+const pass = (ms: number) => act(() => vi.advanceTimersByTimeAsync(ms));
+/** Import, then Cancel before the answer. */
+function importAndCancel() {
+  fireEvent.click(importButton());
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+}
+
 test("import zip: a cancel that came too late is told as an import, even if the project is listed a moment later", async () => {
   let asked = 0;
   const t = show({ "GET /projects": () => (asked++ === 0 ? [] : [imported]) });
   fireEvent.click(importButton());
   fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
   t.view.unmount();
-  await act(() => vi.advanceTimersByTimeAsync(5000));
+  await pass(3000);
   expect(asked).toBe(2);
-  expect(useNotices.getState().items.map((n) => n.text)).toEqual([
-    "The import had already finished. thesis-main is in the project list.",
-  ]);
+  expect(noticeTexts()).toEqual([FINISHED]);
   expect(t.onOpened).not.toHaveBeenCalled();
+});
+
+test("import zip: a late cancel finds the project though the backend stores its path in another form", async () => {
+  const t = show({ "GET /projects": [{ ...imported, path: "E:\\Real\\thesis-main" }] });
+  fireEvent.change(screen.getByLabelText("Location"), { target: { value: "D:/x/../Work" } });
+  importAndCancel();
+  t.view.unmount();
+  await pass(0);
+  expect(noticeTexts()).toEqual([FINISHED]);
+});
+
+test("import zip: a late cancel finds a project that a reload has already listed", async () => {
+  const t = show({ "GET /projects": [imported] });
+  fireEvent.click(importButton());
+  act(() => useProjects.setState({ projects: [imported] }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  t.view.unmount();
+  await pass(0);
+  expect(noticeTexts()).toEqual([FINISHED]);
+});
+
+test("import zip: after a cancel, a project known before the import or with another name is not taken for it", async () => {
+  const old = project({ id: "old", name: "thesis-main", path: "E:\\thesis-main" });
+  useProjects.setState({ projects: [old] });
+  const t = show({ "GET /projects": [old, project({ id: "new", name: "other" })] });
+  importAndCancel();
+  t.view.unmount();
+  await pass(10_000);
+  expect(noticeTexts()).toEqual([]);
+});
+
+test("import zip: after a cancel, nothing is claimed if the list had never been read before the import", async () => {
+  useProjects.setState({ loaded: false });
+  const t = show({ "GET /projects": [imported] });
+  importAndCancel();
+  t.view.unmount();
+  await pass(10_000);
+  expect(noticeTexts()).toEqual([]);
+  expect(useProjects.getState().projects).toEqual([imported]);
+});
+
+test("import zip: a project listed only 5 s after a cancel is still told", async () => {
+  let listed: unknown[] = [];
+  const t = show({ "GET /projects": () => listed });
+  importAndCancel();
+  t.view.unmount();
+  await pass(4000);
+  listed = [imported];
+  await pass(500);
+  expect(noticeTexts()).toEqual([]);
+  await pass(1000);
+  expect(noticeTexts()).toEqual([FINISHED]);
+  await pass(10_000);
+  expect(noticeTexts()).toHaveLength(1);
+});
+
+test("import zip: the next import isn't mistaken for the cancelled one, and the list is still reloaded", async () => {
+  let listed: unknown[] = [];
+  const t = show({ "GET /projects": () => listed });
+  importAndCancel();
+  t.view.unmount();
+  await pass(0);
+  render(<ImportZipDialog file={t.file} onClose={() => {}} onOpened={() => {}} />);
+  fireEvent.click(importButton());
+  listed = [imported];
+  await pass(10_000);
+  expect(useProjects.getState().projects).toEqual([imported]);
+  expect(noticeTexts()).toEqual([]);
 });
 
 test("import zip: a running import is cancelled when its dialog is taken away, and leaving the page asks first", async () => {
@@ -401,7 +476,7 @@ test("import zip: names that may be read wrongly give a notice with the example"
   await t.sent[0].answer(201, { project: imported, guessed_name: "B\u00f6hm.tex" });
   await waitFor(() => expect(t.onOpened).toHaveBeenCalled());
   expect(useNotices.getState().items).toEqual([
-    expect.objectContaining({ text: "Some names in the ZIP may look wrong, for example B\u00f6hm.tex", persistent: true }),
+    expect.objectContaining({ text: "Some names in the ZIP may look wrong, for example \u2068B\u00f6hm.tex\u2069", persistent: true }),
   ]);
   expect(MockUpload.all).toHaveLength(1);
 });

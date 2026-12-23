@@ -8,7 +8,7 @@ import { useProjects } from "../../stores/projects";
 import { useSettings } from "../../stores/settings";
 import { Question } from "../editor/MoveFiles";
 import { notify } from "../Notices";
-import { errorText, joinPath } from "./errors";
+import { errorText } from "./errors";
 import { formatBytes } from "./format";
 import { mainFileCandidates, MainFileStep, type RootCandidate } from "./MainFileStep";
 import { nameProblem } from "./NewProjectDialog";
@@ -133,26 +133,32 @@ function problemOf(e: unknown, name: string, where: string): Problem {
 interface Run {
   id: string;
   stop: AbortController;
-  /** The folder it makes. */
-  folder: string;
+  /** The name sent, which the backend stores as it is. */
+  name: string;
+  /** The projects listed when it started; null if the list had not been read yet. */
+  known: Set<string> | null;
 }
 
-/** How long the backend may take to list a project whose folder had its name just before the cancel. */
-const LATE_MS = 1500;
+/** The import started last in this window. */
+let latest: Run | null = null;
+
+/** Waits before each look at the list: a folder that got its name just before the cancel may be registered seconds later. */
+const LOOK_AFTER_MS = [0, 1500, 3500];
 
 /**
  * Stops an import. The route tells the backend, the abort drops the connection: only that stops a stalled upload at once.
- * One that already has its final folder is complete. This window no longer hears so, and only the list can tell.
+ * One that already has its final folder is complete. This window no longer hears so, and only the list can tell: by the
+ * name, since the backend resolves the path. Once another import has started, the list is reloaded but nothing is told.
  */
 async function cancelImport(run: Run) {
-  const before = new Set(useProjects.getState().projects.map((p) => p.id));
   const told = api.post(`/projects/import-zip/${run.id}/cancel`).catch(() => {});
   run.stop.abort();
   await told;
-  for (const wait of [0, LATE_MS]) {
+  for (const wait of LOOK_AFTER_MS) {
     if (wait) await new Promise((r) => setTimeout(r, wait));
     await useProjects.getState().load().catch(() => {});
-    const made = useProjects.getState().projects.find((p) => !before.has(p.id) && p.path.toLowerCase() === run.folder.toLowerCase());
+    if (latest !== run || !run.known) continue;
+    const made = useProjects.getState().projects.find((p) => !run.known?.has(p.id) && p.name === run.name);
     if (made) {
       notify({ text: `The import had already finished. ${made.name} is in the project list.` });
       return;
@@ -262,8 +268,14 @@ export function ImportZipDialog({ file, onClose, onOpened }: Props) {
   async function send(confirmNoTex: boolean) {
     if (busy.current) return;
     busy.current = true;
-    const mine: Run = { id: crypto.randomUUID(), stop: new AbortController(), folder: joinPath(where, trimmed) };
-    run.current = mine;
+    const { loaded, projects } = useProjects.getState();
+    const mine: Run = {
+      id: crypto.randomUUID(),
+      stop: new AbortController(),
+      name: trimmed,
+      known: loaded ? new Set(projects.map((p) => p.id)) : null,
+    };
+    run.current = latest = mine;
     setProblem(null);
     setProgress({ stage: "uploading", percent: 0 });
     try {
@@ -283,7 +295,8 @@ export function ImportZipDialog({ file, onClose, onOpened }: Props) {
       run.current = null;
       setProgress({ stage: "opening", percent: null });
       if (made.guessed_name !== null) {
-        notify({ text: `Some names in the ZIP may look wrong, for example ${made.guessed_name}`, persistent: true });
+        // Isolated (U+2068, U+2069), so that a right-to-left name can't reorder the sentence.
+        notify({ text: `Some names in the ZIP may look wrong, for example \u2068${made.guessed_name}\u2069`, persistent: true });
       }
       void useProjects.getState().load().catch(() => {}); // no event tells of an import
       const candidates = await mainFileCandidates(made.project);
