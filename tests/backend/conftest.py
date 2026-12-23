@@ -21,7 +21,7 @@ def pytest_addoption(parser):
     parser.addoption("--run-recycle-bin", action="store_true",
                      help="also run tests that use the real Windows Recycle Bin")
     parser.addoption("--run-onedrive", action="store_true",
-                     help="also run the test that creates a throwaway folder in the real OneDrive")
+                     help="also run the tests that create a throwaway folder in the real OneDrive")
 
 
 def pytest_collection_modifyitems(config, items):

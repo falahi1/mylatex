@@ -614,7 +614,8 @@ J9_ONE = "Quebec opens the first chapter.\n"
 J9_TWO = "Romeo opens the second chapter.\n"
 # A dialog of a move or an import ignores the mouse for its first 500 ms (DOUBLE_CLICK_MS in MoveFiles.tsx), and
 # nothing on the page tells when that ends.
-GUARD_MS = 600
+DOUBLE_CLICK_MS = 500
+GUARD_MS = DOUBLE_CLICK_MS + 100
 HELLO = ARTICLE.replace("{body}", "Hello.")
 
 
@@ -832,27 +833,40 @@ def test_the_drop_label_does_not_block_the_last_rows(studio, edge_factory, tmp_p
     assert not (project / "data" / "run-55.txt").exists()
 
 
-# Which dialog and button each mouse click reached, noted before the app sees it.
+# Which dialog and button each mouse click reached, and how long that dialog had been there in ms (null: from the
+# start), noted before the app sees the click.
 _WATCH_CLICKS = """() => {
+  const title = (box) => box.querySelector("h2")?.innerText;
+  const shown = new Map([...document.querySelectorAll("[role=dialog]")].map((box) => [title(box), null]));
+  new MutationObserver(() => {
+    for (const box of document.querySelectorAll("[role=dialog]"))
+      if (!shown.has(title(box))) shown.set(title(box), performance.now());
+  }).observe(document.body, { childList: true, subtree: true, characterData: true });
   window.__clicks = [];
   window.addEventListener("click", (e) => {
     const box = e.target.closest("[role=dialog]");
     const button = e.target.closest("button")?.innerText;
-    if (box && e.detail) window.__clicks.push([box.querySelector("h2").innerText, button]);
+    const since = box && shown.get(title(box));
+    if (box && e.detail) window.__clicks.push([title(box), button, since == null ? null : performance.now() - since]);
   }, true);
 }"""
 
 
-def _double_click(page, button, next_dialog) -> list[list[str]]:
-    """Double-click `button`, whose first click brings up another dialog: the second click comes in the same place as
-    soon as that one is there. Returns the dialog and button that each click reached."""
-    x, y = _middle(button)
+def _double_click(page, button, next_dialog, onto: str) -> None:
+    """Double-click `button`, whose first click brings up another dialog: the second click falls on that one's button
+    `onto` as soon as it is there. Skips the test if it came too late to be the second half of a double click."""
+    label = button.inner_text()
     page.evaluate(_WATCH_CLICKS)
-    page.mouse.click(x, y)
+    page.mouse.click(*_middle(button))
     next_dialog.wait_for()
+    page.mouse.move(*_middle(next_dialog.get_by_role("button", name=onto, exact=True)))
     page.mouse.down(click_count=2)
     page.mouse.up(click_count=2)
-    return page.evaluate("() => window.__clicks")
+    (first, clicked, _), (second, hit, waited) = page.evaluate("() => window.__clicks")
+    assert first != second and (clicked, hit) == (label, onto)
+    if waited >= DOUBLE_CLICK_MS:
+        pytest.skip(f"this machine was too slow to test the double click: its second half came {waited:.0f} ms after "
+                    f"the dialog, which ignores clicks for {DOUBLE_CLICK_MS} ms")
 
 
 def test_each_clash_needs_its_own_answer(studio, edge_factory, tmp_path):
@@ -888,8 +902,7 @@ def test_each_clash_needs_its_own_answer(studio, edge_factory, tmp_path):
     _drag(page, _row(page, "a.tex"), _row(page, "parts"), "parts/")
     expect(a_clash).to_be_visible()
     page.wait_for_timeout(GUARD_MS)
-    clicks = _double_click(page, a_clash.get_by_role("button", name="Replace", exact=True), b_clash)
-    assert clicks == [["a.tex already exists", "Replace"], ["b.tex already exists", "Replace"]]
+    _double_click(page, a_clash.get_by_role("button", name="Replace", exact=True), b_clash, "Replace")
     page.wait_for_timeout(GUARD_MS)
     assert snapshot(project) == before
     b_clash.get_by_role("button", name="Skip", exact=True).click()
@@ -993,9 +1006,12 @@ def test_import_a_taken_name_and_a_zip_without_tex(studio, edge_factory, tmp_pat
     # A double click on Import brings up the question, and doesn't answer it.
     name.fill("fresh")
     question = page.get_by_role("dialog", name="This ZIP has no .tex files. Import anyway?")
-    _double_click(page, submit, question)
+    imports: list[str] = []
+    page.on("request", lambda r: "/projects/import-zip?" in r.url and imports.append(r.url))
+    _double_click(page, submit, question, "Import anyway")
     page.wait_for_timeout(GUARD_MS)
     expect(question.get_by_role("status")).to_have_text("")  # no import is running
+    assert len(imports) == 1 and "confirm_no_tex=false" in imports[0]  # nor has one been: this is the first click's
     assert set(snapshot(location)) == {"taken/mine.txt"}
     question.get_by_role("button", name="Import anyway", exact=True).click()
     expect(_row(page, "readme.txt")).to_be_visible(timeout=30_000)
@@ -1011,4 +1027,4 @@ def test_cancel_while_unpacking_leaves_nothing(studio, edge_factory, tmp_path):
     wait_until_empty(location)
     with closing(studio.client()) as c:
         assert c.get(f"{studio.base}/api/v1/projects").json() == []
-    assert list((studio.data / "imports").iterdir()) == []
+    wait_until_empty(studio.data / "imports")

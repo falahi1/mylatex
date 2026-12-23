@@ -96,9 +96,10 @@ def test_moving_a_cloud_only_file_keeps_it_cloud_only(conn, paths):
         assert plan.cloud_only == ("note.tex",) and not plan.blocked
         assert is_cloud_only(folder / "note.tex"), "planning the move downloaded the file"
         apply_move(conn, paths, project, plan, True)
+        assert is_cloud_only(folder / "chapters" / "note.tex"), "the move itself downloaded the file"
         assert "\\input{chapters/note}" in (folder / "main.tex").read_text(encoding="utf-8")
         assert not (folder / "note.tex").exists()
         time.sleep(8)  # a download that the move set off would be there by now (see above)
-        assert is_cloud_only(folder / "chapters" / "note.tex"), "the move downloaded the file"
+        assert is_cloud_only(folder / "chapters" / "note.tex"), "the file was downloaded after the move"
     finally:
         _recycle(root, folder)

@@ -5,14 +5,14 @@ Branch `worktree-phase-2d-files`, base `3f8ec25`.
 
 Phase 2d adds two things. One or many files are moved in the file tree, by drag or with **Move to…** from the keyboard; the lines that name them are shown first and updated on the user's yes, and everything the app keeps about a file (open tabs in every window, history, drafts, pending agent changes, main file and profiles) follows it. Rename works the same way. **Import ZIP…** on the project list checks a ZIP before any of its content is written and opens it as a new Restricted project; a ZIP that breaks a rule is refused as a whole.
 
-Status: built on the branch, not merged. 11 tasks; Tasks 1 to 10 each ended with a clean review (fix rounds: four for Task 1, one each for Tasks 2 to 7 and 10, none for Tasks 8 and 9). Task 11 (this one) is awaiting its review, and the whole-branch review is still to come. Counts on the tree of Task 11: frontend 819 passed (61 files, 2 min 4 s), build clean; browser 58 passed, 1 deselected (the opt-in J3) in 14 min 20 s (typing lost when killed: browser 4.7 s, both 4.7 s, backend 0.0 s, limit 6.0 s); `-m tex tests/backend/test_move_real.py tests/backend/test_build_integration.py` 98 passed (11 min 52 s); fast set 2922 passed, 2 skipped (867 + 627 + 585 + 843 in four parallel parts, 6 min 17 s).
+Status: built on the branch, not merged. 11 tasks; Tasks 1 to 10 each ended with a clean review (fix rounds: four for Task 1, one each for Tasks 2 to 7 and 10, none for Tasks 8 and 9). Task 11's review was clean too, with seven minor findings. The whole-branch review of `3f8ec25..15d1335` said "ready with fixes": nothing critical, three important and seven minor findings, and no way found to lose the user's work (249 moves with 288 saves at the same time; the app killed at two points of a move). One fix wave followed (below). Counts on the final code: frontend 823 passed (61 files, 2 min 3 s), build clean; `test_journeys.py` in the browser 16 passed, 1 deselected (J3) in 3 min 37 s; `-m tex tests/backend/test_move_real.py` 18 passed (2 min 50 s); fast set 3036 passed, 2 skipped (657 + 605 + 685 + 1089 in four parallel parts, about 5 min); no failure and nothing run twice. The other browser tests and the build integration tests were last run in Task 11. Counts on the tree of Task 11: frontend 819 passed (61 files, 2 min 4 s), build clean; browser 58 passed, 1 deselected (the opt-in J3) in 14 min 20 s (typing lost when killed: browser 4.7 s, both 4.7 s, backend 0.0 s, limit 6.0 s); `-m tex tests/backend/test_move_real.py tests/backend/test_build_integration.py` 98 passed (11 min 52 s); fast set 2922 passed, 2 skipped (867 + 627 + 585 + 843 in four parallel parts, 6 min 17 s).
 
 ## Open decisions for the user
 
-1. **No recovery if the app is killed in the middle of a move** (Ruling 29). A move that fails is undone; a move cut short by a crash or a power cut is not, and nothing says so at the next start. No bytes are lost: old text is in History, a replaced image is in a file set aside beside its old place. The design names this as a non-goal; the cost is a user who finds files half moved.
+1. **No recovery if the app is killed in the middle of a move** (Ruling 29). A move that fails is undone; a move cut short by a crash or a power cut is not, and nothing says so at the next start. No bytes are lost: old text is in History, a replaced image is in a file set aside beside its old place. The design names this as a non-goal; the cost is a user who finds files half moved. The whole-branch review killed the app at two points of a move: no text was lost, and moving the file back by hand restored its place. Its suggested remedy is a note in app data while a move runs and a notice at the next start, about 50 to 70 lines.
 2. **A build that writes no PDF is reported as "succeeded with warnings"** (seen when `xdvipdfmx` ended with code 12). Older than this phase, not touched.
-3. **`\\?\C:\…` is accepted as a project location.** The overlap check compares drive names, so such a path may pass the checks for the app's own folders and for other projects. Older than this phase, not touched.
-4. **The real OneDrive test** (`test_moving_a_cloud_only_file_keeps_it_cloud_only`) is written and has not been run. It creates a throwaway folder in the user's OneDrive, so it needs their approval (`-m onedrive --run-onedrive`).
+3. **`\\?\C:\…` is accepted as a project location.** Confirmed by the whole-branch review: written that way, a folder of the app's own data can be opened as a project, and a registered folder a second time. `\\localhost\C$\…` gets past the comparison too. Older than this phase, not fixed.
+4. **The real OneDrive test** (`test_moving_a_cloud_only_file_keeps_it_cloud_only`) is written and has not been run. It creates a throwaway folder in the user's OneDrive, so it needs their approval (`-m onedrive --run-onedrive`). **`scripts/release_check.py` runs it as well:** its "OneDrive test" part is `-m onedrive --run-onedrive`, which now takes in this test beside the older one. So decide about it before running the release check.
 
 ## Assumptions
 
@@ -27,6 +27,7 @@ Status: built on the branch, not merged. 11 tasks; Tasks 1 to 10 each ended with
 - FAT, exFAT and network drives, for moving and for importing.
 - Screen readers. Roles, names and announcements are tested, but none was listened to.
 - A drag made with a real mouse, and files dragged in from Explorer: the browser tests drag through Edge's debugging interface, which uses the browser's real drag events but not Windows' own drag.
+- To try by hand: Cancel while a ZIP is still uploading; a ZIP with two main files, which asks for one; the ZIP deleted after it was chosen; two files that swap names in Explorer while the Delete dialog is open.
 
 ## What was built
 
@@ -95,6 +96,25 @@ Made by the controller, with the cost if wrong:
 47. Folders in a ZIP are limited to 247 characters, files to 259: Windows without long paths can't create longer ones, and a ZIP must be refused before it is unpacked. Cost: a very deep folder is refused on a PC that could take it.
 48. The dialog's Cancel drops the connection as well as calling the cancel route. Cost: none.
 49. The four minor findings of Task 10's review were fixed at once, as they decide whether the dialog tells the truth after a late cancel. Cost: one short round.
+50. A line that names a moved file outside the known commands is mentioned with file and line, not called broken and not edited, as a name in running text may be no reference at all. The design was amended. Cost: now and then a mention that wasn't needed.
+51. Paths in `refs.py` are compared as Windows does (`os.path.normcase`), as in `move.py`, not with `casefold`, which takes `straße` and `strasse` for one name. Cost: none.
+52. Text in `verbatim`, `lstlisting`, `minted`, `\verb` and the like is skipped, for edits and for mentions: an example isn't a reference. The design was amended. Cost: none known.
+53. The minor findings of the whole-branch review and of Task 11's review went into the one fix wave, except that builds wait while a move is being planned, which stays. Cost: a larger wave.
+54. `move.py` isn't split now, which settles Ruling 30. Decisions 1 and 3 are the user's: the first is outside the design, the second older than this phase.
+
+## The fix wave after the whole-branch review
+
+- A moved file that other lines name (`\addplot table {data/x.dat}`, `\csvreader`, quoted names) broke the build and nothing was said; those lines are now mentioned in the dialog, or else in the notice.
+- Moving `strasse.tex` rewrote `\input{straße}`. No other file of the branch compared paths that way.
+- An agent's edit whose file moves while a window applies it is recorded at the file's new place, so Undo finds it: its row is there (as an undone one) while the window is asked, and the move's own transaction updates it.
+- `\input` inside `\verb`, `verbatim` and listings is no longer updated. A `%` inside `\verb` no longer hides the rest of its line from a move.
+- A replaced image arrives in the Recycle Bin as `.plot.png.<12 digits>.studio-old`; under the short name only where the long one would pass 259 characters.
+- A session file that is busy is tried again, and one that stays busy no longer stops the move: the tabs stored in it then keep their old paths.
+- A file that vanishes while it is read is "not found", not an internal error (older than this phase).
+- Entering a project from the project list reads the session again, so tabs of files that another window moved come back.
+- An interrupted rename or edit is no longer counted as done when a move is undone, and an interrupt in one step of the undoing doesn't stop the others.
+- Tests: the double clicks land on the button they must not press, and were seen to fail without the guard; on a machine too slow for a double click the test is skipped and says so. The OneDrive test, still not run, also looks straight after the move.
+- Not done, as decided: builds wait while a move is planned.
 
 ## Checks made
 
@@ -107,19 +127,19 @@ Made by the controller, with the cost if wrong:
 - Journey J10: a ZIP holding `../evil.tex` is refused by name and leaves nothing; a ZIP with one top folder and a `latexmkrc` opens as Restricted, with the banner, and builds.
 - Beside J10: a taken name; a double click on Import with a ZIP without `.tex`; Cancel while unpacking; the backend killed while unpacking, and started again.
 - Window sizes (8 combinations of size, scaling and interface scale): the project list with the new button; the import dialog idle, refused with ten long names and running; the folder list; the move dialog with 30 long lines, its buttons in view before and after the arrow and End keys scroll the lines.
-- The new browser tests were run against a frontend broken on purpose. Without the 500 ms guard the double-click test on Replace fails; without the held-key guard the Enter test fails; with a drop label that takes the mouse, and with a folder that opens after 0.1 s, their tests fail. The double click on Import passes without the guard, because its second click falls beside the question's button; the guard there is proved by the unit test only.
-- The journeys found no fault in the app. Two failures while they were being written were the tests' own: a synthetic drag tells the page of a row it has just entered only once, and a row was pressed while the tree was still being read again after a move.
-- The logic of the OneDrive test ran once on a temporary folder with the cloud state faked, which shows only that the test itself works.
+- The new browser tests were run against a frontend broken on purpose. Without the 500 ms guard the double-click test on Replace fails; without the held-key guard the Enter test fails; with a drop label that takes the mouse, and with a folder that opens after 0.1 s, their tests fail. The double click on Import passed without the guard, because its second click fell beside the question's button; since the fix wave it falls on that button, and both double-click tests fail without the guard.
+- The journeys found no fault in the app. Three failures while they were being written were the tests' own: a synthetic drag tells the page of a row it has just entered only once; in a narrow window a plain click on a file closes the files drawer; and a row was pressed while the tree was still being read again after a move. A user who presses in that moment also drags the file that is under the pointer by then; the notice names it.
+- The logic of the OneDrive test ran once on a temporary folder with the cloud state faked, which shows only that the test itself works. It calls `apply_move` directly, so it says nothing of the file watcher of a running app; the older OneDrive test covers that one, without a move.
 
 ## Deferred minor findings
 
-For the whole-branch review to sort.
+Sorted by the whole-branch review: those marked "settled" went into the fix wave, the others stay.
 
 Task 1
 - The "beside" check in `refs.py` compares whole hits, so a line can be listed without need; it looks in each file's own folder, not the subfile's.
 - `\subfile` with `\documentclass[..]{subfiles}`, or `\@input{\jobname.#1}` in a class, lists `\includeonly` in independent main files.
 - Planning time grows with main files times references (40 main files and 2000 `\input`: 8 s).
-- `%` inside `\verb` hides the rest of its line; `\gappto\input@path` and `\let` aliases are not counted.
+- `%` inside `\verb` hides the rest of its line: settled. `\gappto\input@path` and `\let` aliases are not counted.
 
 Task 2
 - A `.tex` or style file that is a link is neither searched nor mentioned.
@@ -133,7 +153,7 @@ Task 3
 - Drives that give files no number were not looked at.
 
 Task 4
-- `except Exception` in `move.py`'s rename should be `BaseException`: an interrupted rename counts as done.
+- `except Exception` in `move.py`'s rename should be `BaseException`: an interrupted rename counts as done. Settled.
 - Two tabs that share a window id (a duplicated browser tab) count as one window, so the other one's unsaved file isn't reported.
 
 Task 5
@@ -163,12 +183,18 @@ Task 10
 - A project of the same name imported elsewhere at about the same time can be taken for a cancelled import, if this window's list is stale.
 - A finished import registered more than about 5 s after a cancel shows only at the list's next reload.
 
+Whole-branch review
+- Builds wait while a move is being planned (Ruling 53).
+
+Fix wave
+- A mention gives the file's path before the move, as the other lists in the notice do.
+- `loaded` in the session store is used by its tests only.
+
 Seen by the implementers, not decided
 - The notice after a move lists every unread or cloud-only file and can get tall.
 - A moved folder that was open is closed at its new place.
 
 ## Next
 
-- The review of Task 11, then the whole-branch review.
-- The OneDrive test, if the user approves it.
+- The user's decisions above. Decision 4 comes before the release check, which runs the new OneDrive test in its OneDrive part.
 - The merge, `scripts/release_check.py` (run by the user) and the release wait for the user's word and follow `docs/releasing.md`.
