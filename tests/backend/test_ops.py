@@ -4,8 +4,8 @@ import subprocess
 import pytest
 
 from conftest import raise_
-from studio.errors import NotFound, PathOutsideProject, TargetExists, TrashFailed, TrashUnavailable
-from studio.files.ops import build_tree, create_entry, rename_entry, trash_entries
+from studio.errors import PathOutsideProject, TargetExists, TrashFailed, TrashUnavailable
+from studio.files.ops import build_tree, create_entry, trash_entries
 
 
 def test_create_file_and_folder(project):
@@ -16,22 +16,6 @@ def test_create_file_and_folder(project):
 def test_create_refuses_existing(project):
     with pytest.raises(TargetExists): create_entry(project, "main.tex", "file")
     assert (project / "main.tex").read_bytes() == b"hello\n"
-
-
-def test_rename_refuses_existing_target(project):
-    (project / "b.tex").write_bytes(b"b")
-    with pytest.raises(TargetExists): rename_entry(project, "main.tex", "b.tex")
-    assert (project / "b.tex").read_bytes() == b"b" and (project / "main.tex").exists()
-
-
-def test_case_only_rename_changes_case(project):
-    rename_entry(project, "main.tex", "Main.tex")
-    assert "Main.tex" in os.listdir(project)
-    assert (project / "Main.tex").read_bytes() == b"hello\n"
-
-
-def test_rename_missing_source(project):
-    with pytest.raises(NotFound): rename_entry(project, "no.tex", "x.tex")
 
 
 def test_trash_failure_keeps_file(project, monkeypatch):
@@ -89,30 +73,18 @@ def test_tree_truncates_at_limit(project):
     assert build_tree(project, limit=3)[1] is True
 
 
-def test_permission_errors_on_create_and_rename_are_file_locked(project, monkeypatch, share_lock):
+def test_permission_error_on_create_is_file_locked(project, monkeypatch):
     from studio.errors import FileLocked
-    lock, _ = share_lock
-    lock(project / "main.tex")
-    with pytest.raises(FileLocked) as ei: rename_entry(project, "main.tex", "other.tex")
-    assert ei.value.detail == {"reason": "locked"}
     monkeypatch.setattr("studio.files.ops.open", raise_(PermissionError(13, "denied")), raising=False)
-    with pytest.raises(FileLocked): create_entry(project, "new.tex", "file")
+    with pytest.raises(FileLocked) as ei: create_entry(project, "new.tex", "file")
+    assert ei.value.detail == {"reason": "locked"}
 
 
-def test_other_oserror_on_create_and_rename_is_typed(project, monkeypatch):
+def test_other_oserror_on_create_is_typed(project, monkeypatch):
     import errno
     from studio.errors import FileOperationFailed
     monkeypatch.setattr("studio.files.ops.open", raise_(OSError(errno.EIO, "io")), raising=False)
     with pytest.raises(FileOperationFailed): create_entry(project, "new.tex", "file")
-    monkeypatch.setattr("studio.files.ops.os.rename", raise_(OSError(errno.EIO, "io")))
-    with pytest.raises(FileOperationFailed): rename_entry(project, "main.tex", "b.tex")
-
-
-def test_folder_cannot_be_renamed_into_itself(project):
-    from studio.errors import InvalidRequest
-    (project / "a" / "b").mkdir(parents=True)
-    with pytest.raises(InvalidRequest): rename_entry(project, "a", "a/b/a")
-    assert (project / "a" / "b").is_dir()
 
 
 def test_unreadable_subfolder_keeps_its_node_and_flags_it(project, monkeypatch):

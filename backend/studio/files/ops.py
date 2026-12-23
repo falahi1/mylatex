@@ -8,7 +8,7 @@ from typing import Literal
 
 from send2trash import send2trash
 
-from studio.errors import (FileLocked, FileOperationFailed, InvalidRequest, NotFound, TargetExists,
+from studio.errors import (FileLocked, FileOperationFailed, NotFound, TargetExists,
                            TrashFailed, TrashUnavailable)
 from studio.files.atomic import TMP_SUFFIX
 from studio.files.classify import classify
@@ -17,10 +17,6 @@ from studio.files.pathguard import resolve_in_project
 log = logging.getLogger(__name__)
 
 _DRIVE_FIXED = 3  # GetDriveTypeW: DRIVE_FIXED
-
-
-def norm_path(p: Path) -> str:
-    return os.path.normcase(str(p))
 
 
 def _map_oserror(exc: OSError, rel_path: str):
@@ -44,25 +40,6 @@ def create_entry(project_root: Path, rel_path: str, kind: Literal["file", "folde
         raise NotFound("Parent folder not found", {"path": rel_path}) from None
     except OSError as exc:
         raise _map_oserror(exc, rel_path) from exc
-
-
-def rename_entry(project_root: Path, src: str, dst: str) -> None:
-    source = resolve_in_project(project_root, src, must_exist=True)
-    # resolve() adopts the on-disk case of an existing file; keep the requested case.
-    target = resolve_in_project(project_root, dst).parent / dst.replace("\\", "/").split("/")[-1]
-    if target.exists() and not os.path.samefile(source, target):
-        raise TargetExists("Target already exists", {"path": dst})
-    src_n, dst_n = Path(norm_path(source)), Path(norm_path(target))
-    if source.is_dir() and dst_n != src_n and dst_n.is_relative_to(src_n):
-        raise InvalidRequest("A folder cannot be moved into itself", {"path": dst})
-    try:
-        os.rename(source, target)
-    except FileExistsError:
-        raise TargetExists("Target already exists", {"path": dst}) from None
-    except FileNotFoundError:
-        raise NotFound("Parent folder not found", {"path": dst}) from None
-    except OSError as exc:
-        raise _map_oserror(exc, dst) from exc
 
 
 def _drive_type(path: Path) -> int:

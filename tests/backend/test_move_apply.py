@@ -582,6 +582,88 @@ def test_rename_that_never_happened_needs_no_undo(monkeypatch, conn, paths, proj
     assert state(project, conn, paths) == before
 
 
+def test_moved_file_that_is_lost_is_told_though_another_took_its_old_name(monkeypatch, conn, paths, project, root):
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {})
+
+    def fail(*args):
+        (root / "parts/plot.png").unlink()
+        put(root, "plot.png", b"another program's")
+        raise OSError(5, "injected")
+    monkeypatch.setattr(move, "follow_move", fail)
+    with pytest.raises(MoveIncomplete) as e:
+        apply_move(conn, paths, project, plan, False)
+    assert [f["path"] for f in e.value.detail["files"]] == ["plot.png"]
+    assert (root / "plot.png").read_bytes() == b"another program's"
+
+
+@pytest.mark.parametrize("source", ["gone", "replaced"])
+def test_undo_leaves_another_programs_file_at_the_new_name(monkeypatch, conn, paths, project, root, source):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {})
+    before = state(project, conn, paths)
+    real = move._rename_retrying
+
+    def rename(src, dst):
+        if src == root / "plot.png":
+            put(root, "parts/plot.png", b"another program's")
+            src.unlink()
+            if source == "replaced":
+                put(root, "plot.png", b"newer")
+        real(src, dst)
+    monkeypatch.setattr(move, "_rename_retrying", rename)
+    with pytest.raises(MoveChanged) as e:
+        apply_move(conn, paths, project, plan, False)
+    assert e.value.detail == {"path": "plot.png"}
+    before["files"]["parts/plot.png"] = b"another program's"
+    del before["files"]["plot.png"]
+    if source == "replaced":
+        before["files"]["plot.png"] = b"newer"
+    assert state(project, conn, paths) == before
+
+
+@pytest.mark.parametrize("lost", [False, True], ids=["never set aside", "set aside, then lost"])
+def test_undo_of_setting_a_file_aside_goes_by_what_happened(monkeypatch, conn, paths, project, root, lost):
+    """Another program puts a file at the replaced file's name, before or after that one was set aside."""
+    put(root, "parts/plot.png", b"replaced")
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {"plot.png": "replace"})
+    real, asides = move._rename_retrying, []
+
+    def rename(src, dst):
+        if dst.name.endswith(".studio-old"):
+            asides.append(dst)
+            if not lost:
+                put(root, "newer.png", b"newer")
+                os.replace(root / "newer.png", src)
+                raise PermissionError(13, "held")
+        elif src == root / "plot.png":
+            asides[0].unlink()
+            put(root, "parts/plot.png", b"newer")
+        real(src, dst)
+    monkeypatch.setattr(move, "_rename_retrying", rename)
+    with pytest.raises(MoveIncomplete if lost else FileLocked) as e:
+        apply_move(conn, paths, project, plan, False)
+    if lost:
+        assert [f["path"] for f in e.value.detail["files"]] == ["parts/plot.png"]
+    else:
+        assert e.value.detail["path"] == "parts/plot.png"
+    assert (root / "plot.png").read_bytes() == b"new plot" and names(root / "parts") == ["plot.png"]
+    assert (root / "parts/plot.png").read_bytes() == b"newer"
+
+
+def test_edited_file_that_moved_is_put_back(monkeypatch, conn, paths, project, root):
+    """Its text was written anew, so it is no longer the file that was renamed."""
+    put(root, "ch/one.tex", b"\\input{ch/deep/two}\n")
+    keep_work(conn, paths, project, "ch/one.tex")
+    items = [Item("ch/one.tex", "parts/one.tex"), Item("ch/deep/two.tex", "parts/two.tex")]
+    plan = plan_move(conn, paths, project, items, {})
+    assert "ch/one.tex" in {e.path for e in plan.paths.edits}
+    before = state(project, conn, paths)
+    monkeypatch.setattr(move, "follow_move", raise_(OSError(5, "injected")))
+    with pytest.raises(FileOperationFailed):
+        apply_move(conn, paths, project, plan, True)
+    assert state(project, conn, paths) == before
+
+
 def test_item_deleted_just_before_its_rename(monkeypatch, conn, paths, project, root):
     keep_work(conn, paths, project, "ch/one.tex")
     plan = plan_move(conn, paths, project, [Item("ch", "parts/ch"), Item("plot.png", "parts/plot.png")], {})

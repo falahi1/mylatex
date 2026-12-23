@@ -364,21 +364,25 @@ def test_rename_to_its_own_name_publishes_nothing(client, pid, events):
     assert events == []
 
 
-def test_rename_of_a_main_file_moves_its_record(client, pid, conn, events):
+def test_rename_of_a_main_file_moves_its_record(client, pid, root, conn, events):
     add_main_file(conn, pid, "main.tex")
     assert rename(client, pid, "main.tex", "Main.tex").status_code == 200
+    assert "Main.tex" in os.listdir(root) and (root / "Main.tex").read_bytes() == MAIN
     assert [m.rel_path for m in list_main_files(conn, pid)] == ["Main.tex"]
     assert [kind for kind, _ in events] == ["files.moved", "projects.changed"]
 
 
-def test_rename_errors_stay_as_they_were(client, pid, root, events):
+def test_rename_errors_stay_as_they_were(client, pid, root, events, monkeypatch):
+    before = files(root)
     for src, dst, want in (("plot.png", "main.tex", (409, "target_exists")), ("gone", "x", (404, "not_found")),
                            ("plot.png", "nowhere/plot.png", (404, "not_found")),
                            ("ch", "ch/ch", (400, "invalid_request")),
                            ("plot.png", "../plot.png", (400, "path_outside_project"))):
         assert error(rename(client, pid, src, dst)) == want
     assert rename(client, pid, "plot.png", "main.tex").json()["detail"] == {"path": "main.tex"}
-    assert events == []
+    monkeypatch.setattr(move, "_rename_retrying", raise_(OSError(5, "injected")))
+    assert error(rename(client, pid, "plot.png", "b.png")) == (500, "file_operation_failed")
+    assert files(root) == before and events == []
 
 
 @pytest.mark.parametrize("target, want", [("plot.png", (404, "not_found")), ("parts/plot.png", (409, "target_exists"))])

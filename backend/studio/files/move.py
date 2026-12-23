@@ -506,18 +506,10 @@ def _signature(path: Path) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
-def _is_spelled(root: Path, rel: str) -> bool:
-    """Whether a file or folder is there, in this spelling."""
-    try:
-        return posixpath.basename(rel) in os.listdir((root / rel).parent)
-    except FileNotFoundError:
-        return False
-
-
 def _is_at(root: Path, rel: str, itself: tuple[int, int]) -> bool:
     """Whether that very file or folder is there, in this spelling."""
     try:
-        return _identity(root / rel) == itself and _is_spelled(root, rel)
+        return _identity(root / rel) == itself and posixpath.basename(rel) in os.listdir((root / rel).parent)
     except FileNotFoundError:
         return False
 
@@ -662,10 +654,9 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                 raise
 
     def rename_back(src: str, dst: str, itself: tuple[int, int]) -> None:
-        if _is_at(root, src, itself):
-            return
-        # What is at the old place may be another program's: if nothing is at the new one, the rename never happened.
-        if not _is_spelled(root, dst) and (dst in unmoved or os.path.lexists(root / src)):
+        # A rename that failed and did not put the item at its new place never happened: what is at either place now
+        # is another program's. After one that did happen the item may have a new identity, as an edited file has.
+        if _is_at(root, src, itself) or (dst in unmoved and not _is_at(root, dst, itself)):
             return
         with _naming(root, dst, src):
             _rename_retrying(root / dst, root / src)
