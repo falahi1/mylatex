@@ -8,6 +8,7 @@ interface SessionStore {
   /** The windows as last read from, or written to, the backend. */
   windows: WindowState[];
   loaded: boolean;
+  /** Reads the session, after writing what this window has not written yet. */
   load: () => Promise<Session | null>;
   /** Replaces this project's entry and schedules a write: at most one per 2 s, at once on pagehide. */
   setWindow: (state: WindowState) => void;
@@ -16,6 +17,8 @@ interface SessionStore {
 let lastWrite = 0;
 let timer: ReturnType<typeof setTimeout> | null = null;
 let dirty = false;
+/** The write under way, or the last one. */
+let writing: Promise<void> = Promise.resolve();
 let warned = false;
 /** This window's latest state: what the next write puts in its entry. */
 let own: WindowState | null = null;
@@ -80,7 +83,7 @@ export const useSession = create<SessionStore>((set) => {
 
   function schedule() {
     if (timer) return;
-    timer = setTimeout(() => void write(false), Math.max(0, lastWrite + MIN_GAP_MS - Date.now()));
+    timer = setTimeout(() => void (writing = write(false)), Math.max(0, lastWrite + MIN_GAP_MS - Date.now()));
   }
 
   window.addEventListener("pagehide", () => void write(true));
@@ -89,6 +92,9 @@ export const useSession = create<SessionStore>((set) => {
     windows: [],
     loaded: false,
     load: async () => {
+      // The answer must hold this window's latest state.
+      if (dirty) writing = writing.then(() => write(false));
+      await writing;
       const r = await api.get<{ session: Session | null }>("/session");
       fetched = r.session?.windows ?? [];
       set({ windows: fetched, loaded: true });

@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view";
 import App from "./App";
 import { events } from "./api/events";
 import type { Session, WindowState } from "./api/types";
-import { useRestore } from "./restore";
+import { enterProject, useRestore } from "./restore";
 import { useConnection } from "./stores/connection";
 import { useEditor } from "./stores/editor";
 import { useProjects } from "./stores/projects";
@@ -345,4 +345,47 @@ test.each(["a.tex", "sub/a.tex"])("restore: a file that moves while the tabs com
   expect(useEditor.getState().tabs[1]).toMatchObject({ text: "\\input{sub/a}\n", baseHash: "hb2" });
   expect(useEditor.getState().active).toBe("sub/a.tex");
   events.disconnect();
+});
+
+/** The window entered p1, went back to the list, and enters again; `meanwhile` changes the session the backend holds. */
+async function enterAgain(meanwhile: (stored: WindowState[]) => WindowState[], wait: number, routes: Record<string, unknown> = {}) {
+  vi.useFakeTimers({ shouldAdvanceTime: true });
+  let stored = [win("p1", [savedTab], "a.tex")];
+  const api = start({
+    "GET /session": () => ({ session: { windows: stored } }),
+    "PUT /session": (body: unknown) => {
+      stored = (body as Session).windows;
+    },
+    "GET /projects/p1/file?path=b.tex": file("b.tex", "B\n", "hb"),
+    "GET /projects/p1/file?path=sub/a.tex": file("sub/a.tex", "A\nline two\n", "ha"),
+    ...routes,
+  });
+  await screen.findByRole("tab", { name: /a\.tex/ });
+  await waitFor(() => expect(useRestore.getState().ready).toBe("p1"));
+  await act(() => vi.advanceTimersByTimeAsync(4000)); // nothing waits to be written
+  await act(() => useEditor.getState().open("b.tex"));
+  await act(() => vi.advanceTimersByTimeAsync(wait));
+  act(() => useProjects.getState().closeProject());
+  await screen.findByRole("table", { name: "Projects" });
+  stored = meanwhile(stored);
+  await act(async () => void (await enterProject("p1")));
+  return api;
+}
+const openTabs = () => useEditor.getState().tabs.map((t) => t.path);
+
+test("restore: a file moved by another window while this one was on the project list comes back at its new path", async () => {
+  await enterAgain((stored) => JSON.parse(JSON.stringify(stored).replaceAll('"a.tex"', '"sub/a.tex"')) as WindowState[], 4000);
+  expect(openTabs()).toEqual(["sub/a.tex", "b.tex"]);
+});
+
+test("restore: a tab opened just before the project was left is there on entering it again", async () => {
+  await enterAgain((stored) => stored, 0);
+  expect(openTabs()).toEqual(["a.tex", "b.tex"]);
+});
+
+test("restore: when the session can't be read again, the tabs this window knows come back", async () => {
+  let fail = false;
+  const answer = () => (fail ? new Response("{}", { status: 500 }) : { session: { windows: [win("p1", [savedTab], "a.tex")] } });
+  await enterAgain((stored) => ((fail = true), stored), 4000, { "GET /session": answer });
+  expect(openTabs()).toEqual(["a.tex", "b.tex"]);
 });

@@ -34,14 +34,10 @@ export function sessionTabsOf(s: Pick<EditorStore, "tabs" | "active">): Pick<Win
   return { tabs, active_tab: s.active };
 }
 
+/** Read again each time: another window may have moved the project's files since. Without an answer, what this window knows. */
 async function savedWindow(projectId: string): Promise<WindowState | null> {
-  try {
-    const { loaded, load, windows } = useSession.getState();
-    const list = loaded ? windows : ((await load())?.windows ?? []);
-    return list.find((w) => w.project_id === projectId) ?? null;
-  } catch {
-    return null;
-  }
+  await useSession.getState().load().catch(() => null);
+  return useSession.getState().windows.find((w) => w.project_id === projectId) ?? null;
 }
 
 /** A tab for a file with no draft to restore; null when the file is gone or can't be read. */
