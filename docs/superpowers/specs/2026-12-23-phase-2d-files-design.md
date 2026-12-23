@@ -173,7 +173,7 @@ commands or its own latexmkrc until you trust it.
 
 ### 5.1 API
 
-- `POST /projects/{id}/files/move/preview` `{items: [{from, to}], on_clash: {from: "replace" | "keep_both" | "skip"}}`. `to` is the full new path, so rename is a one-item move. Returns `{clashes, edits: [{path, line, before, after}], unfixable: [{path, line, text, reason}], unchecked: {macro_paths, cloud_only, moved_styles}, blocked, token}`. It changes nothing. `blocked` separates reasons that stop any move from those that stop only the updates.
+- `POST /projects/{id}/files/move/preview` `{items: [{from, to}], on_clash: {from: "replace" | "keep_both" | "skip"}}`. `to` is the full new path, so rename is a one-item move. Returns `{clashes, edits: [{path, line, before, after}], unfixable: [{path, line, text, reason}], unchecked: {macro_paths, cloud_only, unread, moved_styles}, blocked, token}`. It changes nothing. `blocked` separates reasons that stop any move from those that stop only the updates.
 - `POST /projects/{id}/files/move` with the same body plus `update_paths` and `token`. The token stands for the resolved plan and the content hash of every file to be edited. If either no longer matches, the answer is a conflict and the frontend previews again. Unresolved clashes are refused.
 - `POST /projects/{id}/file/rename` stays, implemented as a one-item move without path updates.
 - `POST /projects/import-zip` (reserved in the main spec) takes the ZIP as a raw streamed body, like the upload route, with name, location, an import id and `confirm_no_tex` as parameters. Name, location and overlap rules are checked before the body is read. A cancel route takes the import id; a dropped connection cancels too. Progress is an event carrying the import id.
