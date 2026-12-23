@@ -69,7 +69,7 @@ def test_escaped_percent_is_not_a_comment():
 @pytest.mark.parametrize("piece", [
     r"\includegraphics[", r"\includegraphics[a]", r"\input{", r"\graphicspath{{a}   ", r"\%", "\\", "%", " ",
     r"\bibliography{a,", r"\input{a}", "\\bibliography{a," * 200 + "}", "\\includegraphics[" * 200 + "]{a}",
-    "\\addbibresource" + " " * 4000 + "}", "\\input ", "\\newcommand" + " " * 60 + "\\input"])
+    "\\addbibresource" + " " * 4000 + "}", "\\input ", "\\documentclass[", "\\newcommand" + " " * 60 + "\\input"])
 def test_long_hostile_lines_are_read_quickly(piece):
     text = "% !TEX root = a" + " " * 200_000 + "b\n" + piece * (400_000 // len(piece))
     start = time.perf_counter()
@@ -274,7 +274,11 @@ def test_includeonly_in_a_file_a_main_may_load_unseen_is_listed_when_the_include
 
 
 @pytest.mark.parametrize("load", [
-    r"\import{../lib/}{pre}", r"\InputIfFileExists{../lib/pre}{}{}", r"\def\input@path{{../lib/}}\input{pre}"])
+    r"\import{../lib/}{pre}", r"\InputIfFileExists{../lib/pre}{}{}", r"\def\input@path{{../lib/}}\input{pre}",
+    r"\makeatletter\@input{../lib/pre}", r"\makeatletter\@@input ../lib/pre ",
+    r"\makeatletter\@input@{../lib/pre}",
+    r"\subfileinclude{../lib/pre}", r"\includestandalone{../lib/pre}", r"\loadglsentries{../lib/pre}",
+    r"\ExplSyntaxOn\file_input:n{../lib/pre}", r"\documentclass[../lib/pre]{subfiles}"])
 @pytest.mark.parametrize("in_style", [False, True])
 def test_includeonly_is_listed_when_a_main_loads_it_in_a_way_that_is_not_followed(load, in_style):
     texts = {"lib/pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{lib/pre}\include{ch/one}",
@@ -294,6 +298,26 @@ def test_main_file_that_was_not_read_may_load_anything():
     assert plan(texts, moves, mains=["other.tex"]).unfixable == ()
     got = plan(texts, moves, ["src/main.tex"], mains=TWO_MAINS)
     assert [u.path for u in got.unfixable] == ["pre.tex"]
+
+
+@pytest.mark.parametrize("style", ["src/t.cls", "t.sty"])
+def test_style_file_that_was_not_read_may_load_anything(style):
+    texts = {"pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{pre}\include{ch/one}", "ch/one.tex": "",
+             "src/main.tex": r"\documentclass{t}\include{ch/one}"}
+    moves = [("ch/one.tex", "src/p/one.tex")]
+    assert plan(texts, moves, mains=TWO_MAINS).unfixable == ()
+    got = plan(texts, moves, [style], mains=TWO_MAINS)
+    assert [(e.path, e.new_name) for e in got.edits] == [("other.tex", "src/p/one"), ("src/main.tex", "p/one")]
+    assert [u.path for u in got.unfixable] == ["pre.tex"]
+
+
+def test_subfile_may_load_files_from_its_own_folder():
+    # The subfiles package reads \input{pre} in lib/sub.tex from lib/, which is not followed.
+    texts = {"lib/pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{lib/pre}\include{ch/one}",
+             "ch/one.tex": "", "lib/sub.tex": r"\input{pre}",
+             "src/main.tex": r"\subfile{../lib/sub}\include{ch/one}"}
+    got = plan(texts, [("ch/one.tex", "src/p/one.tex")], mains=TWO_MAINS)
+    assert [u.path for u in got.unfixable] == ["lib/pre.tex"]
 
 
 def test_included_pdf_does_not_widen_the_includeonly_comparison():
@@ -502,7 +526,9 @@ def test_quoted_and_braced_names_are_counted_not_updated(src):
     r"\newcommand{\inp}{\input}\inp{ch/one}", r"\newcommand{\fig}{\includegraphics}\fig{figures/plot}",
     r"\import{ch/}{one}", r"\import*{ch/}{one}", r"\subimport{ch/}{one}", r"\includefrom{ch/}{one}",
     r"\subincludefrom{ch/}{one}", r"\inputfrom{ch/}{one}", r"\subinputfrom*{ch/}{one}",
-    r"\InputIfFileExists{ch/one}{}{}"])
+    r"\InputIfFileExists{ch/one}{}{}", r"\@input{ch/one}", r"\subfileinclude{ch/one}", r"\@@input ch/one ",
+    r"\@input@{ch/one}", r"\includestandalone[width=1cm]{ch/one}", r"\loadglsentries{ch/one}",
+    r"\file_input:n {ch/one}", r"\documentclass[ch/one]{subfiles}"])
 def test_command_that_cannot_be_read_is_counted(src):
     got = plan({"main.tex": src + "\n"}, [("ch", "parts"), ("figures", "img"), ("refs.bib", "bib/refs.bib")],
                ["ch/one.tex", "figures/plot.png", "refs.bib"])
@@ -512,6 +538,7 @@ def test_command_that_cannot_be_read_is_counted(src):
 @pytest.mark.parametrize("src", [
     r"\newcommand{\input}[1]{x}", r"\renewcommand\input[1]{x}", r"\renewcommand*{\input}{x}", r"\def\input#1{x}",
     r"\RenewDocumentCommand\includegraphics{sO{}m}{x}", r"\let\oldinput\input \let\old=\include x",
+    r"\newcommand{\subfileinclude}{x}", r"\def\@input#1{x}", r"\documentclass[ch/one]{article}",
     r"\newcommand{\import}[2]{x}", r"\renewcommand\import{x}", r"\let\old\import", r"\def\InputIfFileExists#1{x}",
     r"\newcommand{\input}", r"\renewcommand{\input}", r"\NewCommandCopy{\old}{\input}",
     r"\let\input\oldinput", r"\input{}", r"\includegraphics[width=1cm]{}", r"\let\Ginput@path\input@path"])

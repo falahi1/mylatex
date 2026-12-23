@@ -39,13 +39,17 @@ _COMMANDS: dict[str, tuple[RefKind, re.Pattern[str]]] = {
 # Not read, only counted: these load LaTeX files that are then not followed, and the others load no LaTeX.
 _UNREAD: dict[str, RefKind] = {
     **dict.fromkeys(("import", "subimport", "includefrom", "subincludefrom", "inputfrom", "subinputfrom",
-                     "InputIfFileExists"), "input"),
+                     "InputIfFileExists", "@input", "@@input", "@input@", "subfileinclude", "includestandalone",
+                     "loadglsentries", "file_input:n"), "input"),
     **dict.fromkeys(("lstinputlisting", "includepdf", "includesvg", "verbatiminput", "inputminted"), "other"),
 }
 # One of the commands, or any other escaped character, so that `\\input` and `\%` are read as TeX reads them.
-_COMMAND_RE = re.compile(rf"\\(?:({'|'.join([*_COMMANDS, *_UNREAD])}|input@path)(?![A-Za-z@])|.)", re.DOTALL)
+_COMMAND_RE = re.compile(
+    rf"\\(?:({'|'.join([*_COMMANDS, *_UNREAD])}|input@path|documentclass)(?![A-Za-z@])|.)", re.DOTALL)
 _COMMENT_RE = re.compile(r"\\.|%[^\n]*", re.DOTALL)
 
+# A chapter of the subfiles package, compiled on its own, loads the preamble of the file in the brackets.
+_SUBFILES_CLASS_RE = re.compile(r"\\documentclass\s*\[[^\]]*\]\s*\{\s*subfiles\s*\}")
 _SPACE_RE = re.compile(r"\s*")
 _MAGIC_ROOT_START_RE = re.compile(r"\s*%\s*!\s*TeX\s+(?:TS-)?root\s*=", re.IGNORECASE)
 # What stands before a command that is being defined, or copied under another name, rather than used.
@@ -168,6 +172,10 @@ def find_refs(text: str) -> list[Ref]:
             continue
         if defined or _COPIED_RE.search(before) or _SPACE_RE.match(blanked, command.end()).end() == len(blanked):
             continue  # not used here, only named
+        if command[1] == "documentclass":
+            if _SUBFILES_CLASS_RE.match(blanked, at, at + MAX_COMMAND):
+                found[at] = ("input", command[0], True)
+            continue
         if command[1] in _UNREAD:
             found[at] = (_UNREAD[command[1]], command[0], True)
             continue
@@ -294,22 +302,28 @@ def _uncheckable(ref: Ref) -> bool:
 def _reach(main: str, packages: list[str], view: _View, refs: dict[str, list[Ref]],
            by_key: dict[str, str]) -> tuple[list[str], bool]:
     r"""The main file, the packages, and all they name with `\input`, `\include` or `\subfile`, to any depth; and
-    whether each project file so named has a text here."""
+    whether that is known to be all, so that each project file so named has a text here."""
     reached: dict[str, None] = {}
     waiting, all_read = [*packages, main], True
+    subfiles = beside = False
     while waiting:
         here = waiting.pop()
         if here in reached:
             continue
         reached[here] = None
+        own = replace(view, folder=posixpath.dirname(here))
         for ref in refs[here]:
+            subfiles = subfiles or ref.kind == "subfile"
+            if ref.kind in _LOADS and (near := _lookup(own, ref.kind, ref.name)) and not near.from_root:
+                beside = beside or near != _lookup(view, ref.kind, ref.name)
             if ref.kind in _LOADS and (hit := _lookup(view, ref.kind, ref.name)):
                 path = by_key.get(hit.path.casefold())
                 if path is None:
                     all_read = False
                 elif path not in reached:
                     waiting.append(path)
-    return list(reached), all_read
+    # \subfile makes names in its file relative to that file's own folder, which is not followed.
+    return list(reached), all_read and not (subfiles and beside)
 
 
 def _without_tex(name: str) -> str:
@@ -437,8 +451,10 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
                 includes.setdefault(_without_tex(ref.name), []).append((path, ref))
 
     texts = {path.casefold() for path in sources}
+    unread = {path for path in before.files if path not in texts}
     all_seen = (all(c.all_seen for used_by in contexts.values() for c in used_by)
-                and not any(m.casefold() in before.files and m.casefold() not in texts for m in mains))
+                and unread.isdisjoint(m.casefold() for m in mains)
+                and not any(path.endswith(PACKAGE_SUFFIXES) for path in unread))
     matched: dict[tuple[str, frozenset[int] | None], set[tuple[str | None, str | None]]] = {}
 
     def include_results(name: str, used_by: list[_Context]) -> set[tuple[str | None, str | None]]:
