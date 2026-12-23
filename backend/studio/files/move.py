@@ -63,8 +63,9 @@ class MovePlan:
     paths: PathPlan  # offsets are into the text `read_text` gives
     hashes: dict[str, str]  # of each file to be edited or replaced
     cloud_only: tuple[str, ...]  # files not searched for paths, because reading would download them
+    unread: tuple[str, ...]  # files not searched either: locked, too large or not text
     moved_styles: tuple[str, ...]  # moved .sty and .cls files: lines that load them are not checked
-    token: str  # stands for all of the above that decides what is written; not for `blocked`
+    token: str  # stands for all of the above that decides what is written; not for `blocked` or `unread`
 
 
 @dataclass(frozen=True)
@@ -196,7 +197,8 @@ def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
                 def in_the_way(path: Path) -> bool:
                     rel = path.relative_to(root).as_posix()
                     return _key(rel) in wanted | claimed or taken(rel, item.src)
-                item = Item(item.src, _free_name(root / item.dst, in_the_way).relative_to(root).as_posix())
+                free = _free_name(root / item.dst, in_the_way, folder=(root / item.src).is_dir())
+                item = Item(item.src, free.relative_to(root).as_posix())
             else:
                 why_not = ("Another selected item has the same name." if second
                            else _why_not_replace(root, item, in_use, moving))
@@ -229,12 +231,13 @@ def _files(root: Path) -> list[str]:
     return found
 
 
-def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], dict[str, str], list[str]]:
-    """(texts, their files' hashes, cloud-only files) of the files searched for paths. The text is
-    `read_text(root, path).content`: line ends as LF, no BOM. A file that can't be read as text is left out."""
+def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], dict[str, str], list[str], list[str]]:
+    """(texts, their files' hashes, cloud-only files, unreadable files) of the files searched for paths. The text is
+    `read_text(root, path).content`: line ends as LF, no BOM."""
     sources: dict[str, Source] = {}
     hashes: dict[str, str] = {}
     cloud_only: list[str] = []
+    unread: list[str] = []
     for rel in files:
         if not rel.lower().endswith((".tex", *STYLE_SUFFIXES)):
             continue
@@ -246,10 +249,11 @@ def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], 
         try:
             text = read_text(root, rel)
         except (StudioError, OSError):
+            unread.append(rel)
             continue
         sources[rel] = Source(text.content, text.encoding)
         hashes[rel] = text.hash
-    return sources, hashes, sorted(cloud_only)
+    return sources, hashes, sorted(cloud_only), sorted(unread)
 
 
 def _hash_file(root: Path, rel: str) -> str:
@@ -339,10 +343,11 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
 
     path_plan, hashes = PathPlan((), (), 0), {}
     cloud_only: list[str] = []
+    unread: list[str] = []
     styles: list[str] = []
     if moving:
         files = frozenset(_files(root))
-        sources, source_hashes, cloud_only = _read_sources(root, files)
+        sources, source_hashes, cloud_only, unread = _read_sources(root, files)
         detected = [c.rel_path for c in detect_roots(root, skip=frozenset(cloud_only))]
         path_plan = plan_updates(sources, files, list(dict.fromkeys(main_files + detected)),
                                  [(i.src, i.dst) for i in moving], replaced)
@@ -356,4 +361,4 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
         blocked += _update_blocks(root, path_plan.edits, sources, in_use, pending,
                                   _keys(b.path for b in stops if b.code == "unsaved"))
     return MovePlan(tuple(moving), replaced, tuple(clashes), tuple(blocked), path_plan, hashes, tuple(cloud_only),
-                    tuple(styles), _token(moving, replaced, path_plan.edits, hashes))
+                    tuple(unread), tuple(styles), _token(moving, replaced, path_plan.edits, hashes))

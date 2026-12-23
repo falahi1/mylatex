@@ -154,6 +154,19 @@ def test_clash_folder_and_mixed_cannot_replace(plan, root, src, make):
     assert plan(item, on_clash={src: "keep_both"}).items == (Item(src, f"figures/{src} (2)"),)
 
 
+@pytest.mark.parametrize("taken_by", ["figures/v1.2/x.tex", "figures/v1.2"])
+def test_keep_both_numbers_a_folder_after_its_whole_name(plan, root, taken_by):
+    put(root, "v1.2/one.tex")
+    put(root, taken_by)
+    assert plan(("v1.2", "figures/v1.2"), on_clash={"v1.2": "keep_both"}).items == (Item("v1.2", "figures/v1.2 (2)"),)
+
+
+def test_keep_both_numbers_a_file_before_its_extension_also_when_a_folder_has_the_name(plan, root):
+    put(root, "figures/plot.png/x")
+    p = plan(("plot.png", "figures/plot.png"), on_clash={"plot.png": "keep_both"})
+    assert p.items == (Item("plot.png", "figures/plot (2).png"),)
+
+
 def test_a_link_at_the_destination_cannot_be_replaced(plan, root, tmp_path):
     (tmp_path / "gone").mkdir()
     _winapi.CreateJunction(str(tmp_path / "gone"), str(root / "figures/plot.png"))
@@ -350,11 +363,22 @@ def test_cloud_only_tex_is_not_read(plan, root, monkeypatch):
 
 def test_unreadable_or_binary_tex_is_skipped(plan, root, share_lock, monkeypatch):
     monkeypatch.setattr("studio.files.save.RETRY_DELAYS_S", ())
-    put(root, "binary.tex", b"\x00\x01\\includegraphics{plot}")
-    put(root, "locked.tex", b"\\includegraphics{plot}")
+    monkeypatch.setattr("studio.files.save.MAX_TEXT_BYTES", 1000)
+    monkeypatch.setattr(move, "is_cloud_only", lambda p: p.name == "cloud.tex")
+    token = plan(("plot.png", "figures/plot.png")).token
+    line = b"\\includegraphics{plot}"
+    put(root, "binary.tex", b"\x00\x01" + line)
+    put(root, "binary.cls", b"\x00")
+    put(root, "large.sty", line + b"%" * 1000)
+    put(root, "locked.tex", line)
+    put(root, "cloud.tex", line)
+    put(root, "binary.png", b"\x00")  # not searched for paths, so not missed either
     share_lock[0](root / "locked.tex")
     p = plan(("plot.png", "figures/plot.png"))
     assert [e.path for e in p.paths.edits] == ["main.tex"]
+    assert p.unread == ("binary.cls", "binary.tex", "large.sty", "locked.tex")
+    assert p.cloud_only == ("cloud.tex",)
+    assert p.token == token
 
 
 def test_unread_files_still_count_as_files(plan, root, monkeypatch):

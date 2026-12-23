@@ -40,10 +40,11 @@ class UploadResult:
     outcome: Literal["written", "replaced", "skipped"]
 
 
-def _free_name(target: Path, taken: Callable[[Path], bool] = Path.exists) -> Path:
+def _free_name(target: Path, taken: Callable[[Path], bool] = Path.exists, folder: bool = False) -> Path:
+    stem, suffix = (target.name, "") if folder else (target.stem, target.suffix)  # a folder has no extension
     n = 2
     while True:
-        candidate = target.with_name(f"{target.stem} ({n}){target.suffix}")
+        candidate = target.with_name(f"{stem} ({n}){suffix}")
         validate_name(candidate.name)
         if not taken(candidate):
             return candidate
