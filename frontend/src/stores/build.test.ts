@@ -3,6 +3,7 @@ import { events } from "../api/events";
 import { mockApi } from "../test/mockApi";
 import { useConnection } from "./connection";
 import { useEditor } from "./editor";
+import { newTabId } from "./editorShared";
 import { useBuild } from "./build";
 import { useProjects } from "./projects";
 import { mainFile, profile, project } from "../test/fixtures";
@@ -207,7 +208,7 @@ test("build store: stopping a build brings back the previous build's log and pro
 
 test("build store: compile waiting for a decision says which file and shows its tab, open or closed", async () => {
   const tab = (path: string, over: Record<string, unknown> = {}) => ({
-    path, text: "x\n", baseHash: "h", encoding: "utf-8", eol: "lf" as const, unsaved: true, diskChanged: false,
+    id: newTabId(), path, text: "x\n", baseHash: "h", encoding: "utf-8", eol: "lf" as const, unsaved: true, diskChanged: false,
     state: "normal" as const, cursor: { line: 1, column: 1 }, scrollTop: 0, ...over,
   });
   const api = await enter({ "POST /projects/p1/builds": { build_id: "b1" } });

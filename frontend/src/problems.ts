@@ -191,7 +191,14 @@ export function syncMarkers(): () => void {
   const apply = () => useEditor.setState({ markers: wanted() });
   apply();
   const stopBuild = useBuild.subscribe((s, prev) => {
-    if (s.state !== prev.state || s.problems !== prev.problems) apply();
+    if (s.state !== prev.state) return apply();
+    if (s.problems === prev.problems) return;
+    // Files whose problems are the same ones keep their markers: after a move only the moved files' are made again.
+    const [now, old] = [new Set(s.problems), new Set(prev.problems)];
+    const changed = new Set([...s.problems.filter((p) => !old.has(p)), ...prev.problems.filter((p) => !now.has(p))].map((p) => pathKey(p.file ?? "")));
+    const kept = Object.entries(useEditor.getState().markers).filter(([path]) => !changed.has(pathKey(path)));
+    const fresh = Object.entries(wanted()).filter(([path]) => changed.has(pathKey(path)));
+    useEditor.setState({ markers: Object.fromEntries([...kept, ...fresh]) });
   });
   const stopTabs = useEditor.subscribe((s, prev) => {
     if (s.tabs.length === prev.tabs.length && s.tabs.every((t, i) => t.path === prev.tabs[i].path)) return;

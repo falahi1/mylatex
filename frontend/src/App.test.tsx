@@ -6,6 +6,7 @@ import { events } from "./api/events";
 import { useAppNotices } from "./stores/appNotices";
 import { useConnection } from "./stores/connection";
 import { useEditor } from "./stores/editor";
+import { newTabId } from "./stores/editorShared";
 import { mockApi } from "./test/mockApi";
 
 import { project, readyTex, settingsBody } from "./test/fixtures";
@@ -105,7 +106,7 @@ test("projects.changed: the open project removed in another window sends this on
   try {
     await act(async () => {
       useEditor.setState({
-        tabs: [{ path: "main.tex", text: "mine", baseHash: "h", encoding: "utf-8", eol: "lf", unsaved: true, diskChanged: false, state: "normal", cursor: { line: 1, column: 1 }, scrollTop: 0 }],
+        tabs: [{ id: newTabId(), path: "main.tex", text: "mine", baseHash: "h", encoding: "utf-8", eol: "lf", unsaved: true, diskChanged: false, state: "normal", cursor: { line: 1, column: 1 }, scrollTop: 0 }],
         active: "main.tex",
       });
       useEditor.getState().setText("main.tex", "mine, edited");

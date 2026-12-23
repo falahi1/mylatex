@@ -2,7 +2,7 @@ import { api, ApiError } from "../api/client";
 import type { DraftCheck } from "../api/types";
 import type { DraftOut, EditorCtx, EditorStore, Tab, TextFileOut } from "./editor";
 import { followMoves } from "./editor";
-import { query } from "./editorShared";
+import { newTabId, query } from "./editorShared";
 
 /* Spec 9: tabs that come back from drafts, and the choices of the conflict, deleted-file and unchecked views. */
 
@@ -17,6 +17,7 @@ export function tabFromFile(f: TextFileOut, d?: DraftOut | "unchecked"): Tab {
   const draft = d === "unchecked" ? undefined : d;
   return {
     ...START,
+    id: newTabId(),
     path: f.path,
     text: draft ? draft.content : f.content,
     baseHash: draft ? draft.base_hash : f.hash,
@@ -32,6 +33,7 @@ export function tabFromFile(f: TextFileOut, d?: DraftOut | "unchecked"): Tab {
 export function tabFromCheck(c: DraftCheck): Tab {
   return {
     ...START,
+    id: newTabId(),
     path: c.path,
     text: c.content,
     baseHash: c.base_hash,
@@ -48,7 +50,7 @@ type RecoveryActions = Pick<
   "loadTab" | "recheck" | "restoreTabs" | "keepMine" | "takeFile" | "saveCopy" | "recreate" | "discardDraft" | "markDeleted"
 >;
 
-export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeue }: EditorCtx): RecoveryActions {
+export function recoveryActions({ get, set, tabOf, pathOf, patch, sender, closed, requeue }: EditorCtx): RecoveryActions {
   const fileUrl = (projectId: string, path: string) => `/projects/${projectId}/file?path=${query(path)}`;
   const draftUrl = (projectId: string, path: string) => `/projects/${projectId}/draft?path=${query(path)}`;
 
@@ -95,9 +97,9 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
         if (!isNotFound(e)) throw e;
         next = null; // the file has gone
       }
-      if (get().projectId === projectId && moves.any()) return get().recheck(moves.now(path)); // what was read may be old
+      if (get().projectId === projectId && moves.any()) return get().recheck(pathOf(t.id) ?? path); // what was read may be old
       if (get().projectId !== projectId || tabOf(path)?.state !== "unchecked") return;
-      if (next) return patch(path, { ...next, cursor: t.cursor, scrollTop: t.scrollTop });
+      if (next) return patch(path, { ...next, id: t.id, cursor: t.cursor, scrollTop: t.scrollTop });
       const d = drafts.find((x) => x.path === path);
       // Gone with a draft: the deleted view offers Recreate. Gone without one: nothing to keep, so the tab closes.
       if (d) patch(path, { text: d.content, baseHash: d.base_hash, unsaved: true, state: "deleted", draftAt: d.saved_at ?? null });
@@ -122,7 +124,8 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
 
     takeFile: async (path) => {
       const projectId = get().projectId;
-      if (!projectId || !tabOf(path)) return;
+      const t = tabOf(path);
+      if (!projectId || !t) return;
       const moves = followMoves();
       const f = await api.get<TextFileOut>(fileUrl(projectId, path)); // nothing changes if the file can't be read
       await sender()?.discard(path);
@@ -133,7 +136,12 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
         throw e;
       }
       if (get().projectId !== projectId) return;
-      if (moves.any()) return get().takeFile(moves.now(path)); // what was read may be old
+      if (moves.any()) {
+        // What was read may be old: read again, and the draft is kept until that has worked.
+        const at = pathOf(t.id) ?? path;
+        requeue(at);
+        return get().takeFile(at);
+      }
       closed().delete(path);
       patch(path, {
         text: f.content,
@@ -158,13 +166,15 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
     recreate: async (path) => {
       const t = tabOf(path);
       if (!t || t.state !== "deleted") return "saved";
-      patch(path, { state: "normal", baseHash: null, unsaved: true, diskChanged: false });
+      const at = () => pathOf(t.id) ?? path;
+      patch(path, { state: "normal", baseHash: null, unsaved: true, diskChanged: false, recreated: { path, baseHash: t.baseHash } });
       try {
         const r = await get().save(path);
-        if (r === "saved") patch(path, { draftAt: null });
+        if (r === "saved") patch(at(), { draftAt: null });
         return r;
       } catch (e) {
-        patch(path, { state: "deleted", baseHash: t.baseHash });
+        // Moved meanwhile: it isn't deleted, and has its hash back (retarget).
+        if (at() === path) patch(path, { state: "deleted", baseHash: t.baseHash, recreated: undefined });
         throw e;
       }
     },

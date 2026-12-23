@@ -30,6 +30,10 @@ export function movedPath(path: string, from: string, to: string): string | null
 
 export const bodyOf = (t: Tab, text = t.text) => ({ path: t.path, content: text, base_hash: t.baseHash, encoding: t.encoding, eol: t.eol });
 
+let tabs = 0;
+/** The id of a new tab. */
+export const newTabId = () => ++tabs;
+
 /** A tab that can be saved: "normal", or showing an old version (its own text is still the current text). */
 export const settled = (t: Tab | undefined) => t?.state === "normal" || t?.state === "history";
 

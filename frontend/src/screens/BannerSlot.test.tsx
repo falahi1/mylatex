@@ -4,6 +4,7 @@ import { useRestore } from "../restore";
 import { useConnection } from "../stores/connection";
 import { useUpdate } from "../update";
 import { useEditor } from "../stores/editor";
+import { newTabId } from "../stores/editorShared";
 import { useProjects } from "../stores/projects";
 import { renderEditor } from "../test/editor";
 import { readyTex } from "../test/fixtures";
@@ -62,7 +63,7 @@ test("down bar: after 30 s it offers Copy unsaved text, which copies every unsav
     const writeText = vi.fn(async (_text: string) => {});
     vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
     const tab = (path: string, text: string, unsaved: boolean) => ({
-      path, text, unsaved, baseHash: "h", encoding: "utf-8", eol: "lf" as const, diskChanged: false,
+      id: newTabId(), path, text, unsaved, baseHash: "h", encoding: "utf-8", eol: "lf" as const, diskChanged: false,
       state: "normal" as const, cursor: { line: 1, column: 1 }, scrollTop: 0,
     });
     useEditor.getState().leave();

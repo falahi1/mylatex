@@ -21,6 +21,8 @@ export interface Marker {
 }
 
 export interface Tab {
+  /** Stays the same while its path changes; closed with unsaved edits and opened again, it is the same tab. */
+  id: number;
   /** The canonical project-relative path the API returned. */
   path: string;
   /** LF only, whatever the file uses on disk. */
@@ -42,6 +44,11 @@ export interface Tab {
   scrollTop: number;
   /** When the stored draft this tab came back from was written; the conflict and deleted views say so. */
   draftAt?: string | null;
+  /**
+   * Set by Recreate: where the file was made again, and the hash the tab was based on before. If the file had not been
+   * deleted but moved, its text is not what this window wrote (see checkDisk).
+   */
+  recreated?: { path: string; baseHash: string | null };
 }
 
 export interface TextFileOut {
@@ -132,13 +139,15 @@ export interface EditorCtx {
   get: () => EditorStore;
   set: StoreApi<EditorStore>["setState"];
   tabOf: (path: string) => Tab | undefined;
+  /** Where a tab, open or kept, is now: another tab may have come to the path it had. */
+  pathOf: (id: number) => string | undefined;
   patch: (path: string, change: Partial<Tab> | ((t: Tab) => Partial<Tab>)) => void;
   sender: () => DraftSender | null;
   closed: () => Map<string, Tab>;
   /** The draft of `path` was dropped for a write that did not happen: queue it again (from the kept copy if the tab closed). */
   requeue: (path: string) => void;
   /** Waits until no save holds any of `paths`, then holds them all: one save per path at a time. Files that move stay held. */
-  hold: (paths: string[]) => Promise<Pick<Moves, "now"> & { release: () => void }>;
+  hold: (paths: string[]) => Promise<() => void>;
 }
 
 /** Above this, a draft can't go with `keepalive` (the browser's 64 KB limit). */
@@ -173,6 +182,7 @@ export async function whenSaved(path: string) {
 
 export const useEditor = create<EditorStore>((set, get) => {
   const tabOf = (path: string) => get().tabs.find((t) => t.path === path);
+  const pathOf = (id: number) => [...get().tabs, ...closed.values()].find((t) => t.id === id)?.path;
   const patch: EditorCtx["patch"] = (path, change) =>
     set((s) => ({ tabs: s.tabs.map((t) => (t.path === path ? tidy({ ...t, ...(typeof change === "function" ? change(t) : change) }) : t)) }));
 
@@ -203,12 +213,9 @@ export const useEditor = create<EditorStore>((set, get) => {
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
     for (const p of paths) saving.set(now(p), gate);
-    return {
-      now,
-      release: () => {
-        for (const [p, g] of [...saving]) if (g === gate) saving.delete(p);
-        release();
-      },
+    return () => {
+      for (const [p, g] of [...saving]) if (g === gate) saving.delete(p);
+      release();
     };
   };
 
@@ -259,7 +266,7 @@ export const useEditor = create<EditorStore>((set, get) => {
     return map;
   }
 
-  const ctx: EditorCtx = { get, set, tabOf, patch, sender: () => sender, closed: () => closed, requeue, hold };
+  const ctx: EditorCtx = { get, set, tabOf, pathOf, patch, sender: () => sender, closed: () => closed, requeue, hold };
 
   return {
     projectId: null,
@@ -321,8 +328,10 @@ export const useEditor = create<EditorStore>((set, get) => {
     },
 
     goTo: async (path, line, opts) => {
+      const { now } = followMoves();
       await get().open(path);
-      if (tabOf(path)) set({ jump: opts?.flash ? { path, line, flash: true } : { path, line } });
+      const at = now(path);
+      if (tabOf(at)) set({ jump: opts?.flash ? { path: at, line, flash: true } : { path: at, line } });
     },
 
     clearJump: () => set({ jump: null }),
@@ -368,7 +377,13 @@ export const useEditor = create<EditorStore>((set, get) => {
       // Unsaved text at a new path (typed at the last moment in a file that was replaced) stays there. A clean tab that
       // should go there closes; an unsaved one keeps its old path, as a deleted file's, so that neither text is lost.
       const taken = new Set([...tabs, ...closed.values()].filter((t) => t.unsaved && moved(t.path) === null).map((t) => t.path));
-      const follow = (t: Tab, path: string): Tab => ({ ...t, path, state: t.state === "deleted" ? "normal" : t.state });
+      const follow = (t: Tab, path: string): Tab => ({
+        ...t,
+        path,
+        state: t.state === "deleted" ? "normal" : t.state,
+        // Being recreated at the old path at this moment: at the new one it is the file it was before.
+        ...(t.recreated && t.baseHash === null ? { baseHash: t.recreated.baseHash, recreated: undefined } : {}),
+      });
       const arrived = new Set<string>();
       const drafts: [from: string, to: string, text: string][] = [];
       const stayed: string[] = [];
@@ -401,7 +416,6 @@ export const useEditor = create<EditorStore>((set, get) => {
       });
       // A clean tab of a file that was replaced gives way to the tab that comes to its path.
       const gone = new Set(tabs.filter((t) => arrived.has(t.path)));
-      for (const t of gone) useAgent.getState().setOutside(t.path, []);
       // Before the tabs: the editor drops the marks of files that aren't open.
       useAgent.getState().retargetOutside(from, to);
       set((s) => {
@@ -433,6 +447,12 @@ export const useEditor = create<EditorStore>((set, get) => {
 export function saveActive() {
   const { active, save } = useEditor.getState();
   if (active) void save(active).catch(() => {});
+}
+
+/** Queues the unsaved text of an open tab as its draft. */
+export function queueDraft(path: string) {
+  const t = useEditor.getState().tabs.find((x) => x.path === path);
+  if (t?.unsaved) sender?.edited(path, t.text);
 }
 
 /** Sends every pending draft and waits for it; false when some text is still unsent or in flight. */

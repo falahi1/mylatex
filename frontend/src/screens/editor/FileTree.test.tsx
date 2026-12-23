@@ -5,6 +5,7 @@ import { events } from "../../api/events";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
 import { mainFile, profile, project } from "../../test/fixtures";
+import { fakeEvents } from "../../test/socket";
 
 afterEach(() => {
   events.disconnect();
@@ -173,8 +174,9 @@ test("file tree: a file with unsaved edits, or a folder holding one, isn't renam
   expect(api.keys()).not.toContain("POST /projects/p1/file/rename");
 });
 
-test("file tree: after a rename, clean open tabs follow the file and its old markers go", async () => {
+test("file tree: after a rename, open tabs follow the file when files.moved says so, and its old markers go", async () => {
   const user = userEvent.setup();
+  const { emit } = fakeEvents();
   const { api } = renderEditor({ unsaved: ["chapters/intro.tex"], routes: { "POST /projects/p1/file/rename": undefined } });
   act(() =>
     useEditor.setState((s) => ({
@@ -185,7 +187,11 @@ test("file tree: after a rename, clean open tabs follow the file and its old mar
   );
   await renameInTree(user, /^chapters/, "chapters", "parts");
   await waitFor(() => expect(api.calls.find((c) => c.key === "POST /projects/p1/file/rename")?.body).toEqual({ from: "chapters", to: "parts" }));
-  await waitFor(() => expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["parts/intro.tex"]));
+  await waitFor(() => expect(screen.queryByRole("textbox", { name: "New name for chapters" })).not.toBeInTheDocument());
+  // Not the tree's to do: by now another file could be at the old path.
+  expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["chapters/intro.tex"]);
+  act(() => emit("files.moved", { project_id: "p1", moves: [{ from: "chapters", to: "parts" }], edited: [] }));
+  expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["parts/intro.tex"]);
   expect(useEditor.getState().active).toBe("parts/intro.tex");
   expect(useEditor.getState().markers).toEqual({});
 });

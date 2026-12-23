@@ -5,6 +5,7 @@ import { useShowInPdf } from "../../pdf/showInPdf";
 import { useSession } from "../../stores/session";
 import { useConnection } from "../../stores/connection";
 import { useEditor } from "../../stores/editor";
+import { newTabId } from "../../stores/editorShared";
 import { useProjects } from "../../stores/projects";
 import { mainFile, profile, project } from "../../test/fixtures";
 import { renderEditor } from "../../test/editor";
@@ -166,7 +167,7 @@ test("editor layout: in narrow mode the files are a drawer that picking a file o
   const user = userEvent.setup();
   // Opening a file shows it in a tab, as the real command does once the file has been read.
   const onOpenFile = vi.fn((path: string) => {
-    const tab = { path, text: "x", baseHash: "h", encoding: "utf-8", eol: "lf", unsaved: false, diskChanged: false,
+    const tab = { id: newTabId(), path, text: "x", baseHash: "h", encoding: "utf-8", eol: "lf", unsaved: false, diskChanged: false,
       state: "normal", cursor: { line: 1, column: 1 }, scrollTop: 0 } as const;
     useEditor.setState({ tabs: [tab], active: path });
   });

@@ -23,7 +23,6 @@ import type { DependenciesOut, ProjectOut, TreeNode, TreeOut } from "../../api/t
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu, type MenuItem } from "../../components/Menu";
-import { useEditor } from "../../stores/editor";
 import { nameOf } from "../../stores/editorShared";
 import { useProjects } from "../../stores/projects";
 import { notify } from "../Notices";
@@ -241,7 +240,6 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     const ok = await attempt(api.post(`/projects/${project.id}/file/rename`, { from: node.path, to }));
     if (!ok) return;
     setRenaming(null);
-    useEditor.getState().retarget(node.path, to);
     await reload();
   }
 

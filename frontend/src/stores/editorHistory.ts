@@ -23,7 +23,7 @@ interface HistoryContentOut {
 
 type HistoryActions = Pick<EditorStore, "viewVersion" | "leaveHistory" | "restoreVersion">;
 
-export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }: EditorCtx): HistoryActions {
+export function historyActions({ get, set, tabOf, pathOf, patch, sender, requeue, hold }: EditorCtx): HistoryActions {
   return {
     viewVersion: async (path, entryId) => {
       const projectId = get().projectId;
@@ -47,15 +47,17 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
      */
     restoreVersion: async (path): Promise<SaveResult> => {
       const projectId = get().projectId;
-      const shown = tabOf(path)?.history;
-      if (!projectId || !shown || tabOf(path)?.state !== "history") return "saved";
+      const tab = tabOf(path);
+      const shown = tab?.history;
+      if (!projectId || !shown || tab?.state !== "history") return "saved";
       refuseWhileDown();
-      const { now, release } = await hold([path]);
+      const at = () => pathOf(tab.id) ?? path;
+      const release = await hold([path]);
       try {
-        await sender()?.discard(now(path)); // the restore clears the stored draft; a draft sent now would be stale
-        const t = tabOf(now(path));
+        await sender()?.discard(at()); // the restore clears the stored draft; a draft sent now would be stale
+        const t = tabOf(at());
         if (!t || t.state !== "history" || t.history?.entryId !== shown.entryId) {
-          requeue(now(path));
+          requeue(at());
           return "saved";
         }
         let r: { hash: string };
@@ -63,16 +65,16 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
           r = await api.post<{ hash: string }>(`/projects/${projectId}/history/${shown.entryId}/restore`, { base_hash: t.baseHash });
         } catch (e) {
           if (get().projectId !== projectId) throw e;
-          requeue(now(path));
+          requeue(at());
           if (e instanceof ApiError && e.code === "conflict") {
-            patch(now(path), { state: "conflict", history: undefined, draftAt: null });
+            patch(at(), { state: "conflict", history: undefined, draftAt: null });
             return "conflict";
           }
           throw e;
         }
         if (get().projectId === projectId) {
           patch(
-            now(path),
+            at(),
             t.unsaved
               ? { state: "normal", history: undefined, baseHash: r.hash, diskChanged: false }
               : {
@@ -86,7 +88,7 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
                   draftAt: null,
                 },
           );
-          requeue(now(path));
+          requeue(at());
         }
         return "saved";
       } finally {

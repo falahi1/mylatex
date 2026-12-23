@@ -4,6 +4,7 @@ import { useEffect, useLayoutEffect, useRef } from "react";
 import { agentMarks, syncAgentBlocks } from "../../agent/marks";
 import { useAgent } from "../../agent/store";
 import { useEditor, type Marker, type Tab } from "../../stores/editor";
+import { nameOf } from "../../stores/editorShared";
 import { useSettings } from "../../stores/settings";
 import { clearFlash, flashLine, latexExtensions, lineWrap, setMarkers, syncWrap } from "./latex";
 import styles from "./EditorScreen.module.css";
@@ -11,7 +12,7 @@ import styles from "./EditorScreen.module.css";
 const TAB_HELP_ID = "editor-tab-help";
 /** Scrolling settles this long before its position goes to the store (and from there to the session). */
 const SCROLL_SETTLE_MS = 300;
-const tabOf = (path: string): Tab | undefined => useEditor.getState().tabs.find((t) => t.path === path);
+const tabOf = (id: number | null): Tab | undefined => useEditor.getState().tabs.find((t) => t.id === id);
 const carriesFiles = (e: DragEvent) => Array.from(e.dataTransfer?.types ?? []).includes("Files");
 
 /** Files dropped from Explorer are not pasted into the text (they go onto the file tree); moving selected text still works. */
@@ -55,35 +56,38 @@ export function focusEditor() {
 
 /**
  * One CodeMirror view for the active tab. Each tab keeps its own EditorState (undo history, selection),
- * so switching tabs swaps states. Typing goes to the editor store; text the store changes (a reload) comes back.
+ * so switching tabs swaps states. States go by the tab's id: its path changes when the file moves. Typing goes to the editor store; text the store changes (a reload) comes back.
  */
 export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
-  const active = useEditor((s) => s.active);
+  const active = useEditor((s) => s.tabs.find((t) => t.path === s.active)?.id ?? null);
   const host = useRef<HTMLDivElement>(null);
   const view = useRef<EditorView | null>(null);
-  const states = useRef(new Map<string, EditorState>());
+  const states = useRef(new Map<number, EditorState>());
   /** The text each state holds, as last sent to or taken from the store. */
-  const synced = useRef(new Map<string, string>());
-  const appliedMarkers = useRef(new Map<string, Marker[] | undefined>());
-  const shown = useRef<string | null>(null);
+  const synced = useRef(new Map<number, string>());
+  const appliedMarkers = useRef(new Map<number, Marker[] | undefined>());
+  const shown = useRef<number | null>(null);
+  /** The path the shown tab had when its name and agent marks were last brought up to date. */
+  const shownPath = useRef<string | null>(null);
   const shared = useRef<Extension[] | null>(null);
   /** A hidden editor reports scrollTop 0: it mustn't overwrite where the tab was. */
   const hostHidden = () => host.current?.hidden ?? false;
   /** Whether the editor was hidden before this render: a tab switch reads it before the new value applies. */
   const wasHidden = useRef(hidden);
 
-  function extensionsFor(path: string): Extension[] {
+  function newExtensions(): Extension[] {
     shared.current ??= [
       refuseFileDrops,
       ...latexExtensions(),
       agentMarks(),
       EditorView.updateListener.of((u) => {
-        const path = shown.current;
-        if (!path) return;
+        const tab = tabOf(shown.current);
+        if (!tab) return;
+        const { path, id } = tab;
         const { setText, setView } = useEditor.getState();
         if (u.docChanged && !u.transactions.some((tr) => tr.annotation(Transaction.remote))) {
           const text = u.state.doc.toString();
-          synced.current.set(path, text);
+          synced.current.set(id, text);
           setText(path, text);
         }
         if (u.docChanged || u.selectionSet) {
@@ -92,16 +96,16 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
           setView(path, { cursor: { line: line.number, column: head - line.from + 1 } });
         }
       }),
+      EditorView.contentAttributes.of(() => ({ "aria-label": `Text of ${nameOf(tabOf(shown.current)?.path ?? "")}`, "aria-describedby": TAB_HELP_ID })),
     ];
-    const name = path.slice(path.lastIndexOf("/") + 1);
-    return [shared.current, lineWrap(), EditorView.contentAttributes.of({ "aria-label": `Text of ${name}`, "aria-describedby": TAB_HELP_ID })];
+    return [shared.current, lineWrap()];
   }
 
   /** Brings the shown document in line with the store's text (a reload from disk, an agent's edit). */
-  function follow(path: string, text: string) {
+  function follow(id: number, text: string) {
     const v = view.current;
-    if (!v || synced.current.get(path) === text) return;
-    synced.current.set(path, text);
+    if (!v || synced.current.get(id) === text) return;
+    synced.current.set(id, text);
     v.dispatch({
       // Only the part that differs: the cursor, and the marks on the rest of the text, stay where they are.
       changes: changeBetween(v.state.doc.toString(), text),
@@ -109,10 +113,10 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
     });
   }
 
-  function applyMarkers(path: string, markers: Marker[] | undefined) {
+  function applyMarkers(id: number, markers: Marker[] | undefined) {
     const v = view.current;
-    if (!v || appliedMarkers.current.get(path) === markers) return;
-    appliedMarkers.current.set(path, markers);
+    if (!v || appliedMarkers.current.get(id) === markers) return;
+    appliedMarkers.current.set(id, markers);
     setMarkers(v, markers ?? []);
   }
 
@@ -120,7 +124,7 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
   function applyJump() {
     const v = view.current;
     const jump = useEditor.getState().jump;
-    if (!v || !jump || shown.current !== jump.path) return;
+    if (!v || !jump || tabOf(shown.current)?.path !== jump.path) return;
     useEditor.getState().clearJump();
     const line = v.state.doc.line(Math.min(Math.max(1, jump.line), v.state.doc.lines));
     v.dispatch({ selection: { anchor: line.from }, effects: EditorView.scrollIntoView(line.from, { y: "center" }) });
@@ -136,16 +140,16 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
     const onScroll = () => {
       if (settle) clearTimeout(settle);
       settle = setTimeout(() => {
-        const path = shown.current;
-        if (path && tabOf(path) && !hostHidden()) useEditor.getState().setView(path, { scrollTop: v.scrollDOM.scrollTop });
+        const path = tabOf(shown.current)?.path;
+        if (path && !hostHidden()) useEditor.getState().setView(path, { scrollTop: v.scrollDOM.scrollTop });
       }, SCROLL_SETTLE_MS);
     };
     v.scrollDOM.addEventListener("scroll", onScroll, { passive: true });
     return () => {
       if (settle) clearTimeout(settle);
       v.scrollDOM.removeEventListener("scroll", onScroll);
-      const path = shown.current;
-      if (path && tabOf(path) && !hostHidden()) useEditor.getState().setView(path, { scrollTop: v.scrollDOM.scrollTop });
+      const path = tabOf(shown.current)?.path;
+      if (path && !hostHidden()) useEditor.getState().setView(path, { scrollTop: v.scrollDOM.scrollTop });
       clearFlash(v);
       v.destroy();
       if (mounted === v) mounted = null;
@@ -159,27 +163,29 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
     const v = view.current;
     if (!v) return;
     const prev = shown.current;
-    if (prev && prev !== active && tabOf(prev)) {
+    const left = tabOf(prev);
+    if (prev !== null && prev !== active && left) {
       clearFlash(v); // the mark belongs to a jump just made; it must not wait in the saved state
       states.current.set(prev, v.state);
-      if (!wasHidden.current) useEditor.getState().setView(prev, { scrollTop: v.scrollDOM.scrollTop });
+      if (!wasHidden.current) useEditor.getState().setView(left.path, { scrollTop: v.scrollDOM.scrollTop });
     }
-    const tab = active ? tabOf(active) : undefined;
-    if (!active || !tab || prev === active) return;
+    const tab = tabOf(active);
+    if (active === null || !tab || prev === active) return;
     let state = states.current.get(active);
     if (!state) {
       // A restored tab comes back with its cursor where it was.
-      state = EditorState.create({ doc: tab.text, extensions: extensionsFor(active) });
+      state = EditorState.create({ doc: tab.text, extensions: newExtensions() });
       state = state.update({ selection: { anchor: offsetOf(state.doc, tab.cursor) } }).state;
       synced.current.set(active, tab.text);
       appliedMarkers.current.delete(active);
     }
     shown.current = active;
+    shownPath.current = tab.path;
     v.setState(state);
     syncWrap(v); // a kept state has the wrapping it had when it was last shown
     follow(active, tab.text);
-    syncAgentBlocks(v, active);
-    applyMarkers(active, useEditor.getState().markers[active]);
+    syncAgentBlocks(v, tab.path);
+    applyMarkers(active, useEditor.getState().markers[tab.path]);
     v.scrollDOM.scrollTop = tab.scrollTop;
     applyJump();
   }, [active]);
@@ -192,7 +198,7 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
   useEffect(
     () =>
       useSettings.subscribe(() => {
-        if (view.current && shown.current) syncWrap(view.current);
+        if (view.current && shown.current !== null) syncWrap(view.current);
       }),
     [],
   );
@@ -203,17 +209,22 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
       useEditor.subscribe((s) => {
         // A closed tab's marks of other programs' changes go with it.
         useAgent.getState().pruneOutside((p) => s.tabs.some((t) => t.path === p));
-        for (const p of [...states.current.keys(), ...synced.current.keys()]) {
-          if (s.tabs.some((t) => t.path === p)) continue;
-          states.current.delete(p);
-          synced.current.delete(p);
-          appliedMarkers.current.delete(p);
+        for (const id of [...states.current.keys(), ...synced.current.keys()]) {
+          if (s.tabs.some((t) => t.id === id)) continue;
+          states.current.delete(id);
+          synced.current.delete(id);
+          appliedMarkers.current.delete(id);
         }
-        const path = shown.current;
-        const tab = path ? s.tabs.find((t) => t.path === path) : undefined;
-        if (!path || !tab) return;
-        follow(path, tab.text);
-        applyMarkers(path, s.markers[path]);
+        const tab = tabOf(shown.current);
+        if (!tab) return;
+        follow(tab.id, tab.text);
+        if (view.current && shownPath.current !== tab.path) {
+          // The file moved: the editor's label and the agents' marks go by its path.
+          shownPath.current = tab.path;
+          view.current.dispatch({});
+          syncAgentBlocks(view.current, tab.path);
+        }
+        applyMarkers(tab.id, s.markers[tab.path]);
         applyJump();
       }),
     [],
@@ -223,7 +234,8 @@ export function CodeEditor({ hidden = false }: { hidden?: boolean }) {
   useEffect(
     () =>
       useAgent.subscribe(() => {
-        if (view.current && shown.current) syncAgentBlocks(view.current, shown.current);
+        const tab = tabOf(shown.current);
+        if (view.current && tab) syncAgentBlocks(view.current, tab.path);
       }),
     [],
   );

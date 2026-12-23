@@ -3,10 +3,12 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useConnection } from "../../stores/connection";
 import { useEditor, type Tab } from "../../stores/editor";
+import { newTabId } from "../../stores/editorShared";
 import { renderEditor } from "../../test/editor";
 
 const file = (path: string, content: string, hash: string) => ({ path, content, hash, encoding: "utf-8", eol: "lf", warnings: [] });
 const deletedTab = (path: string, text: string): Tab => ({
+  id: newTabId(),
   path,
   text,
   baseHash: "h-gone",

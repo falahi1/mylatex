@@ -3,6 +3,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
 import { useConnection } from "../../stores/connection";
 import { useEditor, type Tab } from "../../stores/editor";
+import { newTabId } from "../../stores/editorShared";
 import { renderEditor } from "../../test/editor";
 
 const NOW = new Date(2026, 10, 19, 15, 0);
@@ -19,6 +20,7 @@ const conflict409 = () => new Response(JSON.stringify({ code: "conflict", messag
 const file = (content: string, hash: string) => ({ path: "results.tex", content, hash, encoding: "utf-8", eol: "lf", warnings: [] });
 
 const tab = (over: Partial<Tab> = {}): Tab => ({
+  id: newTabId(),
   path: "results.tex",
   text: "new text\n",
   baseHash: "h1",

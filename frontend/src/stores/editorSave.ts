@@ -1,5 +1,6 @@
 import { api, ApiError } from "../api/client";
 import type { EditorCtx, EditorStore, Tab } from "./editor";
+import { tellRecreated } from "./editorDisk";
 import { bodyOf, dropDraft, nameOf, refuseWhileDown, samePath, settled, why } from "./editorShared";
 
 interface SaveAllOut {
@@ -8,9 +9,13 @@ interface SaveAllOut {
 }
 
 /** Ctrl+S and Save all: one save per path at a time, each with the hash the last one returned. */
-export function saveActions({ get, set, tabOf, patch, sender, closed, requeue, hold }: EditorCtx): Pick<EditorStore, "save" | "saveAll"> {
-  /** `t` was written as it was sent, and its file is at `path` now. Edits made since stay unsaved. */
-  function written(projectId: string, path: string, t: Tab, hash: string) {
+export function saveActions({ get, set, tabOf, pathOf, patch, sender, closed, requeue, hold }: EditorCtx): Pick<EditorStore, "save" | "saveAll"> {
+  /** `t` was written as it was sent: that tab, wherever it is now, is saved. Edits made since stay unsaved. */
+  function written(projectId: string, t: Tab, hash: string) {
+    const path = pathOf(t.id);
+    if (path === undefined) return; // closed with nothing unsaved
+    // Recreated at the old path, but its file had moved: the tab is that file's, and its text isn't saved there.
+    if (t.recreated && t.baseHash === null && path !== t.path) return tellRecreated(t.path, path);
     const change = (cur: Tab) => ({ baseHash: hash, unsaved: cur.text !== t.text, diskChanged: false });
     patch(path, change);
     const kept = closed().get(path); // a closed tab's copy, or one closed during the save
@@ -26,12 +31,14 @@ export function saveActions({ get, set, tabOf, patch, sender, closed, requeue, h
       if (!projectId || !t) return "saved";
       if (!settled(t)) return "conflict"; // the conflict or deleted view decides; nothing is written
       refuseWhileDown();
-      const { now, release } = await hold([path]);
+      const { id } = t;
+      const at = () => pathOf(id) ?? path;
+      const release = await hold([path]);
       try {
-        await sender()?.discard(now(path));
-        t = tabOf(now(path));
+        await sender()?.discard(at());
+        t = tabOf(at());
         if (!t || !t.unsaved || !settled(t)) {
-          requeue(now(path)); // closed, saved or out of the normal state meanwhile: the dropped draft goes again
+          requeue(at()); // closed, saved or out of the normal state meanwhile: the dropped draft goes again
           return t && !settled(t) ? "conflict" : "saved";
         }
         let r: { hash: string };
@@ -39,20 +46,19 @@ export function saveActions({ get, set, tabOf, patch, sender, closed, requeue, h
           r = await api.put<{ hash: string }>(`/projects/${projectId}/file`, bodyOf(t));
         } catch (e) {
           if (get().projectId !== projectId) throw e;
-          const at = now(path);
           if (e instanceof ApiError && e.code === "conflict") {
             // It moved before the request came, so the old path had no such file: saved where it is now (after the release).
-            if (at !== t.path) return get().save(at);
-            patch(at, { state: "conflict", draftAt: null });
-            requeue(at);
+            if (at() !== t.path) return get().save(at());
+            patch(at(), { state: "conflict", draftAt: null });
+            requeue(at());
             return "conflict";
           }
-          requeue(at);
-          set({ error: `Couldn't save ${nameOf(at)}: ${why(e)}. Your text is kept as a draft.` });
+          requeue(at());
+          set({ error: `Couldn't save ${nameOf(at())}: ${why(e)}. Your text is kept as a draft.` });
           throw e;
         }
         // The backend cleared the draft; edits made during the save stay unsaved and their draft follows.
-        if (get().projectId === projectId) written(projectId, now(path), t, r.hash);
+        if (get().projectId === projectId) written(projectId, t, r.hash);
         return "saved";
       } finally {
         release();
@@ -67,44 +73,41 @@ export function saveActions({ get, set, tabOf, patch, sender, closed, requeue, h
       if (!projectId || dirty.length === 0) return "saved";
       if (dirty.some((t) => !settled(t))) return "conflict";
       refuseWhileDown();
-      const paths = dirty.map((t) => t.path);
-      const { now, release } = await hold(paths);
+      const at = (t: Tab) => pathOf(t.id) ?? t.path;
+      const release = await hold(dirty.map((t) => t.path));
       try {
-        await Promise.all(paths.map((p) => sender()?.discard(now(p))));
-        // Each with the path it had at the start: `t.path` is the one sent, `now(p)` where the file is.
-        const files = paths.flatMap((p) => {
-          const t = tabOf(now(p)) ?? closed().get(now(p));
-          return t?.unsaved ? [{ p, t }] : [];
-        });
-        for (const p of paths) if (!files.some((f) => f.p === p)) requeue(now(p)); // saved or discarded meanwhile
-        if (files.some((f) => !settled(f.t))) {
-          files.forEach((f) => requeue(now(f.p)));
+        await Promise.all(dirty.map((t) => sender()?.discard(at(t))));
+        // As they are sent: `t.path` is the path sent, `at(t)` where the tab is.
+        const files = dirty.map((t) => tabOf(at(t)) ?? closed().get(at(t))).filter((t): t is Tab => Boolean(t?.unsaved));
+        for (const t of dirty) if (!files.some((f) => f.id === t.id)) requeue(at(t)); // saved or discarded meanwhile
+        if (files.some((t) => !settled(t))) {
+          files.forEach((t) => requeue(at(t)));
           return "conflict";
         }
         if (files.length === 0) return "saved";
         let r: SaveAllOut;
         try {
-          r = await api.post<SaveAllOut>(`/projects/${projectId}/files/save-all`, { files: files.map((f) => bodyOf(f.t)) });
+          r = await api.post<SaveAllOut>(`/projects/${projectId}/files/save-all`, { files: files.map((t) => bodyOf(t)) });
         } catch (e) {
           if (get().projectId !== projectId) throw e;
-          paths.forEach((p) => requeue(now(p)));
+          dirty.forEach((t) => requeue(at(t)));
           // A file OneDrive couldn't fetch is named, since "it" has no file to refer to otherwise.
           const cloud = e instanceof ApiError && e.code === "cloud_file_unavailable" ? (e.detail as { path?: string } | null)?.path : undefined;
           set({ error: `Couldn't save${cloud ? ` ${nameOf(cloud)}` : ""}: ${why(e)}. Your text is kept as drafts.` });
           throw e;
         }
         if (get().projectId !== projectId) return r.conflict ? "conflict" : "saved";
-        for (const { p, t } of files) {
+        for (const t of files) {
           const hit = r.saved.find((x) => samePath(x.path, t.path));
-          if (hit) written(projectId, now(p), t, hit.hash);
-          else requeue(now(p));
+          if (hit) written(projectId, t, hit.hash);
+          else requeue(at(t));
         }
         if (r.conflict) {
           const refused = r.conflict.path;
-          const file = files.find((f) => samePath(f.t.path, refused));
-          const path = file ? now(file.p) : refused;
+          const file = files.find((t) => samePath(t.path, refused));
+          const path = file ? at(file) : refused;
           // As in save: it moved before the request came. What isn't saved yet goes again.
-          if (file && path !== file.t.path) return get().saveAll();
+          if (file && path !== file.path) return get().saveAll();
           const kept = closed().get(path);
           if (!tabOf(path) && kept) {
             // A closed tab: it reopens in the conflict view.

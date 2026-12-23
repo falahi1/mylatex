@@ -4,6 +4,7 @@ import { EditorScreen, type EditorCommands } from "../screens/editor/EditorScree
 import { useProjects } from "../stores/projects";
 import { useSession } from "../stores/session";
 import { useEditor, type Tab } from "../stores/editor";
+import { newTabId } from "../stores/editorShared";
 import { useSettings } from "../stores/settings";
 import { project, treeFixture } from "./fixtures";
 import { mockApi } from "./mockApi";
@@ -59,6 +60,7 @@ export function renderEditor(
   useEditor.getState().leave();
   useEditor.getState().enter(p.id);
   const tabs: Tab[] = (opts.unsaved ?? []).map((path) => ({
+    id: newTabId(),
     path,
     text: "",
     baseHash: "h",

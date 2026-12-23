@@ -3,13 +3,14 @@ import { events } from "../api/events";
 import { useAgent } from "../agent/store";
 import { mockApi } from "../test/mockApi";
 import { fakeEvents } from "../test/socket";
+import { useNotices } from "../screens/Notices";
 import { useBuild } from "./build";
 import { useConnection } from "./connection";
 import { useEditor, type Tab } from "./editor";
 import { movedPath } from "./editorShared";
 import { useProjects } from "./projects";
 import { mainFile, project } from "../test/fixtures";
-import { currentResolve, goToProblem } from "../problems";
+import { currentResolve, goToProblem, syncMarkers } from "../problems";
 
 type Body = { path: string; content: string; base_hash: string | null };
 type Emit = ReturnType<typeof fakeEvents>["emit"];
@@ -19,6 +20,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   useConnection.getState().reportSuccess();
   useAgent.setState({ outside: [], changes: [] });
+  useNotices.setState({ items: [] });
   emit = fakeEvents().emit;
 });
 afterEach(() => {
@@ -503,4 +505,194 @@ test.each(["loaded", "on their way"])("problems shown for the moved file open it
   await wait();
   expect(ed().active).toBe("parts/a.tex");
   expect(ed().jump).toEqual({ path: "parts/a.tex", line: 2 });
+});
+
+// ---- Recreate while the file moves ---------------------------------------------------------------
+
+const RECREATED = "a.tex moved to sub/a.tex while it was being recreated. Your text was also written to a.tex.";
+
+/** a.tex with unsaved text, moved on disk; the window has only heard that it was deleted. */
+async function movedUnheard(edits?: Record<string, string>) {
+  const b = backend({ "a.tex": "A\n" });
+  await openAll("a.tex");
+  ed().setText("a.tex", "mine\n");
+  const event = b.rename("a.tex", "sub/a.tex", edits);
+  changed("a.tex", "deleted");
+  return { b, event };
+}
+
+test.each([
+  ["the answer comes after the event", 300],
+  ["the answer comes before the event", 0],
+])("Recreate of a file that had moved keeps the text unsaved at the new path (%s)", async (_when, delay) => {
+  const { b, event } = await movedUnheard();
+  b.delay["PUT file"] = delay;
+  const result = ed().recreate("a.tex");
+  await wait();
+  expect(b.files).toEqual({ "a.tex": "mine\n", "sub/a.tex": "A\n" });
+  emit("files.moved", event);
+  changed("sub/a.tex", "added", hashOf("A\n")); // the watcher's word on the new path comes too
+  await wait(10_000);
+  await result;
+  expect(ed().tabs).toHaveLength(1);
+  expect(tab("sub/a.tex")).toMatchObject({ text: "mine\n", unsaved: true, baseHash: hashOf("A\n"), state: "normal", diskChanged: false });
+  expect(b.files).toEqual({ "a.tex": "mine\n", "sub/a.tex": "A\n" });
+  expect(b.drafts).toEqual({ "sub/a.tex": "mine\n" });
+  expect(useNotices.getState().items.map((n) => n.text)).toEqual([RECREATED]);
+  b.delay["PUT file"] = 0;
+  expect(await ed().save("sub/a.tex")).toBe("saved");
+  expect(b.files["sub/a.tex"]).toBe("mine\n");
+});
+
+test("Recreate whose request comes after the event saves at the new path only", async () => {
+  const { b, event } = await movedUnheard();
+  b.late["PUT draft"] = 300; // the save waits for this draft
+  ed().setText("a.tex", "mine\n");
+  useEditor.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, state: "normal" as const })) }));
+  ed().setText("a.tex", "mine 2\n");
+  await wait(1000);
+  changed("a.tex", "deleted");
+  const result = ed().recreate("a.tex");
+  await wait();
+  emit("files.moved", event);
+  await wait(10_000);
+  expect(await result).toBe("saved");
+  expect(b.files).toEqual({ "sub/a.tex": "mine 2\n" });
+  expect(tab("sub/a.tex")).toMatchObject({ text: "mine 2\n", unsaved: false, state: "normal" });
+  expect(b.drafts).toEqual({});
+  expect(useNotices.getState().items).toEqual([]);
+});
+
+test("a file that was recreated and is moved later just moves, with the lines the move changed", async () => {
+  const b = backend({ "a.tex": "A\n" });
+  await openAll("a.tex");
+  ed().setText("a.tex", "mine\n");
+  delete b.files["a.tex"];
+  changed("a.tex", "deleted");
+  expect(await ed().recreate("a.tex")).toBe("saved");
+  b.move("a.tex", "sub/a.tex", { "sub/a.tex": "mine, edited\n" });
+  await wait(10_000);
+  expect(tab("sub/a.tex")).toMatchObject({ text: "mine, edited\n", unsaved: false, state: "normal" });
+  expect(useNotices.getState().items).toEqual([]);
+});
+
+// ---- The tab a save was for ----------------------------------------------------------------------
+
+test.each(["save", "saveAll"] as const)("%s gives its hash to the tab it sent, not to another at the new path", async (how) => {
+  const b = backend({ "a.tex": "A\n", "sub/a.tex": "old\n" });
+  b.delay["PUT file"] = b.delay["save-all"] = 300;
+  await openAll("a.tex", "sub/a.tex");
+  ed().setText("a.tex", "A2\n");
+  const result = how === "save" ? ed().save("a.tex") : ed().saveAll();
+  await wait();
+  ed().setText("sub/a.tex", "old mine\n"); // at the last moment, in the file that is replaced
+  delete b.files["sub/a.tex"];
+  b.move("a.tex", "sub/a.tex");
+  await wait(10_000);
+  await result;
+  expect(tab("sub/a.tex")).toMatchObject({ text: "old mine\n", unsaved: true, baseHash: hashOf("old\n") });
+  expect(tab("a.tex")).toMatchObject({ text: "A2\n", state: "deleted" });
+  expect(b.files).toEqual({ "sub/a.tex": "A2\n" });
+  expect(b.drafts["sub/a.tex"]).toBe("old mine\n");
+});
+
+test("Take the file never takes it into another tab at the new path", async () => {
+  const b = backend({ "a.tex": "theirs\n", "sub/a.tex": "old\n" });
+  await openAll("a.tex", "sub/a.tex");
+  ed().setText("a.tex", "mine\n");
+  ed().setText("sub/a.tex", "old mine\n");
+  useEditor.setState((s) => ({ tabs: s.tabs.map((t) => (t.path === "a.tex" ? { ...t, state: "conflict" as const, baseHash: "older" } : t)) }));
+  b.delay["GET file"] = 300;
+  const job = ed().takeFile("a.tex").catch(() => {});
+  await wait();
+  delete b.files["sub/a.tex"];
+  b.move("a.tex", "sub/a.tex");
+  await wait(10_000);
+  await job;
+  expect(tab("sub/a.tex")).toMatchObject({ text: "old mine\n", unsaved: true });
+  expect(tab("a.tex")).toMatchObject({ text: "mine\n", unsaved: true });
+  expect(b.drafts).toEqual({ "a.tex": "mine\n", "sub/a.tex": "old mine\n" });
+});
+
+test("Take the file keeps the stored draft when the read after a move fails", async () => {
+  const b = backend({ "a.tex": "theirs\n", "b.tex": "B\n" });
+  await openAll("a.tex");
+  ed().setText("a.tex", "mine\n");
+  await wait(2000);
+  useEditor.setState((s) => ({ tabs: s.tabs.map((t) => ({ ...t, state: "conflict" as const, baseHash: "older" })) }));
+  b.delay["GET file"] = 300;
+  const failed = vi.fn();
+  const job = ed().takeFile("a.tex").catch(failed);
+  await wait();
+  b.move("b.tex", "sub/a.tex"); // another file, but what was read may be old
+  b.routes["GET /projects/p1/file?path=a.tex"] = () => failure(423, "file_locked");
+  await wait(10_000);
+  await job;
+  expect(failed).toHaveBeenCalled();
+  expect(tab("a.tex")).toMatchObject({ text: "mine\n", unsaved: true, state: "conflict" });
+  expect(b.drafts).toEqual({ "a.tex": "mine\n" });
+});
+
+test("goTo puts the cursor on its line in a file that moves while it opens", async () => {
+  const b = backend({ "a.tex": "A\nx\n" });
+  b.delay["GET file"] = 300;
+  ed().enter("p1");
+  const going = ed().goTo("a.tex", 2, { flash: true });
+  await wait();
+  b.move("a.tex", "sub/a.tex");
+  await wait(2000);
+  await going;
+  expect(ed().active).toBe("sub/a.tex");
+  expect(ed().jump).toEqual({ path: "sub/a.tex", line: 2, flash: true });
+});
+
+test("marks the watcher caused on a replaced open file go when the move is told", async () => {
+  const b = backend({ "a.tex": "A\n", "sub/a.tex": "old\n", "main.tex": "M\n" });
+  await openAll("sub/a.tex", "main.tex");
+  b.files["main.tex"] = "M2\n";
+  changed("main.tex", "modified", hashOf("M2\n"));
+  delete b.files["sub/a.tex"];
+  const event = b.rename("a.tex", "sub/a.tex");
+  changed("sub/a.tex", "modified", hashOf("A\n"));
+  await wait();
+  expect(useAgent.getState().outside.map((c) => c.path).sort()).toEqual(["main.tex", "sub/a.tex"]);
+  emit("files.moved", event);
+  await wait();
+  expect(useAgent.getState().outside.map((c) => c.path)).toEqual(["main.tex"]);
+});
+
+test("no marks either when the watcher's word is still being looked at as the move is told", async () => {
+  const b = backend({ "a.tex": "A\n", "sub/a.tex": "old\n" });
+  await openAll("sub/a.tex");
+  b.delay["GET file"] = 300;
+  delete b.files["sub/a.tex"];
+  const event = b.rename("a.tex", "sub/a.tex");
+  changed("sub/a.tex", "modified", hashOf("A\n"));
+  await wait(100);
+  emit("files.moved", event);
+  await wait(2000);
+  expect(tab("sub/a.tex")).toMatchObject({ text: "A\n", unsaved: false });
+  expect(useAgent.getState().outside).toEqual([]);
+});
+
+test("a move rebuilds the markers of the moved file only", async () => {
+  const b = backend({ "ch/a.tex": "A\nx\n", "main.tex": "M\n" });
+  await openAll("ch/a.tex", "main.tex");
+  const problem = (file: string) => ({ severity: "error", category: "latex_error", file, line: 2, message: "x", raw_excerpt: "", detail: null });
+  const stop = syncMarkers();
+  useBuild.setState({ projectId: "p1", state: "failed", problems: [problem("ch/a.tex"), problem("main.tex")] });
+  const before = ed().markers;
+  expect(Object.keys(before).sort()).toEqual(["ch/a.tex", "main.tex"]);
+  const [a, main] = useBuild.getState().problems;
+  useBuild.setState({ problems: [{ ...a, file: "parts/a.tex" }, main] }); // as build.ts does
+  b.move("ch", "parts");
+  await wait();
+  expect(Object.keys(ed().markers).sort()).toEqual(["main.tex", "parts/a.tex"]);
+  expect(ed().markers["main.tex"]).toBe(before["main.tex"]); // the editor leaves them where their text went
+  expect(ed().markers["parts/a.tex"]).toEqual([{ line: 2, severity: "error", message: "x" }]);
+  // Another build's problems replace them all.
+  useBuild.setState({ problems: [problem("main.tex")] });
+  expect(Object.keys(ed().markers)).toEqual(["main.tex"]);
+  expect(ed().markers["main.tex"]).not.toBe(before["main.tex"]);
+  stop();
 });
