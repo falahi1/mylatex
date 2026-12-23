@@ -20,6 +20,7 @@ STYLE_SUFFIXES = (".sty", ".cls", ".tikz", ".pgf")
 PACKAGE_SUFFIXES = (".sty", ".cls")  # loaded by name, so taken to be used by every main file
 SPECIAL = "%#$&~^{}"
 NEED_DIFFERENT = "The main files that use this line need different paths."
+STYLE_REASON = "This is a style or drawing file, which is never changed automatically."
 
 # Group 1: a list of plain folders. Group 2: the start of one that has braces inside a name, `{{\dir{}/}}`.
 _GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{\s*(?:((?:\{[^{}]*\}\s*)*)\}|(\{[^}]*))")
@@ -44,7 +45,7 @@ _MAGIC_ROOT_START_RE = re.compile(r"\s*%\s*!\s*TeX\s+(?:TS-)?root\s*=", re.IGNOR
 # What stands before a command that is being defined, or copied under another name, rather than used.
 _DEFINED_RE = re.compile(r"\\(?:(?:re)?newcommand|providecommand|DeclareRobustCommand|[egx]?def|let|g@addto@macro"
                          r"|(?:New|Renew|Provide|Declare)(?:Expandable)?DocumentCommand)$")
-_COPIED_RE = re.compile(r"\\(?:let|LetLtxMacro|(?:New|Renew|Declare)CommandCopy)\s*\\[A-Za-z@]+\s*=?$")
+_COPIED_RE = re.compile(r"\\(?:let|LetLtxMacro|(?:New|Renew|Declare)CommandCopy)\s*\{?\s*\\[A-Za-z@]+\s*\}?\s*=?$")
 _LOOK_BACK = 80
 
 _FIXED_SUFFIX = {"include": ".tex", "includeonly": ".tex", "bibliography": ".bib", "bibstyle": ".bst",
@@ -158,8 +159,7 @@ def find_refs(text: str) -> list[Ref]:
             if defined:  # it adds folders to search, which are not followed
                 found[at] = ("graphicspath", command[0], True)
             continue
-        following = _SPACE_RE.match(blanked, command.end()).end()
-        if defined or _COPIED_RE.search(before) or blanked[following:following + 1] in ("", "}"):
+        if defined or _COPIED_RE.search(before) or _SPACE_RE.match(blanked, command.end()).end() == len(blanked):
             continue  # not used here, only named
         kind, pattern = _COMMANDS[command[1]]
         if m := _match(pattern, blanked, at):
@@ -354,7 +354,7 @@ def _plan_ref(ref: Ref, path: str, encoding: str, contexts: list[_Context], move
     if works(ref.name):  # also when no main file found it before: it was already broken
         return None, None
     if path.lower().endswith(STYLE_SUFFIXES):
-        return None, "This is a style or drawing file, which is never changed automatically."
+        return None, STYLE_REASON
     if ref.kind == "bibstyle":
         return None, "The bibliography style (.bst) would no longer be found."
     new = next((name for name in _candidates(ref, wanted) if works(name)), None)
@@ -416,25 +416,45 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
     includes: dict[str, list[tuple[str, Ref]]] = {}
     for path, found in refs.items():
         for ref in found:
-            if ref.kind == "include":
+            if ref.kind == "include" and path.casefold() not in gone:
                 includes.setdefault(_without_tex(ref.name), []).append((path, ref))
+
+    matched: dict[tuple[str, frozenset[int | None]], set[tuple[str | None, str | None]]] = {}
+
+    def include_results(name: str, used_by: list[_Context]) -> set[tuple[str | None, str | None]]:
+        r"""What became of the `\include`s of `name` compiled with these main files. If one has none, those in files
+        no main file reaches count, as it may use them through a name that can't be read. Worked out once each."""
+        key = name, frozenset(None if c.files is None else id(c) for c in used_by)
+        if key not in matched:
+            named = includes.get(name, ())
+            unreached = [(path, ref) for path, ref in named if contexts[path][0].files is None]
+            use: list[tuple[str, Ref]] = []
+            for files in {id(c.files): c.files for c in used_by}.values():
+                use += named if files is None else [n for n in named if n[0] in files] or unreached
+            matched[key] = {results[path, ref.start] for path, ref in use}
+        return matched[key]
 
     def settle(path: str, ref: Ref) -> tuple[str | None, str | None]:
         encoding, used_by = sources[path].encoding, contexts[path]
         if ref.kind == "magic_root":  # relative to its own file, whatever the main file
             used_by = [_Context(_View(before, posixpath.dirname(path), False),
                                 _View(after, posixpath.dirname(_moved(path, move_map)), False), [], None)]
-        if ref.kind == "includeonly" and not path.lower().endswith(STYLE_SUFFIXES):
-            # LaTeX compares the two texts, so this one gets what its \include gets.
-            same = {results[other, include.start] for other, include in includes.get(_without_tex(ref.name), ())
-                    if any(c.files is None or other in c.files for c in used_by)}
-            if len(same) > 1:
-                return None, NEED_DIFFERENT
-            if same:
-                new, reason = same.pop()
-                problem = _problem(ref, new, encoding) if new else reason
-                return (None, problem) if problem else (new, None)
-        return _plan_ref(ref, path, encoding, used_by, move_map, gone)
+        own = _plan_ref(ref, path, encoding, used_by, move_map, gone)
+        if ref.kind != "includeonly":
+            return own
+        # LaTeX compares the two texts and leaves the chapter out if they differ, so this one gets its \include's.
+        same = include_results(_without_tex(ref.name), used_by)
+        if not same:
+            return own
+        if len(same) > 1:
+            return None, "The \\include lines that match this name need different paths."
+        new, reason = next(iter(same))
+        if reason:
+            return None, f"The matching \\include can't be updated. {reason}"
+        if new is None:
+            return own if own == (None, None) else (None, "The matching \\include would keep its old path.")
+        problem = STYLE_REASON if path.lower().endswith(STYLE_SUFFIXES) else _problem(ref, new, encoding)
+        return (None, problem) if problem else (new, None)
 
     def settle_all(wanted: Callable[[str], bool]) -> None:
         for path, found in refs.items():

@@ -224,6 +224,42 @@ def test_includeonly_is_unfixable_when_the_include_is():
     assert edits == {} and len(reasons) == 2 and all("&" in r for r in reasons)
 
 
+def test_includeonly_follows_an_include_in_a_file_no_main_reaches():
+    texts = {"src/main.tex": r"\includeonly{ch/one}\input parts", "src/parts.tex": r"\include{ch/one}"}
+    assert outcome(texts, [("ch/one.tex", "src/p/one.tex")], ["ch/one.tex"], mains=["src/main.tex"]) == (
+        {("src/main.tex", "ch/one"): "src/p/one", ("src/parts.tex", "ch/one"): "src/p/one"}, [])
+
+
+def test_includeonly_is_unfixable_when_its_include_is_not_edited():
+    texts = {"src/main.tex": r"\includeonly{ch/one}\input l/parts", "src/l/parts.tex": r"\include{ch/one}"}
+    edits, reasons = outcome(texts, [("src/ch", "src/p")], ["src/ch/one.tex"], mains=["src/main.tex"])
+    assert edits == {} and len(reasons) == 1 and r"\include" in reasons[0]
+
+
+def test_includeonly_is_unfixable_when_its_includes_differ():
+    texts = {"src/main.tex": r"\includeonly{ch/one}\input parts", "src/parts.tex": r"\include{ch/one}",
+             "src/l/parts.tex": r"\include{ch/one}"}
+    edits, reasons = outcome(texts, [("src/ch", "src/p")], ["src/ch/one.tex"], mains=["src/main.tex"])
+    assert edits == {("src/parts.tex", "ch/one"): "p/one"}
+    assert len(reasons) == 1 and "different" in reasons[0]
+
+
+def test_includeonly_in_a_style_file_is_listed_when_only_the_include_changes():
+    texts = {"src/main.tex": r"\input l/parts", "t.cls": r"\includeonly{x/one}",
+             "src/l/parts.tex": r"\include{x/one}"}
+    got = plan(texts, [("src/l/x", "src/l/y")], ["src/l/x/one.tex"], mains=["src/main.tex"])
+    assert [(e.path, e.new_name) for e in got.edits] == [("src/l/parts.tex", "y/one")]
+    assert [u.path for u in got.unfixable] == ["t.cls"]
+
+
+def test_many_includeonly_names_are_planned_quickly():
+    text = r"\includeonly{one}\include{one}" * 10_000
+    start = time.perf_counter()
+    got = plan({"main.tex": text}, [("one.tex", "ch/one.tex")], ["one.tex"])
+    assert time.perf_counter() - start < 5  # comparing every pair takes minutes
+    assert len(got.edits) == 20_000 and got.unfixable == ()
+
+
 def test_comma_in_includeonly_unfixable():
     texts = {"main.tex": r"\includeonly{one}\include{one}"}
     edits, reasons = outcome(texts, [("one.tex", "a,b/one.tex")], ["one.tex"])
@@ -304,7 +340,8 @@ def test_quoted_and_braced_names_are_counted_not_updated(src):
     r"\input ch/one", r"\input\dir/one", r"\input", r"\includegraphics[alt={see [1] here}]{figures/plot}",
     r"\includegraphics[alt={a]{b}]{figures/plot}", r"\includegraphics[alt={" + "x" * 5000 + "}]{figures/plot}",
     r"\bibliography{" + ",".join(f"reference{i}" for i in range(600)) + "}", r"\graphicspath{figures/}",
-    "% !TEX root = ch/one" + " " * 2000 + ".tex", "\\input{ch/%\none}", "\\bibliography{a,r%\nefs}"])
+    "% !TEX root = ch/one" + " " * 2000 + ".tex", "\\input{ch/%\none}", "\\bibliography{a,r%\nefs}",
+    r"\newcommand{\inp}{\input}\inp{ch/one}", r"\newcommand{\fig}{\includegraphics}\fig{figures/plot}"])
 def test_command_that_cannot_be_read_is_counted(src):
     got = plan({"main.tex": src + "\n"}, [("ch", "parts"), ("figures", "img"), ("refs.bib", "bib/refs.bib")],
                ["ch/one.tex", "figures/plot.png", "refs.bib"])
@@ -314,6 +351,7 @@ def test_command_that_cannot_be_read_is_counted(src):
 @pytest.mark.parametrize("src", [
     r"\newcommand{\input}[1]{x}", r"\renewcommand\input[1]{x}", r"\renewcommand*{\input}{x}", r"\def\input#1{x}",
     r"\RenewDocumentCommand\includegraphics{sO{}m}{x}", r"\let\oldinput\input \let\old=\include x",
+    r"\newcommand{\input}", r"\renewcommand{\input}", r"\NewCommandCopy{\old}{\input}",
     r"\let\input\oldinput", r"\input{}", r"\includegraphics[width=1cm]{}", r"\let\Ginput@path\input@path"])
 def test_definitions_and_empty_names_are_not_counted(src):
     got = plan({"main.tex": src + "\n"}, [("a.tex", "b/a.tex")], ["a.tex"])
