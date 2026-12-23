@@ -5,7 +5,7 @@ import type { EventOf, Problem } from "../api/types";
 import { useConnection } from "./connection";
 import { needsDecision, useEditor } from "./editor";
 import { pairName, selectionOf, useProjects } from "./projects";
-import { nameOf } from "./editorShared";
+import { movedPath, nameOf } from "./editorShared";
 
 export type BuildState = "never" | "building" | "built" | "failed";
 
@@ -109,6 +109,18 @@ const messageOf = (e: unknown) => (e instanceof Error ? e.message : "Something w
 const keyOf = (p: Pair | null | undefined) => (p ? `${p.rootId}/${p.profileId}` : null);
 const pairOfRow = (r: BuildRow): Pair | null => (r.root_id && r.profile_id ? { rootId: r.root_id, profileId: r.profile_id } : null);
 
+type Move = { from: string; to: string };
+/** The problems with their files at the new paths; those of other files, and a list none of them is in, stay the same objects. */
+function followed(problems: Problem[], moves: Move[]): Problem[] {
+  const next = problems.map((p) =>
+    moves.reduce((q, m) => {
+      const file = q.file && movedPath(q.file, m.from, m.to);
+      return file ? { ...q, file } : q;
+    }, p),
+  );
+  return next.some((p, i) => p !== problems[i]) ? next : problems;
+}
+
 /** The latest finished build of one pair, and its newest PDF still kept. */
 interface View {
   pair: Pair;
@@ -157,6 +169,8 @@ export const useBuild = create<BuildStore>((set, get) => {
   let shownKey: string | null = null;
   /** Builds whose stored log and problems are being fetched. */
   let fetching = new Set<string>();
+  /** The moves in this project since it was entered: problems on their way may still name the old paths. */
+  let moves: Move[] = [];
 
   const mine = (projectId: string) => get().projectId === projectId;
   /** A running build is shown for the selected pair, and while it is not yet known whose it is. */
@@ -233,6 +247,7 @@ export const useBuild = create<BuildStore>((set, get) => {
     const key = keyOf(v.pair)!;
     fetching.add(buildId);
     const gen = generation;
+    const seen = moves.length;
     const [log, problems] = await Promise.all([
       api.getText(`/builds/${buildId}/log`).catch(() => null),
       api.get<Problem[]>(`/builds/${buildId}/problems`).catch(() => null),
@@ -243,7 +258,7 @@ export const useBuild = create<BuildStore>((set, get) => {
     const cur = views.get(key);
     if (cur?.buildId !== buildId) return;
     if (log !== null) cur.log = log;
-    if (problems) cur.problems = problems;
+    if (problems) cur.problems = followed(problems, moves.slice(seen));
     cur.loaded = true;
     if (key === shownKey && !activeShown(shownKey)) set({ log: cur.log, problems: cur.problems });
   }
@@ -363,6 +378,17 @@ export const useBuild = create<BuildStore>((set, get) => {
     finish(e);
   });
 
+  // Problems of finished builds follow a moved file, so that one opens the file where it is now.
+  events.subscribe("files.moved", (e) => {
+    if (e.project_id !== get().projectId) return;
+    moves.push(...e.moves);
+    for (const v of views.values()) {
+      const old = v.problems;
+      v.problems = followed(old, e.moves);
+      if (v.problems !== old && get().problems === old) set({ problems: v.problems });
+    }
+  });
+
   // Another main file or profile selected (here, in another window, or by a build): its builds are shown.
   useProjects.subscribe(() => {
     const { projectId } = get();
@@ -382,6 +408,7 @@ export const useBuild = create<BuildStore>((set, get) => {
     pairs = new Map();
     lookups = new Map();
     fetching = new Set();
+    moves = [];
     active = null;
     built = false;
     shownKey = null;

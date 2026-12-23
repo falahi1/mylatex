@@ -1,6 +1,7 @@
 import { api, ApiError } from "../api/client";
 import type { DraftCheck } from "../api/types";
 import type { DraftOut, EditorCtx, EditorStore, Tab, TextFileOut } from "./editor";
+import { followMoves } from "./editor";
 import { query } from "./editorShared";
 
 /* Spec 9: tabs that come back from drafts, and the choices of the conflict, deleted-file and unchecked views. */
@@ -85,6 +86,7 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
       const projectId = get().projectId;
       const t = tabOf(path);
       if (!projectId || t?.state !== "unchecked") return;
+      const moves = followMoves();
       const drafts = await api.get<DraftOut[]>(`/projects/${projectId}/drafts`);
       let next: Tab | null;
       try {
@@ -93,6 +95,7 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
         if (!isNotFound(e)) throw e;
         next = null; // the file has gone
       }
+      if (get().projectId === projectId && moves.any()) return get().recheck(moves.now(path)); // what was read may be old
       if (get().projectId !== projectId || tabOf(path)?.state !== "unchecked") return;
       if (next) return patch(path, { ...next, cursor: t.cursor, scrollTop: t.scrollTop });
       const d = drafts.find((x) => x.path === path);
@@ -120,6 +123,7 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
     takeFile: async (path) => {
       const projectId = get().projectId;
       if (!projectId || !tabOf(path)) return;
+      const moves = followMoves();
       const f = await api.get<TextFileOut>(fileUrl(projectId, path)); // nothing changes if the file can't be read
       await sender()?.discard(path);
       try {
@@ -129,6 +133,7 @@ export function recoveryActions({ get, set, tabOf, patch, sender, closed, requeu
         throw e;
       }
       if (get().projectId !== projectId) return;
+      if (moves.any()) return get().takeFile(moves.now(path)); // what was read may be old
       closed().delete(path);
       patch(path, {
         text: f.content,

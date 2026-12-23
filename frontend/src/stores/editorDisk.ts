@@ -8,8 +8,11 @@ import { useAgent } from "../agent/store";
 
 /* Spec 15.3: a file changed on disk reloads a clean tab silently and marks an unsaved one. */
 
-/** Reads the file again after it changed on disk: a clean tab takes the new text; an unsaved one is marked. */
-export async function checkDisk(projectId: string, path: string) {
+/**
+ * Reads the file again after it changed on disk: a clean tab takes the new text; an unsaved one is marked. `moved`: the
+ * app itself moved or edited files, so new text gets no marks, and a save refused for the move alone is no conflict.
+ */
+export async function checkDisk(projectId: string, path: string, moved = false) {
   if (isSaving(path)) return; // our own save; its answer decides
   const before = useEditor.getState().tabs.find((x) => x.path === path)?.baseHash;
   let f: TextFileOut | null;
@@ -21,7 +24,8 @@ export async function checkDisk(projectId: string, path: string) {
   }
   const { projectId: now, tabs } = useEditor.getState();
   const t = tabs.find((x) => x.path === path);
-  if (now !== projectId || !t || t.state === "conflict" || t.state === "unchecked") return;
+  if (now !== projectId || !t || t.state === "unchecked") return;
+  if (t.state === "conflict" && !(moved && f?.hash === t.baseHash)) return;
   // The tab was saved or reloaded while the file was being read: what was read is older than the tab.
   if (t.baseHash !== before || isSaving(path)) return;
   const change: Partial<Tab> =
@@ -34,7 +38,7 @@ export async function checkDisk(projectId: string, path: string) {
           : { state: "normal", text: f.content, baseHash: f.hash, encoding: f.encoding, eol: f.eol, diskChanged: false };
   useEditor.setState((s) => ({ tabs: s.tabs.map((x) => (x.path === path ? tidy({ ...x, ...change }) : x)) }));
   // A clean tab took another program's text: its changed lines are marked (spec 6.6). The editor has the new text by now.
-  if (f !== null && !t.unsaved && t.state === "normal" && f.hash !== t.baseHash && f.content !== t.text) {
+  if (!moved && f !== null && !t.unsaved && t.state === "normal" && f.hash !== t.baseHash && f.content !== t.text) {
     useAgent.getState().setOutside(path, outsideChanges(projectId, path, t.text, f.content));
   }
 }

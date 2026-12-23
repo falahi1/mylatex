@@ -3,7 +3,7 @@ import { events } from "../api/events";
 import type { EventOf } from "../api/types";
 import { useConnection } from "../stores/connection";
 import { notify } from "../screens/Notices";
-import { flushDrafts, needsDecision, useEditor } from "../stores/editor";
+import { flushDrafts, needsDecision, unsavedTexts, useEditor } from "../stores/editor";
 import { checkDisk } from "../stores/editorDisk";
 import { message, nameOf } from "../stores/editorShared";
 import { blockOf, lineHits, lineSpan, locate, trimBlock } from "./anchor";
@@ -163,6 +163,11 @@ export function startAgentWindow(projectId: string): () => void {
     events.subscribe("agent.flush_request", (r) => {
       if (mine(r)) void flushDrafts().finally(() => answer(r, {}));
     }),
+    events.subscribe("agent.unsaved_request", (r) => {
+      if (mine(r)) void answer(r, { unsaved: here(r) ? unsavedTexts().map((t) => t.path) : [] });
+    }),
+    // The backend's records name the new paths now.
+    events.subscribe("files.moved", (e) => here(e) && void useAgent.getState().load(projectId)),
     events.subscribe("agent.save_request", (r) => {
       if (!mine(r)) return;
       // Like Compile: write every modified file; a tab waiting for the user's choice stops it.

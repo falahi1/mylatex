@@ -50,12 +50,12 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
       const shown = tabOf(path)?.history;
       if (!projectId || !shown || tabOf(path)?.state !== "history") return "saved";
       refuseWhileDown();
-      const release = await hold([path]);
+      const { now, release } = await hold([path]);
       try {
-        await sender()?.discard(path); // the restore clears the stored draft; a draft sent now would be stale
-        const t = tabOf(path);
+        await sender()?.discard(now(path)); // the restore clears the stored draft; a draft sent now would be stale
+        const t = tabOf(now(path));
         if (!t || t.state !== "history" || t.history?.entryId !== shown.entryId) {
-          requeue(path);
+          requeue(now(path));
           return "saved";
         }
         let r: { hash: string };
@@ -63,16 +63,16 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
           r = await api.post<{ hash: string }>(`/projects/${projectId}/history/${shown.entryId}/restore`, { base_hash: t.baseHash });
         } catch (e) {
           if (get().projectId !== projectId) throw e;
-          requeue(path);
+          requeue(now(path));
           if (e instanceof ApiError && e.code === "conflict") {
-            patch(path, { state: "conflict", history: undefined, draftAt: null });
+            patch(now(path), { state: "conflict", history: undefined, draftAt: null });
             return "conflict";
           }
           throw e;
         }
         if (get().projectId === projectId) {
           patch(
-            path,
+            now(path),
             t.unsaved
               ? { state: "normal", history: undefined, baseHash: r.hash, diskChanged: false }
               : {
@@ -86,7 +86,7 @@ export function historyActions({ get, set, tabOf, patch, sender, requeue, hold }
                   draftAt: null,
                 },
           );
-          requeue(path);
+          requeue(now(path));
         }
         return "saved";
       } finally {

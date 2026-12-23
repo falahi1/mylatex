@@ -457,13 +457,13 @@ test("editor: a 409 for a closed unsaved tab during saveAll reopens it in the co
   expect(s.active).toBe("b.tex");
 });
 
-test("editor: retarget moves clean tabs under a renamed folder, never unsaved ones", async () => {
+test("editor: retarget moves clean and unsaved tabs under a renamed folder", async () => {
   mockApi({
     "GET /projects/p1/file?path=ch/a.tex": file("ch/a.tex", "A\n", "ha"),
     "GET /projects/p1/file?path=ch/b.tex": file("ch/b.tex", "B\n", "hb"),
     "GET /projects/p1/file?path=ch/c.tex": file("ch/c.tex", "C\n", "hc"),
-    "GET /projects/p1/file?path=parts/c.tex": file("parts/c.tex", "C\n", "hc"),
     "PUT /projects/p1/draft": undefined,
+    "DELETE /projects/p1/draft?path=ch/b.tex": undefined,
   });
   const ed = useEditor.getState();
   ed.enter("p1");
@@ -472,7 +472,8 @@ test("editor: retarget moves clean tabs under a renamed folder, never unsaved on
   await ed.open("ch/c.tex");
   ed.setText("ch/b.tex", "B2\n");
   useEditor.getState().retarget("ch", "parts");
-  expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["parts/a.tex", "ch/b.tex", "parts/c.tex"]);
+  expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["parts/a.tex", "parts/b.tex", "parts/c.tex"]);
+  expect(useEditor.getState().tabs[1]).toMatchObject({ text: "B2\n", unsaved: true });
   expect(useEditor.getState().active).toBe("parts/c.tex");
   expect(useEditor.getState().closedUnsaved).toEqual([]);
 });

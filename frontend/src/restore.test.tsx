@@ -3,6 +3,7 @@ import { act, cleanup, render, screen, waitFor, within } from "@testing-library/
 import { userEvent } from "@testing-library/user-event";
 import { EditorView } from "@codemirror/view";
 import App from "./App";
+import { events } from "./api/events";
 import type { Session, WindowState } from "./api/types";
 import { useRestore } from "./restore";
 import { useConnection } from "./stores/connection";
@@ -12,6 +13,7 @@ import { useSession } from "./stores/session";
 import { editorRoutes } from "./test/editor";
 import { project, readyTex, treeFixture } from "./test/fixtures";
 import { mockApi } from "./test/mockApi";
+import { fakeEvents } from "./test/socket";
 
 const file = (path: string, content: string, hash: string) => ({ path, content, hash, encoding: "utf-8", eol: "lf", warnings: [] });
 const check = (path: string, action: string, content: string, base_hash: string | null, disk_hash: string | null) => ({
@@ -314,4 +316,33 @@ test("restore: tabs, cursor and scroll go to the session only once the restore h
   await act(() => vi.advanceTimersByTimeAsync(2100));
   expect(puts().length - before).toBeLessThanOrEqual(1 + Math.floor((Date.now() - since) / 2000));
   expect(puts().at(-1)?.tabs[1]).toEqual({ path: "b.tex", line: 2, column: 21, scroll_top: 0 });
+});
+
+test.each(["a.tex", "sub/a.tex"])("restore: a file that moves while the tabs come back is restored at its new path (its draft read as %s)", async (listed) => {
+  const { emit } = fakeEvents();
+  let release!: () => void;
+  const gate = new Promise<void>((r) => (release = r));
+  let b = file("b.tex", "\\input{a}\n", "hb");
+  start({
+    "GET /session": { session: { windows: [win("p1", [savedTab, { ...savedTab, path: "b.tex" }], "a.tex")] } },
+    "POST /projects/p1/drafts/check": [check(listed, "restore", "A draft\n", "ha", "ha")],
+    "GET /projects/p1/file?path=sub/a.tex": file("sub/a.tex", "A\n", "ha"),
+    "GET /projects/p1/file?path=b.tex": async () => {
+      const read = b;
+      await gate;
+      return read;
+    },
+  });
+  await waitFor(() => expect(useEditor.getState().projectId).toBe("p1"));
+  await act(async () => {
+    await new Promise((r) => setTimeout(r, 20)); // b.tex is being read
+    emit("files.moved", { project_id: "p1", moves: [{ from: "a.tex", to: "sub/a.tex" }], edited: [{ path: "b.tex", hash: "hb2" }] });
+    b = file("b.tex", "\\input{sub/a}\n", "hb2");
+    release();
+  });
+  await waitFor(() => expect(useEditor.getState().tabs.map((t) => t.path)).toEqual(["sub/a.tex", "b.tex"]));
+  expect(useEditor.getState().tabs[0]).toMatchObject({ text: "A draft\n", unsaved: true, state: "normal", cursor: { line: 2, column: 3 } });
+  expect(useEditor.getState().tabs[1]).toMatchObject({ text: "\\input{sub/a}\n", baseHash: "hb2" });
+  expect(useEditor.getState().active).toBe("sub/a.tex");
+  events.disconnect();
 });

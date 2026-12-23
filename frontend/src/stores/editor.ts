@@ -1,11 +1,13 @@
 import { create, type StoreApi } from "zustand";
 import { api, ApiError } from "../api/client";
+import { useAgent } from "../agent/store";
 import { createDraftSender, type DraftSender } from "../drafts/sender";
 import { historyActions, type HistoryVersion } from "./editorHistory";
 import { recoveryActions } from "./editorRecovery";
 import { saveActions } from "./editorSave";
-import { bodyOf, keptOf, nameOf, query, settled, tidy, why } from "./editorShared";
+import { bodyOf, dropDraft, keptOf, movedPath, nameOf, query, samePath, settled, tidy, why } from "./editorShared";
 import "./editorDisk"; // file.changed and reconnect: keeps open tabs in step with the disk
+import "./editorMoves"; // files.moved: open and kept tabs follow
 
 export { query };
 
@@ -110,8 +112,19 @@ export interface EditorStore {
   leaveHistory: (path: string) => void;
   /** History view: writes the shown version over the file (see editorHistory). */
   restoreVersion: (path: string) => Promise<SaveResult>;
-  /** A file or folder was renamed from `from` to `to`: clean tabs below it (open or kept) follow; their markers go. */
+  /**
+   * A file or folder went from `from` to `to`: the tabs of it and below it (open or kept, unsaved text and draft included)
+   * follow; their markers go. Doing it again changes nothing.
+   */
   retarget: (from: string, to: string) => void;
+}
+
+/** The moves made since some moment, for work that began with a path and goes on after a wait. */
+export interface Moves {
+  /** Where the file that was at `path` at that moment is now. */
+  now: (path: string) => string;
+  /** Whether anything moved: what was read of any file before may be out of date. */
+  any: () => boolean;
 }
 
 /** What the save and recovery actions share with the store. */
@@ -124,8 +137,8 @@ export interface EditorCtx {
   closed: () => Map<string, Tab>;
   /** The draft of `path` was dropped for a write that did not happen: queue it again (from the kept copy if the tab closed). */
   requeue: (path: string) => void;
-  /** Waits until no save holds any of `paths`, then holds them all: one save per path at a time. */
-  hold: (paths: string[]) => Promise<() => void>;
+  /** Waits until no save holds any of `paths`, then holds them all: one save per path at a time. Files that move stay held. */
+  hold: (paths: string[]) => Promise<Pick<Moves, "now"> & { release: () => void }>;
 }
 
 /** Above this, a draft can't go with `keepalive` (the browser's 64 KB limit). */
@@ -137,9 +150,26 @@ let closed: Map<string, Tab> = new Map();
 /** Saves in flight per path; a draft for the path waits for its save, so it carries the new base hash. */
 const saving = new Map<string, Promise<void>>();
 const opening = new Map<string, Promise<void>>();
+/** The moves in this project since the window entered it, oldest first. */
+let moves: { from: string; to: string }[] = [];
+
+/** Follows the moves from now on. */
+export function followMoves(): Moves {
+  const log = moves;
+  const seen = log.length;
+  return {
+    now: (path) => log.slice(seen).reduce((p, m) => movedPath(p, m.from, m.to) ?? p, path),
+    any: () => log.length > seen,
+  };
+}
 
 /** A save of `path` is in flight: its answer, not a file event, decides the tab's state. */
 export const isSaving = (path: string) => saving.has(path);
+
+/** Resolves when no save of `path` is in flight or waiting. */
+export async function whenSaved(path: string) {
+  while (saving.has(path)) await saving.get(path);
+}
 
 export const useEditor = create<EditorStore>((set, get) => {
   const tabOf = (path: string) => get().tabs.find((t) => t.path === path);
@@ -152,7 +182,7 @@ export const useEditor = create<EditorStore>((set, get) => {
         await saving.get(path);
         const st = get();
         const t = (st.projectId === projectId ? st.tabs.find((x) => x.path === path) : undefined) ?? kept.get(path);
-        if (!t) return;
+        if (!t?.unsaved) return; // moved away, or saved while the draft waited
         await api.put(`/projects/${projectId}/draft`, bodyOf(t, text), { keepalive: keepalive && text.length < KEEPALIVE_MAX_CHARS });
       },
       onSent: (_path, at) => set({ drafts: { diskFull: false, lastStoredAt: at } }),
@@ -167,15 +197,45 @@ export const useEditor = create<EditorStore>((set, get) => {
     if (t?.unsaved) sender?.edited(path, t.text);
   }
 
-  async function hold(paths: string[]): Promise<() => void> {
-    while (paths.some((p) => saving.has(p))) await Promise.all(paths.map((p) => saving.get(p)));
+  const hold: EditorCtx["hold"] = async (paths) => {
+    const { now } = followMoves();
+    while (paths.some((p) => saving.has(now(p)))) await Promise.all(paths.map((p) => saving.get(now(p))));
     let release!: () => void;
     const gate = new Promise<void>((r) => (release = r));
-    for (const p of paths) saving.set(p, gate);
-    return () => {
-      for (const p of paths) if (saving.get(p) === gate) saving.delete(p);
-      release();
+    for (const p of paths) saving.set(now(p), gate);
+    return {
+      now,
+      release: () => {
+        for (const [p, g] of [...saving]) if (g === gate) saving.delete(p);
+        release();
+      },
     };
+  };
+
+  /** The draft of an unsaved tab that moved: sent for the new path, and none is left at the old one. */
+  function moveDraft(projectId: string, from: string, to: string, text: string) {
+    const s = sender;
+    if (!s) return;
+    const answered = s.discard(from);
+    s.edited(to, text);
+    void answered.then(() => {
+      s.flush(to);
+      // A request for the old path may have reached the backend after the move. In another case the name has the same draft.
+      const again = get().projectId === projectId && (tabOf(from) ?? closed.get(from))?.unsaved;
+      if (!samePath(from, to) && !again) void dropDraft(projectId, from);
+    });
+  }
+
+  /** Reads a file into a tab, again if files moved meanwhile: its path, its lines or its draft may have changed. */
+  async function loadMoving(projectId: string, path: string): Promise<Tab> {
+    const since = followMoves();
+    try {
+      const tab = await get().loadTab(projectId, path);
+      if (!since.any()) return tab;
+    } catch (e) {
+      if (!since.any()) throw e;
+    }
+    return loadMoving(projectId, since.now(path));
   }
 
   /** The kept copies of a project; their unsaved paths are mirrored in the store's `closedUnsaved`. */
@@ -215,6 +275,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (get().projectId === projectId) return;
       get().leave();
       closed = keptTabs();
+      moves = [];
       sender = makeSender(projectId, closed);
       set({ projectId, closedUnsaved: [] });
     },
@@ -235,7 +296,7 @@ export const useEditor = create<EditorStore>((set, get) => {
       if (!job) {
         job = (async () => {
           try {
-            const tab = await get().loadTab(projectId, path);
+            const tab = await loadMoving(projectId, path);
             if (get().projectId !== projectId) return;
             if (!tabOf(tab.path)) {
               closed.delete(tab.path);
@@ -294,24 +355,70 @@ export const useEditor = create<EditorStore>((set, get) => {
     setView: (path, view) => patch(path, view),
 
     retarget: (from, to) => {
-      const moved = (p: string) => (p === from ? to : p.startsWith(`${from}/`) ? to + p.slice(from.length) : null);
+      const { projectId, tabs, active } = get();
+      if (!projectId) return;
+      moves.push({ from, to });
+      const moved = (p: string) => movedPath(p, from, to);
+      for (const [p, gate] of [...saving]) {
+        const n = moved(p);
+        if (n === null) continue;
+        saving.delete(p);
+        saving.set(n, gate);
+      }
+      // Unsaved text at a new path (typed at the last moment in a file that was replaced) stays there. A clean tab that
+      // should go there closes; an unsaved one keeps its old path, as a deleted file's, so that neither text is lost.
+      const taken = new Set([...tabs, ...closed.values()].filter((t) => t.unsaved && moved(t.path) === null).map((t) => t.path));
+      const follow = (t: Tab, path: string): Tab => ({ ...t, path, state: t.state === "deleted" ? "normal" : t.state });
+      const arrived = new Set<string>();
+      const drafts: [from: string, to: string, text: string][] = [];
+      const stayed: string[] = [];
       for (const [p, t] of [...closed]) {
         const n = moved(p);
-        if (n === null || t.unsaved) continue;
+        if (n === null) continue;
+        if (taken.has(n) && t.unsaved) {
+          closed.set(p, { ...t, state: "deleted" });
+          stayed.push(p);
+          continue;
+        }
         closed.delete(p);
-        closed.set(n, { ...t, path: n });
+        if (taken.has(n)) continue;
+        closed.set(n, follow(t, n));
+        if (!t.unsaved) continue;
+        arrived.add(n);
+        drafts.push([p, n, t.text]);
       }
-      set((s) => {
-        const markers = { ...s.markers };
-        for (const p of Object.keys(markers)) if (moved(p) !== null) delete markers[p];
-        const tabs = s.tabs.map((t) => {
-          const n = moved(t.path);
-          return n === null || t.unsaved ? t : { ...t, path: n };
-        });
-        const n = s.active === null ? null : moved(s.active);
-        const active = n !== null && tabs.some((t) => t.path === n) ? n : s.active;
-        return { tabs, markers, active };
+      const next = tabs.flatMap((t): Tab[] => {
+        const n = moved(t.path);
+        if (n === null) return [t];
+        if (taken.has(n)) {
+          if (!t.unsaved) return [];
+          stayed.push(t.path);
+          return [{ ...t, state: "deleted" }];
+        }
+        arrived.add(n);
+        if (t.unsaved) drafts.push([t.path, n, t.text]);
+        return [follow(t, n)];
       });
+      // A clean tab of a file that was replaced gives way to the tab that comes to its path.
+      const gone = new Set(tabs.filter((t) => arrived.has(t.path)));
+      for (const t of gone) useAgent.getState().setOutside(t.path, []);
+      // Before the tabs: the editor drops the marks of files that aren't open.
+      useAgent.getState().retargetOutside(from, to);
+      set((s) => {
+        const left = next.filter((t) => !gone.has(t));
+        const markers = { ...s.markers };
+        for (const p of Object.keys(markers)) if (moved(p) !== null || arrived.has(p)) delete markers[p];
+        const choices = active === null ? [] : [active, moved(active), left[0]?.path];
+        const jumpTo = s.jump && moved(s.jump.path);
+        return {
+          tabs: left,
+          markers,
+          active: choices.find((p) => left.some((t) => t.path === p)) ?? null,
+          jump: s.jump && jumpTo ? { ...s.jump, path: jumpTo } : s.jump,
+        };
+      });
+      for (const [p, n, text] of drafts) moveDraft(projectId, p, n, text);
+      stayed.forEach(requeue);
     },
 
     ...saveActions(ctx),

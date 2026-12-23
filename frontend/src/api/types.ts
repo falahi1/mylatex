@@ -26,6 +26,8 @@ export type StudioEvent =
       hash: string | null;
       change: "added" | "modified" | "deleted";
     })
+  /** The app moved files (routes_move.py); `edited`: those whose lines it changed, by their path after the move. */
+  | (Envelope<"files.moved"> & { project_id: string; moves: MoveItem[]; edited: { path: string; hash: string }[] })
   | (Envelope<"file.tree_changed"> & { project_id: string })
   | (Envelope<"project.missing"> & { project_id: string })
   | (Envelope<"tex.status"> & {
@@ -68,6 +70,8 @@ export type StudioEvent =
       create: boolean;
     })
   | (Envelope<"agent.flush_request"> & { request_id: string; window_ids: string[]; path: string })
+  /** Before a move: which files have unsaved text in this window? Not an agent's, but asked and answered the same way. */
+  | (Envelope<"agent.unsaved_request"> & { request_id: string; window_ids: string[]; project_id: string })
   | (Envelope<"agent.save_request"> & { request_id: string; window_ids: string[]; project_id: string; label: string })
   | (Envelope<"agent.change"> & {
       change_id: string;
@@ -84,6 +88,50 @@ export type StudioEvent =
 
 export type StudioEventType = StudioEvent["type"];
 export type EventOf<T extends StudioEventType> = Extract<StudioEvent, { type: T }>;
+
+/** Project-relative paths of one file or folder that moves. */
+export interface MoveItem {
+  from: string;
+  to: string;
+}
+
+/** What a move does not look at, or can't tell. */
+export interface MoveUnchecked {
+  macro_paths: number;
+  cloud_only: string[];
+  unread: string[];
+  moved_styles: string[];
+}
+
+export interface MoveBlock {
+  code: "unsaved" | "window_silent" | "agent_change" | "build" | "path_too_long" | "link" | "read_only";
+  /** null for window_silent and build. */
+  path: string | null;
+  /** The move itself is possible, without the path updates. */
+  only_updates: boolean;
+}
+
+/** backend/studio/api/routes_move.py PreviewOut (POST /projects/{id}/files/move/preview) */
+export interface MovePreview {
+  /** What will move: without skipped items and open clashes. */
+  items: MoveItem[];
+  clashes: (MoveItem & { can_replace: boolean; why_not: string | null })[];
+  edits: { path: string; line: number; before: string; after: string }[];
+  unfixable: { path: string; line: number; text: string; reason: string }[];
+  unchecked: MoveUnchecked;
+  blocked: MoveBlock[];
+  token: string;
+}
+
+/** backend/studio/api/routes_move.py MoveOut (POST /projects/{id}/files/move) */
+export interface MoveResult {
+  moves: MoveItem[];
+  /** By the path after the move. */
+  edited: { path: string; hash: string }[];
+  /** Replaced files that could not be removed, and where they are now. */
+  kept_aside: { path: string; now: string }[];
+  unchecked: MoveUnchecked;
+}
 
 export interface SettingValue {
   value: unknown;

@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "./api/client";
 import type { AppStatus, DraftCheck, ProjectOut, TabState, WindowState } from "./api/types";
-import { useEditor, type EditorStore, type Tab, type TextFileOut } from "./stores/editor";
+import { followMoves, useEditor, type EditorStore, type Tab, type TextFileOut } from "./stores/editor";
 import { query } from "./stores/editorShared";
 import { tabFromCheck, tabFromFile } from "./stores/editorRecovery";
 import { useProjects } from "./stores/projects";
@@ -67,6 +67,7 @@ export async function enterProject(id: string, saved?: WindowState | null): Prom
 
   useRestore.setState({ ready: null });
   useEditor.getState().enter(pid);
+  const moves = followMoves();
   useProjects.setState((s) => ({
     current: pid,
     projects: s.projects.some((p) => p.id === pid) ? s.projects.map((p) => (p.id === pid ? opened : p)) : [...s.projects, opened],
@@ -83,19 +84,25 @@ export async function enterProject(id: string, saved?: WindowState | null): Prom
 
   const kept = (checks ?? []).filter((c) => c.action !== "drop");
   const paths = [...new Set([...(entry?.tabs ?? []).map((t) => t.path), ...kept.map((c) => c.path)])];
-  const built = await Promise.all(
-    paths.map((path) => {
-      const c = kept.find((x) => x.path === path);
-      return c ? tabFromCheck(c) : cleanTab(pid, path, checks === null);
-    }),
-  );
-  const tabs = built
+  // Files moved while these are read: read again, since their lines may have changed too.
+  const build = async (): Promise<(Tab | null)[]> => {
+    const since = followMoves();
+    const built = await Promise.all(
+      paths.map((path) => {
+        const c = kept.find((x) => moves.now(x.path) === moves.now(path));
+        return c ? { ...tabFromCheck(c), path: moves.now(path) } : cleanTab(pid, moves.now(path), checks === null);
+      }),
+    );
+    return since.any() ? build() : built;
+  };
+  const tabs = (await build())
     .filter((t): t is Tab => t !== null)
     .map((t) => {
-      const s = entry?.tabs.find((x) => x.path === t.path);
+      const s = entry?.tabs.find((x) => moves.now(x.path) === t.path);
       return s ? { ...t, cursor: { line: s.line, column: s.column }, scrollTop: s.scroll_top } : t;
     });
-  useEditor.getState().restoreTabs(pid, tabs, entry?.active_tab ?? null);
+  const active = entry?.active_tab ? moves.now(entry.active_tab) : null;
+  useEditor.getState().restoreTabs(pid, tabs, active);
   if (useEditor.getState().projectId !== pid) return 0;
   useRestore.setState({ ready: pid });
   return kept.length;

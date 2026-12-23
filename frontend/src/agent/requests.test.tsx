@@ -299,3 +299,74 @@ test("an undo of added lines the backend didn't take puts them back", async () =
   stop();
   expect(texts).toContain("a\nb\nc\n");
 });
+
+test("the unsaved request is answered with open and kept closed unsaved paths, also when there are none", async () => {
+  const { api, emit } = await openWith({ "GET /projects/p1/file?path=notes.tex": textFile("notes.tex", "n\n"), "GET /projects/p1/file?path=clean.tex": textFile("clean.tex", "c\n") });
+  const ask = (request_id: string) => act(() => emit("agent.unsaved_request", { request_id, window_ids: [windowId()], project_id: "p1" }));
+  ask("r1");
+  await waitFor(() => expect(answerOf(api)).toEqual({ window_id: windowId(), unsaved: [] }));
+
+  await act(() => useEditor.getState().open("notes.tex"));
+  await act(() => useEditor.getState().open("clean.tex"));
+  act(() => {
+    useEditor.getState().setText("main.tex", "typed\n");
+    useEditor.getState().setText("notes.tex", "typed\n");
+    useEditor.getState().close("notes.tex");
+  });
+  ask("r2");
+  // At once: it doesn't wait for the drafts, which the backend has not got yet.
+  await waitFor(() => expect(answerOf(api, "r2")).toEqual({ window_id: windowId(), unsaved: ["main.tex", "notes.tex"] }));
+});
+
+test("an unsaved request for other windows is not answered", async () => {
+  const { api, emit } = await openMain();
+  act(() => emit("agent.unsaved_request", { request_id: "r1", window_ids: ["other"], project_id: "p1" }));
+  act(() => emit("agent.unsaved_request", { request_id: "r2", window_ids: [windowId()], project_id: "p1" }));
+  await waitFor(() => expect(answerOf(api, "r2")).toBeDefined());
+  expect(answerOf(api)).toBeUndefined();
+});
+
+test("pending agent changes are read again after a move, and a mark in the open file stays", async () => {
+  const change = (path: string) => ({
+    id: "c9", project_id: "p1", path, label: "Claude", colour: "agent-claude", reason: "", created_at: "2026-12-23T10:00:00Z",
+    before_text: "x\n", after_text: "b\n", start_line: 2, end_line: 2, occurrences: 1, occurrence: 0,
+  });
+  let listed = [change("main.tex")];
+  const { api, emit } = await openWith({
+    "GET /agent-ui/p1/changes": () => listed,
+    "GET /projects/p1/file?path=sub/main.tex": textFile("sub/main.tex", "a\nb\nc\n"),
+  });
+  await screen.findByRole("group", { name: "Change by Claude" });
+  const reads = () => api.keys().filter((k) => k === "GET /agent-ui/p1/changes").length;
+  const before = reads();
+  act(() => emit("files.moved", { project_id: "p2", moves: [{ from: "main.tex", to: "x.tex" }], edited: [] }));
+  expect(reads()).toBe(before);
+  listed = [change("sub/main.tex")];
+  act(() => emit("files.moved", { project_id: "p1", moves: [{ from: "main.tex", to: "sub/main.tex" }], edited: [] }));
+  // At once, before the answer.
+  expect(useAgent.getState().changes.map((c) => c.path)).toEqual(["sub/main.tex"]);
+  expect(reads()).toBe(before + 1);
+  await waitFor(() => expect(useAgent.getState().changes).toEqual(listed));
+  expect(await screen.findByRole("group", { name: "Change by Claude" })).toBeInTheDocument();
+  expect(editorView().state.doc.toString()).toBe("a\nb\nc\n");
+});
+
+test("typing goes on in the moved file: its text and cursor stay in the editor", async () => {
+  const { api, emit } = await openWith({
+    "GET /projects/p1/file?path=sub/main.tex": textFile("sub/main.tex", "a\nb\nc\n"),
+    "DELETE /projects/p1/draft?path=main.tex": undefined,
+  });
+  const type = (insert: string) => {
+    const view = editorView();
+    const at = view.state.selection.main.head;
+    act(() => view.dispatch({ changes: { from: at, insert }, selection: { anchor: at + insert.length }, userEvent: "input.type" }));
+  };
+  act(() => editorView().dispatch({ selection: { anchor: 3 } })); // after b
+  type("1");
+  act(() => emit("files.moved", { project_id: "p1", moves: [{ from: "main.tex", to: "sub/main.tex" }], edited: [] }));
+  type("2");
+  expect(editorView().state.doc.toString()).toBe("a\nb12\nc\n");
+  expect(useEditor.getState().tabs).toMatchObject([{ path: "sub/main.tex", text: "a\nb12\nc\n", unsaved: true, cursor: { line: 2, column: 4 } }]);
+  await act(() => flushDrafts());
+  expect(api.calls.filter((c) => c.key === "PUT /projects/p1/draft").at(-1)?.body).toMatchObject({ path: "sub/main.tex", content: "a\nb12\nc\n" });
+});

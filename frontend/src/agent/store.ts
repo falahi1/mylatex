@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import { api } from "../api/client";
 import { notify } from "../screens/Notices";
-import { message } from "../stores/editorShared";
+import { message, movedPath } from "../stores/editorShared";
 import { isOutside } from "./outside";
 
 /** backend/studio/agent/changes.py Change (GET /agent-ui/{project_id}/changes): a pending agent change. */
@@ -54,6 +54,8 @@ interface AgentStore {
   confirmed: (id: string, recorded?: boolean) => void;
   /** A new change by another program replaces the file's earlier marks of such changes (Undo then only reaches the newest). */
   setOutside: (path: string, changes: AgentChange[]) => void;
+  /** A file or folder went from `from` to `to`: the marks in it follow (the pending ones are also read again, see requests.ts). */
+  retargetOutside: (from: string, to: string) => void;
   /** Drops the outside marks of files that are no longer open. */
   pruneOutside: (isOpen: (path: string) => boolean) => void;
   remove: (id: string) => void;
@@ -115,6 +117,14 @@ export const useAgent = create<AgentStore>((set, get) => ({
   },
 
   setOutside: (path, changes) => set((s) => ({ outside: [...s.outside.filter((c) => c.path !== path), ...changes] })),
+
+  retargetOutside: (from, to) => {
+    const follow = (c: AgentChange) => {
+      const path = movedPath(c.path, from, to);
+      return path === null ? c : { ...c, path };
+    };
+    set((s) => ({ outside: s.outside.map(follow), changes: s.changes.map(follow) }));
+  },
 
   pruneOutside: (isOpen) => {
     if (get().outside.every((c) => isOpen(c.path))) return; // no state change: nobody is told
