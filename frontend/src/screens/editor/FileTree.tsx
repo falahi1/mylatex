@@ -23,12 +23,11 @@ import type { DependenciesOut, MoveItem, ProjectOut, TreeNode, TreeOut } from ".
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu, type MenuItem } from "../../components/Menu";
-import { isWithin } from "../../stores/editorShared";
 import { useProjects } from "../../stores/projects";
 import { notify } from "../Notices";
 import { useAddFiles } from "./AddFiles";
 import styles from "./FileTree.module.css";
-import { join, MoveToPicker, parentOf, renamedBy, useMoveFiles, useTreeDrag } from "./MoveFiles";
+import { join, MoveToPicker, overlapsMove, parentOf, renamedBy, tellChanged, useMoveFiles, useTreeDrag } from "./MoveFiles";
 import { topItems, useTreeSelection } from "./useTreeSelection";
 
 interface FileTreeProps {
@@ -86,15 +85,16 @@ function filesBelow(node: TreeNode): string[] {
 /** Every item below a folder, folders and links included. */
 const itemsBelow = (node: TreeNode): TreeNode[] => (node.children ?? []).flatMap((c) => [c, ...itemsBelow(c)]);
 
-const overlap = (a: string, b: string) => isWithin(a, b) || isWithin(b, a);
-const overlapsMove = (path: string, m: MoveItem) => overlap(path, m.from) || overlap(path, m.to);
-const tellChanged = (verb: "delete" | "move") => notify({ text: `The files changed. Check the selection and ${verb} again.` });
 const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
 
 export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOpenFile }: FileTreeProps) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = useState<{ kind: "file" | "folder"; parent: string } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
+  /** A move touched the item whose name is being typed. */
+  const [renameLost, setRenameLost] = useState(false);
+  /** Set while a typed name is being sent: `rename` then deals with other moves itself. `touched`: a move touched the item. */
+  const nameSent = useRef<{ touched: boolean } | null>(null);
   /** What the Delete dialog asks about; `moved` once a move has touched any of it. */
   const [deleting, setDeleting] = useState<{ nodes: TreeNode[]; moved: boolean } | null>(null);
   /** What the "Move to…" list is open for, likewise. */
@@ -170,6 +170,10 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
       const touched = (by: typeof overlapsMove) => (n: TreeNode) => e.moves.some((m) => by(n.path, m));
       setDeleting((d) => d && { ...d, moved: d.moved || d.nodes.some(touched(overlapsMove)) });
       setMoving((d) => d && { ...d, moved: d.moved || d.nodes.some(touched(renamedBy)) });
+      if (renaming !== null && e.moves.some((m) => renamedBy(renaming, m))) {
+        if (nameSent.current) nameSent.current.touched = true;
+        else setRenameLost(true);
+      }
       told.current = { moves: [...(told.current?.moves ?? []), ...e.moves], read: reload() };
     }),
   );
@@ -203,6 +207,13 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
       tellChanged("move");
     }
   }, [deleting, moving, tree]);
+
+  useEffect(() => {
+    if (!renameLost) return;
+    setRenameLost(false);
+    setRenaming(null);
+    tellChanged("rename");
+  }, [renameLost]);
 
   // Moved items are selected at their new place, and the first gets the focus, unless the user is busy elsewhere by now.
   useEffect(() => {
@@ -276,10 +287,16 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     setMoving({ nodes, moved: !(await stillThere(nodes.map((n) => n.path), renamedBy)) });
   }
 
+  async function askName(node: TreeNode) {
+    selectFor(node.path);
+    if (await stillThere([node.path], renamedBy)) setRenaming(node.path);
+    else tellChanged("rename");
+  }
+
   async function moveTo(paths: string[], folder: string) {
     if (!(await stillThere([...paths, folder], renamedBy))) return tellChanged("move");
     let moved: MoveItem[] = [];
-    await attempt(moves.move(paths, folder).then((m) => (moved = m)));
+    await attempt(moves.move(paths, folder).then((m) => (moved = m ?? [])));
     arrive(moved.map((m) => m.to));
   }
 
@@ -338,12 +355,23 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   async function rename(node: TreeNode, name: string) {
     const trimmed = name.trim();
     if (!trimmed || trimmed === node.name) return setRenaming(null);
-    if (moves.busy) return; // Enter pressed twice
-    let moved: MoveItem[] = [];
-    const ok = await attempt(moves.rename(node.path, join(parentOf(node.path), trimmed)).then((m) => (moved = m)));
-    if (ok) setRenaming(null);
-    // A dialog took the focus from the name field, which is gone; a refused name can still be changed there.
-    arrive([moved[0]?.to ?? node.path]);
+    if (nameSent.current || moves.busy) return; // Enter pressed twice
+    const sent = (nameSent.current = { touched: false });
+    try {
+      if (!(await stillThere([node.path], renamedBy))) {
+        setRenaming(null);
+        return tellChanged("rename");
+      }
+      let moved: MoveItem[] | null = [];
+      const ok = await attempt(moves.rename(node.path, join(parentOf(node.path), trimmed)).then((m) => (moved = m)));
+      // A refused name can still be changed in its field, unless the row may stand for another file by now.
+      if (ok || sent.touched) setRenaming(null);
+      if (!ok && sent.touched) return;
+      // A dialog took the focus from the name field, which is gone.
+      if (moved) arrive([(moved as MoveItem[])[0]?.to ?? node.path]);
+    } finally {
+      nameSent.current = null;
+    }
   }
 
   async function trash(nodes: TreeNode[]) {
@@ -367,7 +395,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
             },
           ]
         : []),
-      { label: "Rename", kbd: "F2", disabled, onSelect: () => setRenaming(node.path) },
+      { label: "Rename", kbd: "F2", disabled, onSelect: () => void askName(node) },
       { label: "Move to…", disabled: moves.busy || (node.kind === "link" && !disabled), onSelect: () => void askMove(node) },
       { label: "Delete", kbd: "Del", danger: true, onSelect: () => void askDelete(node) },
       "separator",
@@ -415,8 +443,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         break;
       case "F2":
         if (forSeveral(node.path)) break;
-        selectFor(node.path);
-        setRenaming(node.path);
+        void askName(node);
         break;
       case "Delete":
         void askDelete(node);

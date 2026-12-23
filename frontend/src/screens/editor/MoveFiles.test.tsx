@@ -1,13 +1,18 @@
 import { beforeEach, afterEach, expect, test, vi } from "vitest";
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { userEvent } from "@testing-library/user-event";
+import { events } from "../../api/events";
 import type { MoveBlock, MoveItem, MovePreview, MoveResult, MoveUnchecked } from "../../api/types";
 import { mockApi } from "../../test/mockApi";
+import { fakeEvents } from "../../test/socket";
 import { useNotices } from "../Notices";
 import { useMoveFiles } from "./MoveFiles";
 
 beforeEach(() => useNotices.setState({ items: [] }));
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  events.disconnect();
+  vi.unstubAllGlobals();
+});
 
 const PREVIEW = "POST /projects/p1/files/move/preview";
 const MOVE = "POST /projects/p1/files/move";
@@ -42,15 +47,15 @@ const clash = (from: string, over: { can_replace?: boolean; why_not?: string | n
 /** Answers one after the other; the last one stays. */
 const inTurn = (...answers: unknown[]) => () => (answers.length > 1 ? answers.shift() : answers[0]);
 
-/** The hook with one button that starts `act`. */
-function show(routes: Record<string, unknown>, act: "move" | "rename" = "move", paths = ["plot.png"], folder = "figures") {
+/** The hook with one button that starts `verb`. */
+function show(routes: Record<string, unknown>, verb: "move" | "rename" = "move", paths = ["plot.png"], folder = "figures") {
   const api = mockApi(routes);
   const reload = vi.fn(async () => {});
-  const done = vi.fn<(moved: MoveItem[]) => void>();
+  const done = vi.fn<(moved: MoveItem[] | null) => void>();
   const failed = vi.fn<(message: string) => void>();
   function Harness() {
     const moves = useMoveFiles("p1", reload);
-    const start = () => (act === "move" ? moves.move(paths, folder) : moves.rename("one.tex", "two.tex"));
+    const start = () => (verb === "move" ? moves.move(paths, folder) : moves.rename("one.tex", "two.tex"));
     return (
       <>
         <button onClick={() => void start().then(done, (e: Error) => failed(e.message))}>Start</button>
@@ -68,7 +73,11 @@ function show(routes: Record<string, unknown>, act: "move" | "rename" = "move", 
     failed,
     user,
     start: () => user.click(screen.getByRole("button", { name: "Start" })),
-    press: (name: string) => user.click(screen.getByRole("button", { name })),
+    /** By keyboard: a click in a dialog's first moments is not taken. */
+    press: (name: string) => {
+      act(() => screen.getByRole("button", { name }).focus());
+      return user.keyboard("{Enter}");
+    },
     sent: (key: string) => api.calls.filter((c) => c.key === key).map((c) => c.body as Record<string, unknown>),
   };
 }
@@ -288,7 +297,8 @@ test("move_incomplete shows a dialog listing where each file is, which stays unt
     "Some tabs may not open again the next time MyLaTeX starts.",
   ]);
   await waitFor(() => expect(t.reload).toHaveBeenCalled());
-  await t.user.click(within(dialog).getAllByRole("button", { name: "Close" })[1]);
+  act(() => within(dialog).getAllByRole("button", { name: "Close" })[1].focus());
+  await t.user.keyboard("{Enter}");
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
 });
 
@@ -335,7 +345,7 @@ test("a replaced file that is still there is named, with its place", async () =>
 
 test.each([
   [refusal(404, "not_found", { path: "figures" }), "figures is no longer there. Nothing was moved."],
-  [refusal(423, "file_locked", { path: "plot.png" }, "plot.png is locked by another program"), "plot.png is locked by another program. Close it there, then try again. Nothing was moved."],
+  [refusal(423, "file_locked", { path: "plot.png" }, "plot.png is locked by another program"), "plot.png is locked by another program. Check that no other program has it open and that you may change it, then try again. Nothing was moved."],
   [refusal(507, "disk_full"), "Not enough disk space. Free some space, then try again. Nothing was moved."],
   [
     refusal(409, "trash_unavailable", { path: "figures/plot.png" }),
@@ -366,11 +376,13 @@ test("move_changed from the preview itself is told, not tried for ever", async (
 });
 
 test("a second move waits for the user to try again while one is running", async () => {
-  const t = show({ [PREVIEW]: () => new Promise(() => {}) });
+  let answer!: (p: MovePreview) => void;
+  const t = show({ [PREVIEW]: () => new Promise((r) => (answer = r)) });
   await t.start();
   await t.start();
   await waitFor(() => expect(t.failed).toHaveBeenCalledWith("Another move is still running. Try again when it is done."));
   expect(t.api.keys()).toEqual([PREVIEW]);
+  await act(async () => answer(preview({ items: [] })));
 });
 
 const renamed = { from: "one.tex", to: "two.tex" };
@@ -391,4 +403,215 @@ test("rename: onto a taken name there is an error and no clash dialog", async ()
   await t.start();
   await waitFor(() => expect(t.failed).toHaveBeenCalledWith("Target already exists"));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+// ---- After the review ----------------------------------------------------------------------------
+
+const two = [clash("a.png"), clash("b.png")];
+const pause = (ms: number) => act(() => new Promise((r) => setTimeout(r, ms)));
+
+test.each(["Escape", "Close", "Cancel"])("%s on a clash calls off the whole move", async (how) => {
+  const t = show({ [PREVIEW]: preview({ clashes: two }), [MOVE]: result() }, "move", ["a.png", "b.png", "plot.png"]);
+  await t.start();
+  await screen.findByRole("dialog", { name: "a.png already exists" });
+  if (how === "Escape") await t.user.keyboard("{Escape}");
+  else await t.press(how);
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith([]));
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(t.api.keys()).toEqual([PREVIEW]);
+});
+
+test("a double click answers one clash, not the next one; a later click does", async () => {
+  const t = show({ [PREVIEW]: inTurn(preview({ clashes: two }), preview()), [MOVE]: result() }, "move", ["a.png", "b.png"]);
+  await t.start();
+  await screen.findByRole("dialog", { name: "a.png already exists" });
+  await pause(550);
+  await t.user.click(screen.getByRole("button", { name: "Replace" }));
+  await screen.findByRole("dialog", { name: "b.png already exists" });
+  await t.user.click(screen.getByRole("button", { name: "Replace" }));
+  await pause(0);
+  expect(screen.getByRole("dialog", { name: "b.png already exists" })).toBeInTheDocument();
+  await pause(550);
+  await t.user.click(screen.getByRole("button", { name: "Skip" }));
+  await waitFor(() => expect(t.sent(MOVE).map((b) => b.on_clash)).toEqual([{ "a.png": "replace", "b.png": "skip" }]));
+});
+
+test("nor does it answer the preview after a clash, or one shown again", async () => {
+  const t = show({
+    [PREVIEW]: inTurn(preview({ clashes: [clash("plot.png")] }), preview({ edits: [edit] })),
+    [MOVE]: inTurn(refusal(409, "move_changed"), result()),
+  });
+  await t.start();
+  await screen.findByRole("dialog", { name: "plot.png already exists" });
+  await t.press("Keep both");
+  await screen.findByRole("dialog", { name: "Move plot.png to figures/" });
+  await t.user.click(screen.getByRole("button", { name: "Move only" }));
+  await pause(0);
+  expect(t.sent(MOVE)).toEqual([]);
+  await pause(550);
+  await t.user.click(screen.getByRole("button", { name: "Move only" }));
+  await screen.findByText("Something changed since the preview. Check it again.");
+  await t.user.click(screen.getByRole("button", { name: "Move only" }));
+  await pause(0);
+  expect(t.sent(MOVE)).toHaveLength(1);
+  await pause(550);
+  await t.user.click(screen.getByRole("button", { name: "Move only" }));
+  await waitFor(() => expect(t.sent(MOVE)).toHaveLength(2));
+});
+
+test("a held Enter answers nothing, a new press does", async () => {
+  const t = show({ [PREVIEW]: inTurn(preview({ clashes: [clash("plot.png")] }), preview({ edits: [edit] })) });
+  await t.start();
+  const skip = await screen.findByRole("button", { name: "Skip" });
+  // The browser clicks a button on Enter unless the key press is stopped.
+  expect(fireEvent.keyDown(skip, { key: "Enter", repeat: true })).toBe(false);
+  expect(fireEvent.keyDown(skip, { key: "Enter" })).toBe(true);
+  await t.press("Keep both");
+  await screen.findByRole("dialog", { name: "Move plot.png to figures/" });
+  expect(fireEvent.keyDown(screen.getByRole("button", { name: "Cancel" }), { key: "Enter", repeat: true })).toBe(false);
+  await t.press("Cancel");
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith([]));
+});
+
+const CHANGED = "The files changed. Check the selection and move again.";
+const told = (emit: ReturnType<typeof fakeEvents>["emit"], from: string, to: string, project_id = "p1") =>
+  act(() => emit("files.moved", { project_id, moves: [{ from, to }], edited: [] }));
+
+test.each([
+  ["the item", "plot.png", "old.png"],
+  ["the item's name, taken by another", "b.png", "plot.png"],
+  ["the target folder", "figures", "pictures"],
+])("a move of %s closes the clash and the preview dialog and sends nothing", async (_, from, to) => {
+  for (const asks of [preview({ clashes: [clash("plot.png")] }), preview({ edits: [edit] })]) {
+    useNotices.setState({ items: [] });
+    const { emit } = fakeEvents();
+    const t = show({ [PREVIEW]: asks, [MOVE]: result() });
+    await t.start();
+    await screen.findByRole("dialog");
+    told(emit, "other.png", "figures/other.png"); // these two change nothing
+    told(emit, from, to, "p2");
+    expect(screen.getByRole("dialog")).toBeInTheDocument();
+    told(emit, from, to);
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    await waitFor(() => expect(t.done).toHaveBeenCalledWith(null));
+    expect(notices().map((n) => n.text)).toEqual([CHANGED]);
+    expect(t.api.keys()).toEqual([PREVIEW]);
+    t.unmount();
+    events.disconnect();
+  }
+});
+
+test.each([
+  ["above", "data/a", "data", "stuff"],
+  ["inside", "data", "data/a.csv", "a.csv"],
+])("so does a move of something %s the item", async (_, item, from, to) => {
+  const { emit } = fakeEvents();
+  const t = show({ [PREVIEW]: preview({ edits: [edit] }), [MOVE]: result() }, "move", [item]);
+  await t.start();
+  await screen.findByRole("dialog");
+  told(emit, from, to);
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith(null));
+  expect(t.sent(MOVE)).toEqual([]);
+});
+
+test("a move told of while a preview is fetched stops it too", async () => {
+  const { emit } = fakeEvents();
+  let answer!: (p: MovePreview) => void;
+  const t = show({ [PREVIEW]: () => new Promise((r) => (answer = r)), [MOVE]: result() });
+  await t.start();
+  await waitFor(() => expect(t.api.keys()).toEqual([PREVIEW]));
+  told(emit, "b.png", "plot.png");
+  await act(async () => answer(preview()));
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith(null));
+  expect(t.sent(MOVE)).toEqual([]);
+  expect(notices().map((n) => n.text)).toEqual([CHANGED]);
+});
+
+test("another window's move during a request that is then refused stops the second try", async () => {
+  const { emit } = fakeEvents();
+  let answer!: (r: Response) => void;
+  const t = show({ [PREVIEW]: preview(), [MOVE]: () => new Promise((r) => (answer = r)) });
+  await t.start();
+  await waitFor(() => expect(t.sent(MOVE)).toHaveLength(1));
+  told(emit, "plot.png", "old.png");
+  await act(async () => answer(refusal(409, "move_changed")));
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith(null));
+  expect(t.api.keys()).toEqual([PREVIEW, MOVE]);
+});
+
+test.each(["before", "after"])("the event of the move itself doesn't count when it comes %s the answer", async (when) => {
+  const { emit } = fakeEvents();
+  const own = () => told(emit, "plot.png", "figures/plot.png");
+  let answer!: (r: MoveResult) => void;
+  const t = show({ [PREVIEW]: inTurn(preview(), preview({ edits: [edit] })), [MOVE]: () => new Promise((r) => (answer = r)) });
+  await t.start();
+  await waitFor(() => expect(t.sent(MOVE)).toHaveLength(1));
+  if (when === "before") own();
+  await act(async () => answer(result()));
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith([{ from: "plot.png", to: "figures/plot.png" }]));
+  // The next move may be under way when it comes.
+  await t.start();
+  await screen.findByRole("dialog");
+  if (when === "after") own();
+  expect(screen.getByRole("dialog")).toBeInTheDocument();
+  own(); // the same once more is another window's
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+test("rename: a move of the file closes the dialog", async () => {
+  const { emit } = fakeEvents();
+  const t = show({ [PREVIEW]: preview({ items: [renamed], edits: [edit] }) }, "rename");
+  await t.start();
+  await screen.findByRole("dialog");
+  told(emit, "one.tex", "old.tex");
+  await waitFor(() => expect(t.done).toHaveBeenCalledWith(null));
+  expect(notices().map((n) => n.text)).toEqual(["The files changed. Check the selection and rename again."]);
+});
+
+test("the notice gives the new name of a file that got one", async () => {
+  const kept = { from: "plot.png", to: "figures/plot (2).png" };
+  const t = show({ [PREVIEW]: preview(), [MOVE]: inTurn(result({ moves: [kept] }), result({ moves: [kept, { from: "a.png", to: "figures/a.png" }] })) });
+  await t.start();
+  await waitFor(() => expect(notices().map((n) => n.text)).toEqual(["plot.png moved to figures/ as plot (2).png."]));
+  await t.start();
+  await waitFor(() => expect(notices()[1]?.text).toBe("2 items moved to figures/. New names: plot.png is now plot (2).png."));
+});
+
+test("a clash says where its item comes from when another has the same name", async () => {
+  const t = show(
+    { [PREVIEW]: preview({ clashes: [clash("a/plot.png"), clash("b/Plot.png"), clash("logo.pdf")] }) },
+    "move",
+    ["a/plot.png", "b/Plot.png", "logo.pdf"],
+  );
+  await t.start();
+  expect(await screen.findByRole("dialog", { name: "plot.png already exists" })).toHaveTextContent("Item being moved: a/plot.png");
+  await t.press("Skip");
+  expect(await screen.findByRole("dialog", { name: "Plot.png already exists" })).toHaveTextContent("Item being moved: b/Plot.png");
+  await t.press("Skip");
+  expect(await screen.findByRole("dialog", { name: "logo.pdf already exists" })).not.toHaveTextContent("Item being moved");
+});
+
+test("a line that breaks for two reasons is listed once, with both", async () => {
+  const line = { path: "main.tex", line: 7, text: "\\input{a}\\input{b}" };
+  const t = show({ [PREVIEW]: preview({ unfixable: [{ ...line, reason: "First." }, { ...line, reason: "Second." }] }) });
+  await t.start();
+  const broken = await screen.findByRole("list", { name: "1 line will break and can't be updated:" });
+  const entries = within(broken).getAllByRole("listitem");
+  expect(entries).toHaveLength(1);
+  expect(entries[0]).toHaveTextContent("First.");
+  expect(entries[0]).toHaveTextContent("Second.");
+});
+
+test("a dialog that goes with the tree ends its move, and later moves say nothing about it", async () => {
+  const { emit } = fakeEvents();
+  const t = show({ [PREVIEW]: preview({ edits: [edit] }) });
+  await t.start();
+  await screen.findByRole("dialog");
+  t.unmount();
+  const closed = "The file list was closed before the move was made. Nothing was moved.";
+  await waitFor(() => expect(notices().map((n) => n.text)).toEqual([closed]));
+  told(emit, "plot.png", "old.png");
+  await pause(0);
+  expect(notices().map((n) => n.text)).toEqual([closed]);
+  expect(t.api.keys()).toEqual([PREVIEW]);
 });

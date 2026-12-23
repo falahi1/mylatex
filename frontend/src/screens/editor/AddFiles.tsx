@@ -44,16 +44,20 @@ interface ClashDialogProps {
   canReplace?: boolean;
   /** Why not, as a sentence. */
   whyNot?: string | null;
+  /** The old path of the item this is about, where its name alone doesn't say. */
+  item?: string;
+  /** Calls off everything, by its own button, Close and Esc; without it those two skip this file. */
+  onCancel?: () => void;
 }
 
-export function ClashDialog({ name, onAnswer, canReplace = true, whyNot }: ClashDialogProps) {
+export function ClashDialog({ name, onAnswer, canReplace = true, whyNot, item, onCancel }: ClashDialogProps) {
   const [all, setAll] = useState(false);
   const skip = useRef<HTMLButtonElement>(null);
   return (
     <Dialog
       title={`${name} already exists`}
       open
-      onClose={() => onAnswer("skip", false)}
+      onClose={onCancel ?? (() => onAnswer("skip", false))}
       initialFocus={skip}
       footer={
         <>
@@ -62,9 +66,11 @@ export function ClashDialog({ name, onAnswer, canReplace = true, whyNot }: Clash
           <Button ref={skip} onClick={() => onAnswer("skip", all)}>
             Skip
           </Button>
+          {onCancel && <Button onClick={onCancel}>Cancel</Button>}
         </>
       }
     >
+      {item && <p className={styles.text}>Item being moved: {item}</p>}
       <p className={styles.text}>
         {canReplace
           ? "Replace puts the old file in the file's history if it is a text file, otherwise in the Recycle Bin."

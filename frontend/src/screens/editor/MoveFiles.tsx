@@ -1,4 +1,4 @@
-import { Fragment, useEffect, useId, useRef, useState, type DragEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { api, ApiError } from "../../api/client";
 import { events } from "../../api/events";
 import type { MoveBlock, MoveItem, MovePreview, MoveResult, MoveUnchecked, TreeNode } from "../../api/types";
@@ -18,7 +18,14 @@ export const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : nam
 const placeOf = (folder: string) => (folder ? `${folder}/` : "the project's top folder");
 const whatOf = (items: MoveItem[]) => (items.length === 1 ? nameOf(items[0].from) : `${items.length} items`);
 
+/** Whether the name `path` may stand for another item after the move. */
+export const renamedBy = (path: string, m: MoveItem) => isWithin(path, m.from) || isWithin(path, m.to);
+/** Whether the move touched the item, or something inside it. */
+export const overlapsMove = (path: string, m: MoveItem) => renamedBy(path, m) || isWithin(m.from, path) || isWithin(m.to, path);
+
 // ---- What the user is told -----------------------------------------------------------------------
+
+export const tellChanged = (verb: Verb | "delete") => notify({ text: `The files changed. Check the selection and ${verb} again.` });
 
 function blockText({ code, path, only_updates }: MoveBlock, verb: Verb): string {
   const name = nameOf(path ?? "");
@@ -65,6 +72,15 @@ function tellResult({ kept_aside, unchecked }: MoveResult, done: string, always:
   });
 }
 
+/** Keep both gives a file another name, which is said. */
+function movedText(moved: MoveItem[], folder: string): string {
+  const renamed = moved.filter((m) => nameOf(m.from) !== nameOf(m.to));
+  const text = `${whatOf(moved)} moved to ${placeOf(folder)}`;
+  if (!renamed.length) return `${text}.`;
+  if (moved.length === 1) return `${text} as ${nameOf(moved[0].to)}.`;
+  return `${text}. New names: ${renamed.map((m) => `${nameOf(m.from)} is now ${nameOf(m.to)}`).join(", ")}.`;
+}
+
 /** Why nothing was moved, with what to do about it. */
 function failure(e: unknown, verb: Verb): Error {
   if (!(e instanceof ApiError)) return e instanceof Error ? e : new Error("Something went wrong.");
@@ -72,7 +88,7 @@ function failure(e: unknown, verb: Verb): Error {
   const message = e.message.replace(/\.$/, "");
   const nothing = verb === "move" ? "Nothing was moved." : "Nothing was renamed.";
   if (e.code === "not_found" && path) return new Error(`${path} is no longer there. ${nothing}`);
-  if (e.code === "file_locked") return new Error(`${message}. Close it there, then try again. ${nothing}`);
+  if (e.code === "file_locked") return new Error(`${message}. Check that no other program has it open and that you may change it, then try again. ${nothing}`);
   if (e.code === "disk_full") return new Error(`Not enough disk space. Free some space, then try again. ${nothing}`);
   if (e.code === "trash_unavailable" && path)
     return new Error(`${nameOf(path)} can't be replaced, because this drive has no Recycle Bin to keep the old file in. ${nothing}`);
@@ -101,7 +117,7 @@ const incompleteTexts = (left: Incomplete) => [
 
 // ---- Dialogs -------------------------------------------------------------------------------------
 
-function Lines({ heading, lines }: { heading: string; lines: { path: string; line: number; text: string; after?: string; reason?: string }[] }) {
+function Lines({ heading, lines }: { heading: string; lines: { path: string; line: number; text: string; after?: string; reasons?: string[] }[] }) {
   const id = useId();
   return (
     <>
@@ -123,7 +139,11 @@ function Lines({ heading, lines }: { heading: string; lines: { path: string; lin
                 {l.after}
               </code>
             )}
-            {l.reason && <span className={styles.reason}>{l.reason}</span>}
+            {l.reasons?.map((r) => (
+              <span key={r} className={styles.reason}>
+                {r}
+              </span>
+            ))}
           </li>
         ))}
       </ul>
@@ -149,8 +169,13 @@ function PreviewDialog({ title, verb, preview, changed, onAnswer }: PreviewDialo
   const blocks = [...new Set((stops.length ? stops : preview.blocked).map((b) => blockText(b, verb)))];
   // Two names on one line are two edits, each with the whole line.
   const lines = [...new Map(preview.edits.map((e) => [`${e.path}:${e.line}`, { ...e, text: e.before }])).values()];
-  const broken = preview.unfixable;
-  const brokenCount = new Set(broken.map((u) => `${u.path}:${u.line}`)).size;
+  // Likewise, a line that breaks for two reasons is there twice.
+  const byLine = new Map<string, { path: string; line: number; text: string; reasons: string[] }>();
+  for (const { reason, ...at } of preview.unfixable) {
+    const key = `${at.path}:${at.line}`;
+    byLine.set(key, { ...at, reasons: [...(byLine.get(key)?.reasons ?? []), reason] });
+  }
+  const broken = [...byLine.values()];
   const label = verb === "move" ? "Move" : "Rename";
   return (
     <Dialog
@@ -189,7 +214,7 @@ function PreviewDialog({ title, verb, preview, changed, onAnswer }: PreviewDialo
                 <Lines heading={lines.length === 1 ? "1 line names these files:" : `${lines.length} lines name these files:`} lines={lines} />
               )}
               {broken.length > 0 && (
-                <Lines heading={`${brokenCount} ${brokenCount === 1 ? "line" : "lines"} will break and can't be updated:`} lines={broken} />
+                <Lines heading={`${broken.length} ${broken.length === 1 ? "line" : "lines"} will break and can't be updated:`} lines={broken} />
               )}
             </div>
           )}
@@ -221,14 +246,15 @@ function IncompleteDialog({ verb, left, onClose }: { verb: Verb; left: Incomplet
 const foldersOf = (node: TreeNode, paths: string[]): string[] =>
   (node.children ?? []).flatMap((c) => (c.kind === "dir" && !paths.some((p) => isWithin(c.path, p)) ? [c.path, ...foldersOf(c, paths)] : []));
 
-/** "Move to…": every folder of the project that `paths` can go to, the top folder ("") first. */
+/** "Move to…": every folder of the project that `paths` can go to, the top folder ("") first; not one they are all in already. */
 export function MoveToPicker({ root, paths, onPick, onClose }: { root: TreeNode; paths: string[]; onPick: (folder: string) => void; onClose: () => void }) {
+  const folders = [{ id: "", label: "The project's top folder" }, ...foldersOf(root, paths).map((f) => ({ id: f, label: `${f}/` }))];
   return (
     <Picker
       title="Move to…"
       placeholder="Folder name, for example figures…"
       emptyText="No folder matches."
-      items={[{ id: "", label: "The project's top folder" }, ...foldersOf(root, paths).map((f) => ({ id: f, label: `${f}/` }))]}
+      items={folders.filter((f) => paths.some((p) => parentOf(p) !== f.id))}
       onPick={onPick}
       onClose={onClose}
     />
@@ -237,40 +263,118 @@ export function MoveToPicker({ root, paths, onPick, onClose }: { root: TreeNode;
 
 // ---- Moving --------------------------------------------------------------------------------------
 
+/** A click so soon after a dialog appears is the second half of a double click on the one before. */
+const DOUBLE_CLICK_MS = 500;
+
+/** Holds one dialog, and keeps its buttons from a click or a held key that was meant for the dialog before it. */
+function Question({ children }: { children: ReactNode }) {
+  const ready = useRef(false);
+  useEffect(() => {
+    const timer = setTimeout(() => (ready.current = true), DOUBLE_CLICK_MS);
+    return () => clearTimeout(timer);
+  }, []);
+  const stop = (e: MouseEvent | KeyboardEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+  };
+  return (
+    <div
+      className={styles.question}
+      // A click made with the keyboard has detail 0.
+      onClickCapture={(e) => !ready.current && e.detail > 0 && (e.target as HTMLElement).closest("button") && stop(e)}
+      onKeyDownCapture={(e) => e.repeat && (e.key === "Enter" || e.key === " ") && stop(e)}
+    >
+      {children}
+    </div>
+  );
+}
+
+/** The move was called off because other moves touched its files. */
+class FilesChanged extends Error {}
+
+const listClosed = () => new Error("The file list was closed before the move was made. Nothing was moved.");
+
+/** A move from its start to its end, as the news of other moves sees it. */
+interface Running {
+  items: MoveItem[];
+  /** Another move touched an item or the target folder. */
+  changed: boolean;
+  /** The moves told of since the request was sent (its own is among them, or comes later); null before. */
+  sent: string[] | null;
+  /** Closes the open dialog and ends the move with that error. */
+  stop: ((why: Error) => void) | null;
+}
+const keyOf = (moves: MoveItem[]) => JSON.stringify(moves.map((m) => [m.from, m.to]));
+
 /** What the move answers when the preview it was based on no longer holds. */
 const OUTDATED = ["move_changed", "move_blocked", "conflict", "target_exists"];
 
 /**
  * Moves and renames files: a preview, the user's answers if there is anything to ask, then the move. Both resolve to what
- * moved (nothing if the user cancelled) and reject with a message for the user. `dialog` must be rendered by the caller.
+ * moved (nothing if the user cancelled; null if another move touched the files first, which the user has been told) and
+ * reject with a message for the user. `dialog` must be rendered by the caller.
  * Open tabs and the selection follow through the `files.moved` event.
  */
 export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
   const [dialog, setDialog] = useState<ReactNode>(null);
   const [busy, setBusy] = useState(false);
-  const running = useRef(false);
+  const running = useRef<Running | null>(null);
+  /** The last move made here, if its event has not come yet. */
+  const own = useRef<string | null>(null);
   const asked = useRef(0);
   const shown = useRef(true);
   useEffect(() => {
     shown.current = true;
     return () => {
       shown.current = false;
+      running.current?.stop?.(listClosed()); // its dialog goes too
     };
   }, []);
 
+  function heard(moves: MoveItem[]) {
+    const key = keyOf(moves);
+    if (own.current === key) {
+      own.current = null;
+      return;
+    }
+    const now = running.current;
+    if (!now) return;
+    now.sent?.push(key);
+    const touched = (i: MoveItem) => moves.some((m) => overlapsMove(i.from, m) || renamedBy(parentOf(i.to), m));
+    if (!now.items.some(touched)) return;
+    now.changed = true;
+    if (!now.sent) now.stop?.(new FilesChanged());
+  }
+  // A move that is under way listens for itself (see `start`), even when the tree is no longer shown.
+  useEffect(() => events.subscribe("files.moved", (e) => e.project_id === projectId && !running.current && heard(e.moves)));
+
+  const show = (content: ReactNode) => setDialog(<Question key={++asked.current}>{content}</Question>);
+
   function ask<T>(question: (answer: (a: T) => void) => ReactNode): Promise<T> {
-    if (!shown.current) throw new Error("The file list was closed before the move was made. Nothing was moved.");
-    return new Promise((resolve) => {
-      const answer = (a: T) => {
+    if (!shown.current) throw listClosed();
+    return new Promise((resolve, reject) => {
+      const now = running.current!;
+      const close = () => {
         setDialog(null);
-        resolve(a);
+        now.stop = null;
       };
-      setDialog(<Fragment key={++asked.current}>{question(answer)}</Fragment>);
+      now.stop = (why) => {
+        close();
+        reject(why);
+      };
+      show(
+        question((a) => {
+          close();
+          resolve(a);
+        }),
+      );
     });
   }
 
-  async function run(verb: Verb, items: MoveItem[], titleOf: (items: MoveItem[]) => string, done: (moved: MoveItem[]) => string): Promise<MoveItem[]> {
+  async function run(verb: Verb, now: Running, titleOf: (items: MoveItem[]) => string, done: (moved: MoveItem[]) => string): Promise<MoveItem[]> {
+    const { items } = now;
     const url = `/projects/${projectId}/files/move`;
+    const names = items.map((i) => nameOf(i.from).toLowerCase());
     const onClash: Record<string, Answer> = {};
     let all: Answer | null = null;
     let changed = false;
@@ -292,6 +396,8 @@ export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
         if (!replaceRefused(e)) throw e;
         startOver();
         continue;
+      } finally {
+        if (now.changed) throw new FilesChanged();
       }
       if (preview.blocked.some((b) => !b.only_updates)) {
         await ask<Choice>((answer) => <PreviewDialog title={titleOf(items)} verb={verb} preview={preview} changed={changed} onAnswer={answer} />);
@@ -302,9 +408,18 @@ export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
         for (const c of preview.clashes) {
           let choice: Answer | null = all === "replace" && !c.can_replace ? null : all;
           if (choice === null || c.from in onClash) {
-            const said = await ask<{ choice: Answer; all: boolean }>((answer) => (
-              <ClashDialog name={nameOf(c.to)} canReplace={c.can_replace} whyNot={c.why_not} onAnswer={(a, forAll) => answer({ choice: a, all: forAll })} />
+            const name = nameOf(c.from).toLowerCase();
+            const said = await ask<{ choice: Answer; all: boolean } | null>((answer) => (
+              <ClashDialog
+                name={nameOf(c.to)}
+                item={names.filter((n) => n === name).length > 1 ? c.from : undefined}
+                canReplace={c.can_replace}
+                whyNot={c.why_not}
+                onAnswer={(a, forAll) => answer({ choice: a, all: forAll })}
+                onCancel={() => answer(null)}
+              />
             ));
+            if (!said) return [];
             choice = said.choice;
             if (said.all) all = choice;
           }
@@ -323,30 +438,46 @@ export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
           ))
         : "only";
       if (choice === "cancel") return [];
+      if (now.changed) throw new FilesChanged();
+      now.sent = [];
       try {
         const result = await api.post<MoveResult>(url, { items, on_clash: onClash, update_paths: choice === "update", token: preview.token });
+        const key = keyOf(result.moves);
+        if (result.moves.length && !now.sent.includes(key)) own.current = key;
         tellResult(result, done(result.moves), verb === "move", needsAnswer);
         return result.moves;
       } catch (e) {
         if (!(e instanceof ApiError && OUTDATED.includes(e.code)) && !replaceRefused(e)) throw e;
+        if (now.changed) throw new FilesChanged();
+        now.sent = null;
         startOver();
       }
     }
   }
 
-  async function start(verb: Verb, ...rest: [MoveItem[], (items: MoveItem[]) => string, (moved: MoveItem[]) => string]): Promise<MoveItem[]> {
+  async function start(
+    verb: Verb,
+    items: MoveItem[],
+    ...texts: [titleOf: (items: MoveItem[]) => string, done: (moved: MoveItem[]) => string]
+  ): Promise<MoveItem[] | null> {
     if (running.current) throw new Error("Another move is still running. Try again when it is done.");
-    running.current = true;
+    const now: Running = { items, changed: false, sent: null, stop: null };
+    running.current = now;
     setBusy(true);
+    const off = events.subscribe("files.moved", (e) => e.project_id === projectId && heard(e.moves));
     try {
-      const moved = await run(verb, ...rest);
+      const moved = await run(verb, now, ...texts);
       if (moved.length) await reload();
       return moved;
     } catch (e) {
+      if (e instanceof FilesChanged) {
+        tellChanged(verb);
+        return null;
+      }
       void reload(); // what the tree shows may be why it failed
       if (e instanceof ApiError && e.code === "move_incomplete") {
         const left = e.detail as Incomplete;
-        if (shown.current) setDialog(<IncompleteDialog verb={verb} left={left} onClose={() => setDialog(null)} />);
+        if (shown.current) show(<IncompleteDialog verb={verb} left={left} onClose={() => setDialog(null)} />);
         else notify({ text: incompleteTitle(verb), details: incompleteTexts(left), persistent: true });
         return [];
       }
@@ -355,7 +486,8 @@ export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
       notify({ text: why.message, persistent: true });
       return [];
     } finally {
-      running.current = false;
+      off();
+      running.current = null;
       setBusy(false);
     }
   }
@@ -366,7 +498,7 @@ export function useMoveFiles(projectId: string, reload: () => Promise<void>) {
         "move",
         paths.map((from) => ({ from, to: join(folder, nameOf(from)) })),
         (items) => `Move ${whatOf(items)} to ${placeOf(folder)}`,
-        (moved) => `${whatOf(moved)} moved to ${placeOf(folder)}.`,
+        (moved) => movedText(moved, folder),
       ),
     rename: (path: string, to: string) =>
       start(
@@ -389,9 +521,6 @@ const OPEN_AFTER_MS = 800;
 
 /** The drag that began in this page: the browser hides a drag's data until the drop. `moved`: one of its items has moved since. */
 let dragged: { projectId: string; paths: string[]; moved: boolean } | null = null;
-
-/** Whether the name `path` may stand for another item after the move. */
-export const renamedBy = (path: string, m: MoveItem) => isWithin(path, m.from) || isWithin(path, m.to);
 
 events.subscribe("files.moved", (e) => {
   if (dragged?.projectId === e.project_id && dragged.paths.some((p) => e.moves.some((m) => renamedBy(p, m)))) dragged.moved = true;

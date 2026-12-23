@@ -172,7 +172,8 @@ test("file tree: a rename the backend refuses says why in the Rename dialog, and
   await renameInTree(user, /^chapters/, "chapters", "parts");
   const dialog = await screen.findByRole("dialog", { name: "Rename chapters" });
   expect(within(dialog).getByRole("alert")).toHaveTextContent("Save intro.tex first, then rename.");
-  await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+  expect(within(dialog).getByRole("button", { name: "Cancel" })).toHaveFocus();
+  await user.keyboard("{Enter}");
   await waitFor(() => expect(screen.getByRole("treeitem", { name: /^chapters/ })).toHaveFocus());
   expect(api.keys()).not.toContain(MOVE);
 });
@@ -791,10 +792,20 @@ test("moving: Move to… offers the top folder first, and never the selected fol
   const { user } = renderMoving();
   await ctrlClick(user, /^chapters/, /^plot\.png/);
   const dialog = await pick(user, /^plot\.png/);
-  expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["The project's top folder", "figures/"]);
+  expect(within(dialog).getAllByRole("option").map((o) => o.textContent)).toEqual(["figures/"]);
+  await user.keyboard("{Escape}");
+  // Items from two folders: each of those is a place to go to for the other.
+  await user.click(row(/^chapters/));
+  await user.click(await item(/^intro\.tex/));
+  await ctrlClick(user, /^plot\.png/);
+  const mixed = await pick(user, /^plot\.png/);
+  expect(within(mixed).getAllByRole("option").map((o) => o.textContent)).toEqual(["The project's top folder", "chapters/", "chapters/old/", "figures/"]);
   await user.keyboard("{Escape}");
   const all = await pick(user, /^main\.tex/);
-  expect(within(all).getAllByRole("option").map((o) => o.textContent)).toEqual(["The project's top folder", "chapters/", "chapters/old/", "figures/"]);
+  expect(within(all).getAllByRole("option").map((o) => o.textContent)).toEqual(["chapters/", "chapters/old/", "figures/"]); // it is in the top folder already
+  await user.keyboard("{Escape}");
+  const inner = await pick(user, /^intro\.tex/);
+  expect(within(inner).getAllByRole("option").map((o) => o.textContent)).toEqual(["The project's top folder", "chapters/old/", "figures/"]);
 });
 
 test("moving: Move to… by keyboard moves, says so, and the focus lands on the moved item", async () => {
@@ -933,4 +944,84 @@ test("moving: Move to… closes when an item is moved elsewhere meanwhile", asyn
   act(() => t.emit("files.moved", { project_id: "p1", moves: swap, edited: [] }));
   await waitFor(() => expect(notices()).toEqual([MOVE_CHANGED]));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+});
+
+const RENAME_CHANGED = "The files changed. Check the selection and rename again.";
+const field = () => screen.queryByRole("textbox", { name: "New name for refs.bib" });
+
+test("renaming: F2 on a name another file has taken opens no field and says so", async () => {
+  const t = await whileReading();
+  fireEvent.keyDown(row(/^refs\.bib/), { key: "F2" });
+  await act(async () => {});
+  expect(field()).not.toBeInTheDocument();
+  await t.arrive(swapped);
+  await waitFor(() => expect(notices()).toEqual([RENAME_CHANGED]));
+  expect(field()).not.toBeInTheDocument();
+});
+
+test("renaming: a move that touches the item closes the field, others leave it and its text alone", async () => {
+  const t = renderMoving();
+  fireEvent.keyDown(await item(/^refs\.bib/), { key: "F2" });
+  await waitFor(() => expect(field()).toHaveFocus());
+  await t.user.clear(field()!);
+  await t.user.type(field()!, "lib.bib");
+  act(() => t.emit("files.moved", { project_id: "p1", moves: [{ from: "main.tex", to: "figures/main.tex" }], edited: [] }));
+  await act(async () => {});
+  expect(field()).toHaveValue("lib.bib");
+  expect(notices()).toEqual([]);
+  t.setTree(swapped);
+  act(() => swap.forEach((m) => t.emit("files.moved", { project_id: "p1", moves: [m], edited: [] })));
+  await waitFor(() => expect(notices()).toEqual([RENAME_CHANGED]));
+  expect(field()).not.toBeInTheDocument();
+  expect(t.api.keys()).not.toContain(PREVIEW);
+});
+
+test("renaming: a name sent while the tree is read waits for it, and its own event closes nothing", async () => {
+  const held: ((t: TreeOut) => void)[] = [];
+  let hold = false;
+  const t = renderMoving(before, { "GET /projects/p1/tree": () => (hold ? new Promise((r) => held.push(r)) : before) });
+  fireEvent.keyDown(await item(/^refs\.bib/), { key: "F2" });
+  await waitFor(() => expect(field()).toHaveFocus());
+  hold = true;
+  act(() => t.emit("files.moved", { project_id: "p1", moves: [{ from: "main.tex", to: "figures/main.tex" }], edited: [] }));
+  await t.user.clear(field()!);
+  await t.user.type(field()!, "lib.bib{Enter}");
+  expect(t.api.keys()).not.toContain(PREVIEW);
+  hold = false;
+  await act(async () => held.splice(0).forEach((r) => r(before)));
+  await waitFor(() => expect(sentItems(t.api)).toEqual([[{ from: "refs.bib", to: "lib.bib" }]]));
+  act(() => t.emit("files.moved", { project_id: "p1", moves: [{ from: "refs.bib", to: "lib.bib" }], edited: [] }));
+  await waitFor(() => expect(field()).not.toBeInTheDocument());
+  expect(notices()).toEqual([]);
+});
+
+test("renaming: a name sent just before another file takes the item's is not sent", async () => {
+  const held: ((t: TreeOut) => void)[] = [];
+  let hold = false;
+  const t = renderMoving(before, { "GET /projects/p1/tree": () => (hold ? new Promise((r) => held.push(r)) : before) });
+  fireEvent.keyDown(await item(/^refs\.bib/), { key: "F2" });
+  await waitFor(() => expect(field()).toHaveFocus());
+  hold = true;
+  act(() => t.emit("files.moved", { project_id: "p1", moves: [{ from: "main.tex", to: "figures/main.tex" }], edited: [] }));
+  await t.user.clear(field()!);
+  await t.user.type(field()!, "lib.bib{Enter}");
+  act(() => t.emit("files.moved", { project_id: "p1", moves: swap, edited: [] }));
+  await act(async () => held.splice(0).forEach((r) => r(swapped)));
+  await waitFor(() => expect(notices()).toEqual([RENAME_CHANGED]));
+  expect(field()).not.toBeInTheDocument();
+  expect(t.api.keys()).not.toContain(PREVIEW);
+});
+
+test("renaming: a refused rename closes the field if another move touched the item meanwhile", async () => {
+  let answer!: (r: Response) => void;
+  const t = renderMoving(before, { [MOVE]: () => new Promise((r) => (answer = r)) });
+  fireEvent.keyDown(await item(/^refs\.bib/), { key: "F2" });
+  await waitFor(() => expect(field()).toHaveFocus());
+  await t.user.clear(field()!);
+  await t.user.type(field()!, "lib.bib{Enter}");
+  await waitFor(() => expect(t.api.keys()).toContain(MOVE));
+  act(() => t.emit("files.moved", { project_id: "p1", moves: swap, edited: [] }));
+  await act(async () => answer(new Response(JSON.stringify({ code: "disk_full", message: "x" }), { status: 507 })));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Nothing was renamed.");
+  expect(field()).not.toBeInTheDocument();
 });

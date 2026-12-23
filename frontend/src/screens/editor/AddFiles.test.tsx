@@ -227,3 +227,18 @@ test("clash dialog: without canReplace there is no Replace, and the reason shows
   fireEvent.click(within(dialog).getByRole("button", { name: "Keep both" }));
   expect(onAnswer).toHaveBeenCalledExactlyOnceWith("keep_both", false);
 });
+
+test("clash dialog: Escape skips an upload, but calls off where there is a Cancel", async () => {
+  const user = userEvent.setup();
+  const onAnswer = vi.fn();
+  const onCancel = vi.fn();
+  const { rerender } = render(<ClashDialog name="plot.png" onAnswer={onAnswer} />);
+  expect(screen.queryByRole("button", { name: "Cancel" })).not.toBeInTheDocument();
+  await user.keyboard("{Escape}");
+  expect(onAnswer).toHaveBeenCalledExactlyOnceWith("skip", false);
+  rerender(<ClashDialog name="plot.png" onAnswer={onAnswer} onCancel={onCancel} />);
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "Cancel" }));
+  expect(onCancel).toHaveBeenCalledTimes(2);
+  expect(onAnswer).toHaveBeenCalledTimes(1);
+});

@@ -1,3 +1,6 @@
+/* Holds only dialogs, which are drawn elsewhere. */
+.question { display: contents; }
+
 .text { margin: 0 0 var(--space-3); overflow-wrap: anywhere; }
 .text:last-child { margin-bottom: 0; }
 
