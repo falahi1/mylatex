@@ -12,7 +12,7 @@ from studio.analysis.magic import _MAGIC_RE, MAGIC_LINES
 from studio.analysis.roots import ADDBIBRESOURCE_RE, BIBLIOGRAPHY_RE, BIBSTYLE_RE, GRAPHICS_RE, INPUT_RE
 
 RefKind = Literal["input", "include", "includeonly", "subfile", "graphics", "graphicspath", "bibliography",
-                  "addbibresource", "bibstyle", "magic_root"]
+                  "addbibresource", "bibstyle", "magic_root", "other"]
 
 MAX_COMMAND = 4096  # characters from the backslash to the closing brace; bounds the work on a hostile line
 MAX_MAGIC_LINE = 1024
@@ -36,8 +36,14 @@ _COMMANDS: dict[str, tuple[RefKind, re.Pattern[str]]] = {
     "addbibresource": ("addbibresource", ADDBIBRESOURCE_RE),
     "bibliographystyle": ("bibstyle", BIBSTYLE_RE),
 }
+# Not read, only counted: these load LaTeX files that are then not followed, and the others load no LaTeX.
+_UNREAD: dict[str, RefKind] = {
+    **dict.fromkeys(("import", "subimport", "includefrom", "subincludefrom", "inputfrom", "subinputfrom",
+                     "InputIfFileExists"), "input"),
+    **dict.fromkeys(("lstinputlisting", "includepdf", "includesvg", "verbatiminput", "inputminted"), "other"),
+}
 # One of the commands, or any other escaped character, so that `\\input` and `\%` are read as TeX reads them.
-_COMMAND_RE = re.compile(rf"\\(?:({'|'.join(_COMMANDS)}|input@path)(?![A-Za-z@])|.)", re.DOTALL)
+_COMMAND_RE = re.compile(rf"\\(?:({'|'.join([*_COMMANDS, *_UNREAD])}|input@path)(?![A-Za-z@])|.)", re.DOTALL)
 _COMMENT_RE = re.compile(r"\\.|%[^\n]*", re.DOTALL)
 
 _SPACE_RE = re.compile(r"\s*")
@@ -157,11 +163,14 @@ def find_refs(text: str) -> list[Ref]:
         before = blanked[max(0, at - _LOOK_BACK):at].rstrip(" \t\n{*")
         defined = _DEFINED_RE.search(before) is not None
         if command[1] == "input@path":
-            if defined:  # it adds folders to search, which are not followed
-                found[at] = ("graphicspath", command[0], True)
+            if defined:  # \input then searches folders that are not known here
+                found[at] = ("input", command[0], True)
             continue
         if defined or _COPIED_RE.search(before) or _SPACE_RE.match(blanked, command.end()).end() == len(blanked):
             continue  # not used here, only named
+        if command[1] in _UNREAD:
+            found[at] = (_UNREAD[command[1]], command[0], True)
+            continue
         kind, pattern = _COMMANDS[command[1]]
         if m := _match(pattern, blanked, at):
             argument = range(m.start(m.lastindex), m.end())
@@ -373,7 +382,7 @@ def _plan_ref(ref: Ref, path: str, encoding: str, contexts: list[_Context], move
 def _contexts(refs: dict[str, list[Ref]], unclear: set[str], mains: list[str], before: _Tree, after: _Tree,
               moves: dict[str, str]) -> dict[str, list[_Context]]:
     """For each source, the main files that reach it; a file none reaches is looked up from its own folder.
-    `unclear` are the sources that load a file through a name that can't be read.
+    `unclear` are the sources that load files in a way that is not followed.
     Every main file is taken to load every .sty and .cls file, and their image folders count for every source."""
     by_key = {path.casefold(): path for path in refs}
     used_by: dict[str, list[_Context]] = {path: [] for path in refs}
@@ -389,7 +398,8 @@ def _contexts(refs: dict[str, list[Ref]], unclear: set[str], mains: list[str], b
     for main in dict.fromkeys(by_key[m.casefold()] for m in mains if m.casefold() in by_key):
         reached, all_read = _reach(main, packages, view(before, main, True), refs, by_key)
         context = _Context(view(before, main, True), view(after, _moved(main, moves), True),
-                           image_folders(main, reached), frozenset(reached), all_read and unclear.isdisjoint(reached))
+                           image_folders(main, reached), frozenset(reached),
+                           all_read and unclear.isdisjoint(reached))
         from_mains += context.image_folders
         for path in reached:
             used_by[path].append(context)
@@ -426,12 +436,14 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
             if ref.kind == "include" and path.casefold() not in gone:
                 includes.setdefault(_without_tex(ref.name), []).append((path, ref))
 
-    all_seen = all(c.all_seen for used_by in contexts.values() for c in used_by)
+    texts = {path.casefold() for path in sources}
+    all_seen = (all(c.all_seen for used_by in contexts.values() for c in used_by)
+                and not any(m.casefold() in before.files and m.casefold() not in texts for m in mains))
     matched: dict[tuple[str, frozenset[int] | None], set[tuple[str | None, str | None]]] = {}
 
     def include_results(name: str, used_by: list[_Context]) -> set[tuple[str | None, str | None]]:
-        r"""What became of the `\include`s of `name` that may be compiled with these main files: a main file's own if
-        everything it loads is known, else all in the project. Worked out once for each name and main files."""
+        r"""What became of the `\include`s of `name` that may be compiled with these main files: a main file's own
+        if everything it loads is known, else all in the project. Worked out once for each name and main files."""
         everywhere = not all_seen or any(c.files is None for c in used_by)
         key = name, None if everywhere else frozenset(id(c) for c in used_by)
         if key not in matched:

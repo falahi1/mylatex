@@ -273,6 +273,45 @@ def test_includeonly_in_a_file_a_main_may_load_unseen_is_listed_when_the_include
     assert [u.path for u in got.unfixable] == ["pre.tex"]
 
 
+@pytest.mark.parametrize("load", [
+    r"\import{../lib/}{pre}", r"\InputIfFileExists{../lib/pre}{}{}", r"\def\input@path{{../lib/}}\input{pre}"])
+@pytest.mark.parametrize("in_style", [False, True])
+def test_includeonly_is_listed_when_a_main_loads_it_in_a_way_that_is_not_followed(load, in_style):
+    texts = {"lib/pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{lib/pre}\include{ch/one}",
+             "ch/one.tex": "", "src/main.tex": load + r"\include{ch/one}"}
+    if in_style:
+        texts["t.sty"], texts["src/main.tex"] = load, r"\include{ch/one}"
+    got = plan(texts, [("ch/one.tex", "src/p/one.tex")], mains=TWO_MAINS)
+    assert [(e.path, e.new_name) for e in got.edits] == [("other.tex", "src/p/one"), ("src/main.tex", "p/one")]
+    assert [u.path for u in got.unfixable] == ["lib/pre.tex"] and got.macro_paths == 1
+
+
+def test_main_file_that_was_not_read_may_load_anything():
+    # b/x.tex is reached by no main file we can read, and its own ch/one stays where it is.
+    texts = {"pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{pre}\include{ch/one}", "ch/one.tex": "",
+             "b/x.tex": r"\include{ch/one}", "b/ch/one.tex": ""}
+    moves = [("ch/one.tex", "src/p/one.tex")]
+    assert plan(texts, moves, mains=["other.tex"]).unfixable == ()
+    got = plan(texts, moves, ["src/main.tex"], mains=TWO_MAINS)
+    assert [u.path for u in got.unfixable] == ["pre.tex"]
+
+
+def test_included_pdf_does_not_widen_the_includeonly_comparison():
+    line = r"\includeonly{ch/one}\include{ch/one}\includepdf{a.pdf}"
+    texts = {"a/main.tex": line, "b/main.tex": line, "a/ch/one.tex": "", "b/ch/one.tex": ""}
+    got = plan(texts, [("a/ch", "a/p")], mains=["a/main.tex", "b/main.tex"])
+    assert len(got.edits) == 2 and got.unfixable == () and got.macro_paths == 2
+
+
+@pytest.mark.parametrize("command", [
+    "lstinputlisting", "includepdf", "includesvg", "verbatiminput", "inputminted"])
+def test_other_commands_that_name_files_are_counted(command):
+    text = (rf"\{command}{{ch/a}} \{command}*[x=1]{{ch/a}} \newcommand{{\{command}}}{{x}}"
+            rf" \renewcommand\{command}{{x}} \let\old\{command} \{command}x{{ch/a}}")
+    got = plan({"main.tex": text}, [("ch", "parts")], ["ch/a"])
+    assert got.macro_paths == 2 and got.edits == () and got.unfixable == ()
+
+
 def test_loaded_file_without_a_readable_text_counts_as_an_unseen_load():
     # list.tex is in the project but was not read (cloud-only, say): it may load anything.
     texts = {"src/main.tex": r"\includeonly{ch/one}\include{ch/one}\input{../list}",
@@ -289,14 +328,15 @@ def test_independent_mains_with_the_same_chapter_name_are_not_listed():
 
 
 def _loaded(texts, files, main):
-    r"""What TeX loads from `main`, written apart from the code under test: `\input x` is understood here."""
+    r"""What TeX loads from `main`, written apart from the code under test. It reads `\input x` and `\import`."""
     seen, waiting = [], [main]
     while waiting:
         path = waiting.pop()
         if path in seen or path not in texts:
             continue
         seen.append(path)
-        for name in re.findall(r"\\(?:input|include)(?:\{| )([^}\n]+)", texts[path]):
+        text = re.sub(r"\\import\{([^}]*)\}\{", r"\\input{\1", texts[path])
+        for name in re.findall(r"\\(?:input|include)(?:\{| )([^}\n]+)", text):
             for folder in (posixpath.dirname(main),) if name.startswith("../") else (posixpath.dirname(main), ""):
                 target = posixpath.normpath(posixpath.join(folder, name.removesuffix(".tex") + ".tex"))
                 if target in files:
@@ -315,7 +355,9 @@ def _random_project(rng):
                 kind = rng.choice(["includeonly", "include", "include", "input", "input"])
                 if kind == "input":
                     name = rng.choice(["pre", "parts", "../pre", "../parts", "l/parts"])
-                    lines.append(rf"\input {name}" if rng.random() < 0.3 else rf"\input{{{name}}}")
+                    folder, _, last = name.rpartition("/")
+                    unread = [rf"\input {name}", rf"\import{{{folder and folder + '/'}}}{{{last}}}"]
+                    lines.append(rng.choice(unread) if rng.random() < 0.3 else rf"\input{{{name}}}")
                 else:
                     lines.append(rf"\{kind}{{{rng.choice(chapters)}}}")
             texts[path] = "\n".join(lines) + "\n"
@@ -457,7 +499,10 @@ def test_quoted_and_braced_names_are_counted_not_updated(src):
     r"\includegraphics[alt={a]{b}]{figures/plot}", r"\includegraphics[alt={" + "x" * 5000 + "}]{figures/plot}",
     r"\bibliography{" + ",".join(f"reference{i}" for i in range(600)) + "}", r"\graphicspath{figures/}",
     "% !TEX root = ch/one" + " " * 2000 + ".tex", "\\input{ch/%\none}", "\\bibliography{a,r%\nefs}",
-    r"\newcommand{\inp}{\input}\inp{ch/one}", r"\newcommand{\fig}{\includegraphics}\fig{figures/plot}"])
+    r"\newcommand{\inp}{\input}\inp{ch/one}", r"\newcommand{\fig}{\includegraphics}\fig{figures/plot}",
+    r"\import{ch/}{one}", r"\import*{ch/}{one}", r"\subimport{ch/}{one}", r"\includefrom{ch/}{one}",
+    r"\subincludefrom{ch/}{one}", r"\inputfrom{ch/}{one}", r"\subinputfrom*{ch/}{one}",
+    r"\InputIfFileExists{ch/one}{}{}"])
 def test_command_that_cannot_be_read_is_counted(src):
     got = plan({"main.tex": src + "\n"}, [("ch", "parts"), ("figures", "img"), ("refs.bib", "bib/refs.bib")],
                ["ch/one.tex", "figures/plot.png", "refs.bib"])
@@ -467,6 +512,7 @@ def test_command_that_cannot_be_read_is_counted(src):
 @pytest.mark.parametrize("src", [
     r"\newcommand{\input}[1]{x}", r"\renewcommand\input[1]{x}", r"\renewcommand*{\input}{x}", r"\def\input#1{x}",
     r"\RenewDocumentCommand\includegraphics{sO{}m}{x}", r"\let\oldinput\input \let\old=\include x",
+    r"\newcommand{\import}[2]{x}", r"\renewcommand\import{x}", r"\let\old\import", r"\def\InputIfFileExists#1{x}",
     r"\newcommand{\input}", r"\renewcommand{\input}", r"\NewCommandCopy{\old}{\input}",
     r"\let\input\oldinput", r"\input{}", r"\includegraphics[width=1cm]{}", r"\let\Ginput@path\input@path"])
 def test_definitions_and_empty_names_are_not_counted(src):
