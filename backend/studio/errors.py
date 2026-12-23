@@ -91,6 +91,11 @@ class NoTexFiles(StudioError):
     code, status = "no_tex_files", 409
 
 
+class ZipRefused(StudioError):
+    """`detail`: `reason` (a code), `entries` (up to 10 names) and `limit` (the one that was passed, or null)."""
+    code, status = "zip_refused", 422
+
+
 class InvalidSetting(StudioError):
     code, status = "invalid_setting", 400
 
