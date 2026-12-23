@@ -267,7 +267,7 @@ export function MoveToPicker({ root, paths, onPick, onClose }: { root: TreeNode;
 const DOUBLE_CLICK_MS = 500;
 
 /** Holds one dialog, and keeps its buttons from a click or a held key that was meant for the dialog before it. */
-function Question({ children }: { children: ReactNode }) {
+export function Question({ children }: { children: ReactNode }) {
   const ready = useRef(false);
   useEffect(() => {
     const timer = setTimeout(() => (ready.current = true), DOUBLE_CLICK_MS);

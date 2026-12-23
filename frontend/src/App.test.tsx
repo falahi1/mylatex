@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import App from "./App";
 import { events } from "./api/events";
@@ -11,6 +11,7 @@ import { mockApi } from "./test/mockApi";
 
 import { project, readyTex, settingsBody } from "./test/fixtures";
 import { editorRoutes } from "./test/editor";
+import { mockUploads } from "./test/upload";
 import { useProjects } from "./stores/projects";
 
 beforeEach(() => {
@@ -263,4 +264,29 @@ test("focus: Settings from the editor returns the focus to the editor's Settings
   expect(await screen.findByRole("heading", { level: 1, name: "Settings" })).toHaveFocus();
   await user.click(screen.getByRole("button", { name: "Back" }));
   expect(await screen.findByRole("button", { name: "Settings" })).toHaveFocus();
+});
+
+test("Import ZIP… opens the dialog for the chosen file, and the imported project opens in this window", async () => {
+  const user = userEvent.setup();
+  const made = project({ id: "z1", name: "paper", trust: "restricted" });
+  useProjects.setState({ projects: [], current: null });
+  mockApi({
+    "GET /session": { session: null },
+    "GET /projects": [],
+    "GET /drafts": [],
+    "GET /tex/status": readyTex,
+    "GET /projects/z1": made,
+    "POST /projects/open": made,
+    "POST /projects/z1/drafts/check": [],
+  });
+  const sent = mockUploads();
+  render(<App />);
+  await user.upload(await screen.findByLabelText("Choose a ZIP to import"), new File(["PK"], "paper.zip"));
+  const location = within(screen.getByRole("dialog", { name: "Import ZIP" })).getByLabelText("Location");
+  await user.clear(location);
+  await user.type(location, "D:/Work");
+  await user.click(screen.getByRole("button", { name: "Import" }));
+  await sent[0].answer(201, { project: made, guessed_name: null });
+  await waitFor(() => expect(useProjects.getState().current).toBe("z1"));
+  expect(screen.queryByRole("dialog", { name: "Import ZIP" })).not.toBeInTheDocument();
 });

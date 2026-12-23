@@ -123,7 +123,7 @@ test("duplicate: no dialog, new row selected", async () => {
     "GET /projects/p2/builds?limit=1": [],
   });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("thesis");
 
   await user.click(screen.getByRole("button", { name: "Actions for thesis" }));
@@ -147,7 +147,7 @@ test("project list: Duplicate announces the copy and focuses its row", async () 
     "GET /projects/p2/builds?limit=1": [],
   });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("thesis");
 
   await user.click(screen.getByRole("button", { name: "Actions for thesis" }));
@@ -170,7 +170,7 @@ test("project list: a copy the search hides is not focused later, when the searc
     "GET /projects/p2/builds?limit=1": [],
   });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("thesis");
   const search = screen.getByRole("searchbox", { name: "Search projects" });
   await user.type(search, "thesis");
@@ -189,7 +189,7 @@ test("menu order: Rename and Duplicate, then Remove from list, then Delete proje
   const user = userEvent.setup();
   mockApi({ "GET /projects": [thesis], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/p1/builds?limit=1": [] });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("thesis");
   await user.click(screen.getByRole("button", { name: "Actions for thesis" }));
   const labels = screen.getAllByRole("menuitem").map((i) => i.querySelector("span")?.textContent);
@@ -209,7 +209,7 @@ test("F2 on the selected row opens Rename", async () => {
   const user = userEvent.setup();
   mockApi({ "GET /projects": [thesis], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/p1/builds?limit=1": [] });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("thesis");
   screen.getAllByRole("row").find((r) => r.hasAttribute("data-id"))!.focus();
   await user.keyboard("{F2}");
@@ -221,7 +221,7 @@ test("missing folder row: one Locate… button; Remove from list… is in its me
   const gone = project({ id: "m", name: "gone", missing: true });
   mockApi({ "GET /projects": [gone], "GET /drafts": [], "GET /tex/status": readyTex, "GET /projects/m/drafts": [] });
   useProjects.setState({ projects: [], loaded: false });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   const row = (await screen.findByText("Folder not found")).closest("tr")!;
   expect(within(row).getAllByRole("button").map((b) => b.getAttribute("aria-label") ?? b.textContent)).toEqual([
     "Pin gone",

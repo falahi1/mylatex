@@ -29,6 +29,8 @@ export type StudioEvent =
   /** The app moved files (routes_move.py); `edited`: those whose lines it changed, by their path after the move. */
   | (Envelope<"files.moved"> & { project_id: string; moves: MoveItem[]; edited: { path: string; hash: string }[] })
   | (Envelope<"file.tree_changed"> & { project_id: string })
+  /** A ZIP is being unpacked (routes_import.py). The last one may stay below the total, which can be 0. */
+  | (Envelope<"import.progress"> & { import_id: string; done_bytes: number; total_bytes: number })
   | (Envelope<"project.missing"> & { project_id: string })
   | (Envelope<"tex.status"> & {
       tools: Record<string, { path: string | null; version: string | null }>;
@@ -200,6 +202,13 @@ export interface ProjectOut {
   main_files: MainFileOut[];
   /** The selected main file and its last profile; null when the project has no main file selected. */
   selected: { root_id: string; profile_id: string | null } | null;
+}
+
+/** backend/studio/api/routes_import.py ImportOut */
+export interface ImportOut {
+  project: ProjectOut;
+  /** An example of a file name that may have been read wrongly. */
+  guessed_name: string | null;
 }
 
 /** backend/studio/api/routes_projects.py ProfileOut: a build profile of one main file. */

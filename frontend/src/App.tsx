@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import type { ProjectOut } from "./api/types";
+import { ImportZipDialog } from "./screens/projects/ImportZipDialog";
 import { NewProjectDialog } from "./screens/projects/NewProjectDialog";
 import { OpenFolderFlow } from "./screens/projects/OpenFolderFlow";
 import { EditorScreen, type EditorCommands } from "./screens/editor/EditorScreen";
@@ -39,7 +40,7 @@ export default function App() {
   const [settingsAt, setSettingsAt] = useState<SettingsTarget>({ scope: "all" });
   // `mylatex <folder>` opens a window with ?open=: the Open folder flow opens that folder, in place of the restore.
   const [launchFolder, setLaunchFolder] = useState(folderToOpen);
-  const [dialog, setDialog] = useState<"new" | "open" | null>(launchFolder ? "open" : null);
+  const [dialog, setDialog] = useState<"new" | "open" | { zip: File } | null>(launchFolder ? "open" : null);
   // Until this window's session has chosen its project, neither the list nor an editor shows (no flash of the list).
   const [starting, setStarting] = useState(true);
   const started = useRef(false);
@@ -165,6 +166,7 @@ export default function App() {
         <ProjectList
           onNewProject={() => setDialog("new")}
           onOpenFolder={() => setDialog("open")}
+          onImportZip={(zip) => setDialog({ zip })}
           onUnsavedWork={() => show("unsaved")}
           onSettings={() => openSettings({ scope: "all" })}
         />
@@ -172,6 +174,9 @@ export default function App() {
       {dialog === "new" && <NewProjectDialog onClose={() => setDialog(null)} onCreated={opened} />}
       {dialog === "open" && (
         <OpenFolderFlow onClose={closeDialog} onOpened={opened} initialPath={launchFolder ?? undefined} />
+      )}
+      {dialog !== null && typeof dialog === "object" && (
+        <ImportZipDialog file={dialog.zip} onClose={closeDialog} onOpened={opened} />
       )}
       <Notices />
     </div>

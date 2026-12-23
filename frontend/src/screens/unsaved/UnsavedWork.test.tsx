@@ -259,7 +259,7 @@ test("project list: Unsaved work count matches the drafts and hides at 0", async
     "GET /drafts": [summary("a", "alpha", "one.tex"), summary("a", "alpha", "two.tex"), summary("x", "removed", "o.tex", false)],
     "GET /projects/a/builds?limit=1": [],
   });
-  const { unmount } = render(<ProjectList onNewProject={noop} onOpenFolder={noop} onUnsavedWork={onUnsaved} />);
+  const { unmount } = render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} onUnsavedWork={onUnsaved} />);
   const button = await screen.findByRole("button", { name: /Unsaved work/ });
   expect(button).toHaveTextContent("Unsaved work 3");
   await user.click(button);
@@ -267,7 +267,7 @@ test("project list: Unsaved work count matches the drafts and hides at 0", async
   unmount();
 
   mockApi({ "GET /projects": [project({ id: "a", name: "alpha" })], "GET /drafts": [], "GET /projects/a/builds?limit=1": [] });
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onUnsavedWork={onUnsaved} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} onUnsavedWork={onUnsaved} />);
   await screen.findByText("alpha");
   expect(screen.queryByRole("button", { name: /Unsaved work/ })).not.toBeInTheDocument();
 });

@@ -15,7 +15,7 @@
 .input:focus-visible, .select:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 .input:disabled, .select:disabled { opacity: 0.5; cursor: not-allowed; }
 .input[aria-invalid="true"] { border-color: var(--error); }
-.error { margin: 0; color: var(--error); }
+.error { margin: 0; color: var(--error); overflow-wrap: anywhere; }
 .row { display: flex; gap: var(--space-2); align-items: center; }
 .row .input { flex: 1; }
 .preview { margin: 0; color: var(--text-secondary); overflow-wrap: anywhere; }
@@ -54,3 +54,16 @@
 .tick input { margin-top: 3px; }
 .tick:has(input:focus-visible) { outline: 2px solid var(--focus); outline-offset: 1px; }
 .afterList { margin-top: var(--space-3); }
+/* Up to 10 names of up to 300 characters, from a ZIP: shown as they are, scrolled by themselves. */
+.names { max-height: 140px; margin: 0; padding-left: var(--space-4); overflow: auto; }
+.names li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.stage { display: flex; gap: var(--space-2); margin-top: var(--space-4); }
+.percent { font-variant-numeric: tabular-nums; }
+.bar { height: 4px; margin-top: var(--space-1); overflow: hidden; border-radius: var(--radius-sm); background: var(--border-subtle); }
+.fill { height: 100%; background: var(--accent-bar); }
+/* Reduced motion stops the animation (base.css): a full static line is left. */
+.unknown { width: 30%; animation: sweep 1.4s linear infinite; }
+@keyframes sweep { from { transform: translateX(-100%); } to { transform: translateX(340%); } }
+@media (prefers-reduced-motion: reduce) {
+  .unknown { width: 100%; }
+}

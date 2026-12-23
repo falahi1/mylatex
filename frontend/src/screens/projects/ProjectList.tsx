@@ -1,4 +1,4 @@
-import { FileClock, FolderOpen, Plus, RefreshCw, Search, Settings } from "lucide-react";
+import { FileArchive, FileClock, FolderOpen, Plus, RefreshCw, Search, Settings } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError } from "../../api/client";
 import type { ProjectOut } from "../../api/types";
@@ -18,6 +18,8 @@ import styles from "./ProjectList.module.css";
 interface ProjectListProps {
   onNewProject: () => void;
   onOpenFolder: () => void;
+  /** A ZIP was chosen to import. */
+  onImportZip: (file: File) => void;
   /** Opens the Unsaved work screen; the header button shows only when there are drafts. */
   onUnsavedWork?: () => void;
   /** Opens the Settings screen (the header's last button, spec 7). */
@@ -30,7 +32,7 @@ function messageOf(e: unknown): string {
   return e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.";
 }
 
-export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSettings }: ProjectListProps) {
+export function ProjectList({ onNewProject, onOpenFolder, onImportZip, onUnsavedWork, onSettings }: ProjectListProps) {
   const s = useProjects();
   const defaultDir = useSettings((st) => st.values["general.default_project_dir"]?.value);
   const [query, setQuery] = useState("");
@@ -45,9 +47,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
   const search = useRef<HTMLInputElement>(null);
   const body = useRef<HTMLTableElement>(null);
   const root = useRef<HTMLElement>(null);
+  const zipInput = useRef<HTMLInputElement>(null);
   const [narrow, setNarrow] = useState(false);
 
-  // The editor's narrow rule, on this screen's own width: Open folder… and New project then show only their icons.
+  // The editor's narrow rule, on this screen's own width: Open folder…, Import ZIP… and New project then show only their icons.
   useLayoutEffect(() => {
     const el = root.current;
     if (!el || typeof ResizeObserver === "undefined") return;
@@ -203,6 +206,22 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
           <FolderOpen size={14} aria-hidden="true" />
           {!narrow && "Open folder…"}
         </Button>
+        <Button onClick={() => zipInput.current?.click()} title="Import ZIP" aria-label={narrow ? "Import ZIP…" : undefined}>
+          <FileArchive size={14} aria-hidden="true" />
+          {!narrow && "Import ZIP…"}
+        </Button>
+        <input
+          ref={zipInput}
+          type="file"
+          accept=".zip"
+          hidden
+          aria-label="Choose a ZIP to import"
+          onChange={(e) => {
+            const file = e.target.files?.[0];
+            e.target.value = ""; // lets the same file be chosen again
+            if (file) onImportZip(file);
+          }}
+        />
         <Button variant="primary" onClick={onNewProject} title="New project (Ctrl+N)" aria-label={narrow ? "New project" : undefined}>
           <Plus size={14} aria-hidden="true" />
           {!narrow && "New project"}
@@ -239,6 +258,10 @@ export function ProjectList({ onNewProject, onOpenFolder, onUnsavedWork, onSetti
               <Button onClick={onOpenFolder}>
                 <FolderOpen size={14} aria-hidden="true" />
                 Open folder…
+              </Button>
+              <Button onClick={() => zipInput.current?.click()}>
+                <FileArchive size={14} aria-hidden="true" />
+                Import ZIP…
               </Button>
             </div>
           </section>

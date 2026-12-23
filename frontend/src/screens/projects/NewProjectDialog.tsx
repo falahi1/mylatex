@@ -15,7 +15,7 @@ interface Props {
   onCreated: (project: ProjectOut) => void;
 }
 
-function nameProblem(e: ApiError, name: string, where: string): string {
+export function nameProblem(e: ApiError, name: string, where: string): string {
   if (e.code === "target_exists") return `A folder named "${name}" already exists in ${where}. Choose another name.`;
   return "That name can't be used for a folder. Avoid \\ / : * ? \" < > | and a name that ends in a dot or space.";
 }

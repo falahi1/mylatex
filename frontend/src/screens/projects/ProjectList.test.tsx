@@ -44,7 +44,7 @@ test("project list: pinned then recent, sorted by last opened", async () => {
       ],
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("charlie");
   expect(names()).toEqual(["delta", "charlie", "bravo", "alpha"]);
   const groups = screen.getAllByRole("rowgroup").slice(1); // the first is the header
@@ -55,7 +55,7 @@ test("project list: pinned then recent, sorted by last opened", async () => {
 test("project list: long path is truncated from the left", async () => {
   const path = "C:\\Users\\someone\\Documents\\LaTeX\\a\\very\\deep\\folder\\tree\\thesis";
   mockApi(routes({ "GET /projects": [project({ path })] }));
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   const bdi = await screen.findByText(path);
   expect(bdi.tagName).toBe("BDI");
   const holder = bdi.parentElement!;
@@ -80,7 +80,7 @@ test("project list: missing folder row shows Locate and the kept drafts; Locate 
       "GET /session": { session: null },
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   expect(await screen.findByText("Folder not found · 2 unsaved drafts kept")).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Locate…" }));
@@ -111,7 +111,7 @@ test("project list: a relinked project that fails to open shows an alert", async
       "POST /projects/open": () => new Response(JSON.stringify({ code: "io_error", message: "disk says no" }), { status: 500 }),
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await user.click(await screen.findByRole("button", { name: "Locate…" }));
   await user.click(within(await screen.findByRole("dialog", { name: "Locate project" })).getByRole("button", { name: "Yes" }));
   const alert = await screen.findByRole("alert");
@@ -123,7 +123,7 @@ test("project list: a relinked project that fails to open shows an alert", async
 test("project list: Locate… cancelled in the Windows dialog changes nothing", async () => {
   const user = userEvent.setup();
   const api = mockApi(routes({ "GET /projects": [project({ id: "m", missing: true })], "POST /dialog/folder": { path: null } }));
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await user.click(await screen.findByRole("button", { name: "Locate…" }));
   await waitFor(() => expect(api.keys()).toContain("POST /dialog/folder"));
   expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
@@ -141,7 +141,7 @@ test("project list: Enter opens, Shift+Enter opens in a new window", async () =>
     }),
   );
   const open = vi.spyOn(window, "open").mockReturnValue(null);
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("alpha");
   const rows = screen.getAllByRole("row").filter((r) => r.hasAttribute("data-id"));
   rows[0].focus();
@@ -167,7 +167,7 @@ test("project list: search filters by name and path", async () => {
       ],
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("alpha");
   const box = screen.getByRole("searchbox", { name: "Search projects" });
   await user.type(box, "ALP");
@@ -185,7 +185,7 @@ test("project list: Ctrl+N opens New project, Ctrl+O starts Open folder, Ctrl+F 
   mockApi(routes({ "GET /projects": [project()] }));
   const onNew = vi.fn();
   const onOpen = vi.fn();
-  render(<ProjectList onNewProject={onNew} onOpenFolder={onOpen} />);
+  render(<ProjectList onNewProject={onNew} onOpenFolder={onOpen} onImportZip={noop} />);
   await screen.findByText("thesis");
   await user.keyboard("{Control>}n{/Control}");
   expect(onNew).toHaveBeenCalledTimes(1);
@@ -200,7 +200,7 @@ test("project list: empty state copy and buttons", async () => {
   mockApi(routes());
   const onNew = vi.fn();
   const onOpen = vi.fn();
-  render(<ProjectList onNewProject={onNew} onOpenFolder={onOpen} />);
+  render(<ProjectList onNewProject={onNew} onOpenFolder={onOpen} onImportZip={noop} />);
   expect(await screen.findByText("No projects yet")).toBeInTheDocument();
   expect(screen.getByText(/A project is a folder with your \.tex files/)).toBeInTheDocument();
   const empty = screen.getByRole("heading", { name: "No projects yet" }).parentElement!;
@@ -220,7 +220,7 @@ test("project list: TeX status bar shows ready, checking, or the missing tool wi
       "GET /tex/status?refresh=true": () => new Promise<TexStatus>((r) => (release = r)),
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   expect(await screen.findByText("TeX ready: MiKTeX · latexmk 4.86a · Perl 5.38 · Biber 2.20")).toBeInTheDocument();
 
   await user.click(screen.getByRole("button", { name: "Re-check" }));
@@ -238,7 +238,7 @@ test("project list: TeX status bar shows ready, checking, or the missing tool wi
 
 test("project list: a failed TeX check says Couldn't check TeX, and Re-check stays enabled", async () => {
   mockApi(routes({ "GET /tex/status": () => new Response(JSON.stringify({ code: "boom", message: "Network error" }), { status: 500 }) }));
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   const status = await screen.findByText("Couldn't check TeX");
   expect(status).toHaveAttribute("title", "Network error");
   expect(screen.queryByText("Checking TeX…")).not.toBeInTheDocument();
@@ -253,7 +253,7 @@ test("project list: shows build state, restricted badge and unsaved text", async
       "GET /projects/a/builds?limit=1": [{ status: "failed", created_at: "2026-01-01T00:00:00Z", finished_at: "2026-01-01T00:00:00Z" }],
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   expect(await screen.findByText("Restricted")).toBeInTheDocument();
   expect(screen.getByText("unsaved, draft kept")).toBeInTheDocument();
   expect(await screen.findByText(/^Failed · /)).toBeInTheDocument();
@@ -267,7 +267,7 @@ test("project list: only the name truncates; the Restricted badge and the unsave
       "GET /projects/a/builds?limit=1": [],
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   const name = await screen.findByRole("button", { name: "A rather long project name for a narrow window" });
   const cell = name.closest("td")!;
   const badge = within(cell).getByText("Restricted");
@@ -291,7 +291,7 @@ test("project list: the row menu pins and reveals", async () => {
       "POST /projects/a/reveal": undefined,
     }),
   );
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await user.click(await screen.findByRole("button", { name: "Actions for alpha" }));
   await user.click(screen.getByRole("menuitem", { name: "Pin" }));
   await waitFor(() => expect(within(screen.getAllByRole("rowgroup")[1]).getByText("Pinned")).toBeInTheDocument());
@@ -302,7 +302,7 @@ test("project list: the row menu pins and reveals", async () => {
   await waitFor(() => expect(api.keys()).toContain("POST /projects/a/reveal"));
 });
 
-test("project list: in a narrow window Open folder… and New project show only their icons, names kept", async () => {
+test("project list: in a narrow window Open folder…, Import ZIP… and New project show only their icons, names kept", async () => {
   const callbacks: ((e: { contentRect: { width: number } }[]) => void)[] = [];
   const notify = (width: number) => act(() => callbacks.forEach((cb) => cb([{ contentRect: { width } }])));
   class FakeObserver {
@@ -314,19 +314,42 @@ test("project list: in a narrow window Open folder… and New project show only 
   }
   vi.stubGlobal("ResizeObserver", FakeObserver);
   mockApi(routes({ "GET /projects": [project({ id: "a", name: "alpha" })] }));
-  render(<ProjectList onNewProject={noop} onOpenFolder={noop} />);
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={noop} />);
   await screen.findByText("alpha");
   const open = () => screen.getByRole("button", { name: "Open folder…" });
+  const zip = () => screen.getByRole("button", { name: "Import ZIP…" });
   const create = () => screen.getAllByRole("button", { name: "New project" })[0];
 
   notify(1400);
   expect(open()).toHaveTextContent("Open folder…");
+  expect(zip()).toHaveTextContent("Import ZIP…");
   expect(create()).toHaveTextContent("New project");
 
   notify(1000); // the editor's narrow width: e.g. a 1024 px window
-  for (const [button, title] of [[open(), "Open folder (Ctrl+O)"], [create(), "New project (Ctrl+N)"]] as const) {
+  for (const [button, title] of [[open(), "Open folder (Ctrl+O)"], [zip(), "Import ZIP"], [create(), "New project (Ctrl+N)"]] as const) {
     expect(button).toHaveTextContent(/^$/);
     expect(button.querySelector("svg")).not.toBeNull();
     expect(button).toHaveAttribute("title", title);
   }
+});
+
+test("project list: Import ZIP… in the header and the empty state chooses one .zip, the same one twice if wanted", async () => {
+  const user = userEvent.setup();
+  mockApi(routes());
+  const onImportZip = vi.fn();
+  render(<ProjectList onNewProject={noop} onOpenFolder={noop} onImportZip={onImportZip} />);
+  const empty = (await screen.findByRole("heading", { name: "No projects yet" })).parentElement!;
+  const input = screen.getByLabelText<HTMLInputElement>("Choose a ZIP to import");
+  expect(input).toHaveAttribute("accept", ".zip");
+  expect(input).not.toHaveAttribute("multiple");
+  const chooser = vi.spyOn(input, "click");
+  await user.click(screen.getAllByRole("button", { name: "Import ZIP…" })[0]);
+  await user.click(within(empty).getByRole("button", { name: "Import ZIP…" }));
+  expect(chooser).toHaveBeenCalledTimes(2);
+
+  const file = new File(["PK"], "thesis.zip");
+  await user.upload(input, file);
+  expect(input.value).toBe(""); // so that a change event comes for the same file too
+  await user.upload(input, file);
+  expect(onImportZip.mock.calls).toEqual([[file], [file]]);
 });

@@ -6,34 +6,14 @@ import { Dialog } from "../../components/Dialog";
 import { useProjects } from "../../stores/projects";
 import { useSettings } from "../../stores/settings";
 import { errorText } from "./errors";
+import { mainFileCandidates, MainFileStep, type RootCandidate } from "./MainFileStep";
 import styles from "./ProjectDialogs.module.css";
-
-interface RootCandidate {
-  rel_path: string;
-  score: number;
-  reasons: string[];
-}
 
 type Stage =
   | { kind: "choosing" }
   | { kind: "no_tex"; path: string }
   | { kind: "overlap"; path: string; names: string[] }
   | { kind: "main"; project: ProjectOut; candidates: RootCandidate[] };
-
-// backend/studio/analysis/roots.py reasons, in the order they are shown; unknown codes are skipped.
-const REASON_WORDS: [string, string][] = [
-  ["top_level", "top level"],
-  ["named_after_folder", "named after the folder"],
-  ["named_main", "named main"],
-  ["named_by_magic_root", "named by a % !TEX root comment"],
-  ["not_included", "not included by another file"],
-];
-
-function reasonText(reasons: string[]): string {
-  const words = REASON_WORDS.filter(([code]) => reasons.includes(code)).map(([, w]) => w);
-  const text = words.join(" · ");
-  return text.charAt(0).toUpperCase() + text.slice(1);
-}
 
 interface Props {
   onClose: () => void;
@@ -50,28 +30,20 @@ export function OpenFolderFlow({ onClose, onOpened, initialPath }: Props) {
   const [typed, setTyped] = useState(initialPath ?? "");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [chosen, setChosen] = useState("");
   const started = useRef(false);
   const attempt = useRef(0); // a Windows dialog answer is ignored once a newer attempt exists
   const pickerOpen = useRef(false); // this window's Windows dialog is on screen
   const primary = useRef<HTMLButtonElement>(null);
-  const firstRadio = useRef<HTMLInputElement>(null);
 
   async function openPath(path: string, confirmNoTex: boolean) {
     setBusy(true);
     setError(null);
     try {
       const project = await api.post<ProjectOut>("/projects/open", { path, confirm_no_tex: confirmNoTex });
-      // With several candidates the backend makes no main file (spec 5.1), so the candidates come from the analysis.
-      if (project.default_root === null) {
-        // The project is open either way: without the analysis it opens with no main file, chosen later in the top bar.
-        const found = await api.get<RootCandidate[]>(`/projects/${project.id}/analysis/roots`).catch(() => [] as RootCandidate[]);
-        const candidates = [...found].sort((a, b) => b.score - a.score);
-        if (candidates.length > 1) {
-          setChosen(candidates[0].rel_path);
-          setStage({ kind: "main", project, candidates });
-          return;
-        }
+      const candidates = await mainFileCandidates(project);
+      if (candidates.length > 1) {
+        setStage({ kind: "main", project, candidates });
+        return;
       }
       onOpened(project);
     } catch (e) {
@@ -127,7 +99,7 @@ export function OpenFolderFlow({ onClose, onOpened, initialPath }: Props) {
 
   // Dialog focuses the first control only when it opens; later stages move focus themselves.
   useEffect(() => {
-    if (stage.kind !== "choosing") (primary.current ?? firstRadio.current)?.focus();
+    if (stage.kind !== "choosing") primary.current?.focus();
   }, [stage.kind]);
 
   /** Closes this window's Windows dialog, if it is still open; its late answer is ignored. */
@@ -155,20 +127,6 @@ export function OpenFolderFlow({ onClose, onOpened, initialPath }: Props) {
   function another() {
     setStage({ kind: "choosing" });
     void chooseInWindows();
-  }
-
-  async function finishMain() {
-    if (stage.kind !== "main") return;
-    setBusy(true);
-    setError(null);
-    try {
-      const updated = await api.patch<ProjectOut>(`/projects/${stage.project.id}`, { default_root: chosen });
-      onOpened(updated);
-    } catch (e) {
-      setError(errorText(e));
-    } finally {
-      setBusy(false);
-    }
   }
 
   const pastedId = `${uid}-path`;
@@ -237,53 +195,7 @@ export function OpenFolderFlow({ onClose, onOpened, initialPath }: Props) {
   }
 
   if (stage.kind === "main") {
-    return (
-      <Dialog
-        title="Which file is the main file?"
-        open
-        onClose={close}
-        footer={
-          <>
-            <Button onClick={close}>Cancel</Button>
-            <Button variant="primary" disabled={busy} onClick={() => void finishMain()}>
-              Open project
-            </Button>
-          </>
-        }
-      >
-        <p className={styles.p}>
-          Compile always builds the main file, whichever file you're editing. You can change it later from the toolbar or
-          the file tree.
-        </p>
-        <fieldset className={styles.choices}>
-          <legend>Main file</legend>
-          {stage.candidates.map((c, i) => (
-            <label key={c.rel_path} className={styles.choice}>
-              <input
-                ref={i === 0 ? firstRadio : undefined}
-                type="radio"
-                name={`${uid}-main`}
-                value={c.rel_path}
-                checked={chosen === c.rel_path}
-                onChange={() => setChosen(c.rel_path)}
-              />
-              <span className={styles.choiceText}>
-                <span className={styles.choiceName}>{c.rel_path}</span>
-                <span className={styles.hint}>{reasonText(c.reasons)}</span>
-              </span>
-            </label>
-          ))}
-        </fieldset>
-        <p className={styles.note} style={{ marginTop: "var(--space-3)" }}>
-          The project opens Restricted: its latexmkrc isn't run and shell escape is off until you trust it.
-        </p>
-        {error && (
-          <p className={styles.error} role="alert">
-            {error}
-          </p>
-        )}
-      </Dialog>
-    );
+    return <MainFileStep project={stage.project} candidates={stage.candidates} onClose={close} onOpened={onOpened} />;
   }
 
   return (

@@ -50,7 +50,7 @@ test("banners: in the editor they sit under the top bar, one at a time in priori
 test("banners: on the project list they sit under the header", async () => {
   mockApi({ "GET /projects": [], "GET /drafts": [], "GET /tex/status": readyTex });
   useProjects.setState({ projects: [], loaded: false, tex: null, current: null });
-  render(<ProjectList onNewProject={() => {}} onOpenFolder={() => {}} />);
+  render(<ProjectList onNewProject={() => {}} onOpenFolder={() => {}} onImportZip={() => {}} />);
   act(() => useConnection.setState({ state: "down" }));
   const header = document.querySelector("header")!;
   const down = (await screen.findByText(/Lost contact with the app/)).closest("[role=alert]")!;
@@ -94,7 +94,7 @@ test("down bar: after 30 s it offers Copy unsaved text, which copies every unsav
 test("update banner: sits after the down bar and before the TeX and other banners", async () => {
   mockApi({ "GET /projects": [], "GET /drafts": [], "GET /tex/status": readyTex });
   useProjects.setState({ projects: [], loaded: false, tex: null, current: null });
-  render(<ProjectList onNewProject={() => {}} onOpenFolder={() => {}} />);
+  render(<ProjectList onNewProject={() => {}} onOpenFolder={() => {}} onImportZip={() => {}} />);
   act(() => useRestore.setState({ notice: 2 }));
   expect(await screen.findByText(crash)).toBeInTheDocument();
   act(() => useProjects.setState({ tex: { ...readyTex, ready: false, tools: { ...readyTex.tools, perl: { path: null, version: null } } } }));
