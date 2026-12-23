@@ -173,6 +173,17 @@ def test_follow_rename_file_and_folder(conn, pid):
         ["chapters.tex", "chapters/a.tex", "chapters/sub/b.tex", "thesis.tex"]
 
 
+def test_follow_rename_onto_a_missing_main_file(conn, pid):
+    a, b = add_main_file(conn, pid, "ch/a.tex"), add_main_file(conn, pid, "ch/b.tex")
+    dead = add_main_file(conn, pid, "parts/A.tex")
+    select_profile(conn, pid, dead.last_profile_id)
+    assert follow_rename(conn, pid, "ch", "parts") == 2
+    assert {(m.id, m.rel_path) for m in list_main_files(conn, pid)} == {(a.id, "parts/a.tex"), (b.id, "parts/b.tex")}
+    assert conn.execute("SELECT default_root_id FROM projects").fetchone()[0] == a.id
+    follow_rename(conn, pid, "parts/a.tex", "parts/A.tex")  # only the case changes: its own record stays
+    assert {m.rel_path for m in list_main_files(conn, pid)} == {"parts/A.tex", "parts/b.tex"}
+
+
 def test_extra_args_checked_against_project_trust(conn, pid):
     a = add_main_file(conn, pid, "a.tex")
     conn.execute("UPDATE projects SET trust = 'restricted' WHERE id = ?", (pid,))

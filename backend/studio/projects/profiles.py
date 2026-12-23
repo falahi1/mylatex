@@ -246,9 +246,23 @@ def select_profile(conn: sqlite3.Connection, project_id: str, profile_id: str) -
 
 
 def follow_rename(conn: sqlite3.Connection, project_id: str, src: str, dst: str) -> int:
-    """A file or folder was renamed: point the main files under it at the new path. Returns how many moved."""
+    """A file or folder was renamed: point the main files under it at the new path. Returns how many moved.
+
+    A main file already recorded at a new path is one whose file was deleted outside the app: its record goes, and
+    if it was the selected one, the main file that takes its place is selected."""
     src, dst = src.strip("/"), dst.strip("/")
     with _tx(conn):
+        moving = conn.execute("SELECT id, rel_path FROM root_files WHERE project_id = ? AND "
+                              "(rel_path = ? COLLATE NOCASE OR substr(rel_path, 1, ?) = ? || '/' COLLATE NOCASE)",
+                              (project_id, src, len(src) + 1, src)).fetchall()
+        own = {r["id"] for r in moving}
+        for r in moving:
+            for dead in conn.execute("SELECT id FROM root_files WHERE project_id = ? AND rel_path = ? COLLATE NOCASE",
+                                     (project_id, dst + r["rel_path"][len(src):])).fetchall():
+                if dead["id"] not in own:
+                    conn.execute("UPDATE projects SET default_root_id = ? WHERE id = ? AND default_root_id = ?",
+                                 (r["id"], project_id, dead["id"]))
+                    conn.execute("DELETE FROM root_files WHERE id = ?", (dead["id"],))
         n = conn.execute("UPDATE root_files SET rel_path = ? WHERE project_id = ? AND rel_path = ? COLLATE NOCASE",
                          (dst, project_id, src)).rowcount
         # substr offset is 1-based: keep what follows "src/".

@@ -4,12 +4,12 @@ import logging
 import os
 import shutil
 import sqlite3
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import get_args
 
 from studio.config import AppPaths
-from studio.errors import Unencodable
+from studio.errors import TargetExists, Unencodable
 from studio.files.atomic import atomic_write_bytes
 from studio.files.textcodec import Encoding, Eol
 
@@ -51,6 +51,24 @@ def write_draft(paths: AppPaths, project_id: str, draft: Draft) -> None:
 
 def clear_draft(paths: AppPaths, project_id: str, rel_path: str) -> None:
     _file(paths, project_id, rel_path).unlink(missing_ok=True)
+
+
+def move_draft(paths: AppPaths, project_id: str, src: str, dst: str) -> None:
+    """The draft of `src`, if there is one, becomes the draft of `dst`. Never overwrites another draft."""
+    old, new = _file(paths, project_id, src), _file(paths, project_id, dst)
+    if new != old and new.exists():
+        raise TargetExists("A draft with that name exists", {"path": dst})
+    try:
+        draft = Draft(**json.loads(old.read_text(encoding="utf-8")))
+    except FileNotFoundError:
+        return
+    write_draft(paths, project_id, replace(draft, rel_path=dst))
+    if new != old:
+        try:
+            old.unlink(missing_ok=True)
+        except OSError:
+            new.unlink(missing_ok=True)
+            raise
 
 
 def _storable(s: object) -> bool:

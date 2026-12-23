@@ -2,6 +2,7 @@
 import ntpath
 import os
 import re
+from collections.abc import Callable, Iterable
 from pathlib import Path
 
 from studio.errors import NotFound, PathOutsideProject
@@ -56,3 +57,20 @@ def canonical_rel(project_root: Path, rel_path: str) -> str:
     """
     target = resolve_in_project(project_root, rel_path)
     return os.path.relpath(target, Path(project_root).resolve()).replace("\\", "/")
+
+
+def path_mover(moves: Iterable[tuple[str, str]]) -> Callable[[str], str]:
+    """A function giving where a project-relative path is after `moves`, each (old path, new path). A moved folder
+    takes everything below it along; a path that no move covers comes back as it is. Case is ignored as Windows
+    does it."""
+    by_key = {os.path.normcase(old): new for old, new in moves}
+
+    def move(rel: str) -> str:
+        parts = rel.replace("\\", "/").split("/")
+        for n in range(len(parts), 0, -1):
+            new = by_key.get(os.path.normcase("/".join(parts[:n])))
+            if new is not None:
+                return "/".join([new, *parts[n:]])
+        return rel
+
+    return move
