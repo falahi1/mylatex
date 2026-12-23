@@ -11,6 +11,7 @@ from contextlib import closing
 import pytest
 from playwright.sync_api import expect
 
+from ui.conftest import choose_zip, make_zip
 from ui.layout import layout_faults
 
 pytestmark = pytest.mark.tex
@@ -151,6 +152,7 @@ def _walk(page, seen: list[str]) -> None:
     assert rows.last.evaluate("(r) => r.getBoundingClientRect().top >= r.closest('table').parentElement"
                               ".getBoundingClientRect().bottom")
     expect(page.get_by_role("button", name="Locate…")).to_be_visible()  # the missing folder's row
+    expect(page.get_by_role("button", name="Import ZIP…")).to_be_visible()
     _check(page, "project list", seen)
     names = _every_menu(page, "project list", seen)
     assert len(names) == PROJECTS, names
@@ -278,3 +280,97 @@ def test_main_file_and_profile_with_long_names(studio, edge_factory, tmp_path, w
     expect(page.get_by_role("dialog", name=f"Profiles of {LONG_MAIN}")).to_be_visible()
     _dialog(page, "Profiles dialog with long names", seen)
     assert seen == [], "\n".join(seen)
+
+
+# Moving and importing, with the longest contents their dialogs are likely to get.
+LONG_FOLDER = "figures-for-the-chapter-about-measurements-made-in-the-second-year"
+LONG_LINES = [f"\\includegraphics[width=0.45\\textwidth,height=0.3\\textheight,keepaspectratio]"
+              f"{{measurement-series-{n:02}-with-a-long-name}} % {'every line of this file is long ' * 4}"
+              for n in range(1, 31)]
+LONG_NAMES = [f"{'a-folder-with-a-long-name/' * 6}..{n:02}/../../{'chapter-' * 12}{n:02}.tex" for n in range(10)]
+
+
+@pytest.mark.parametrize("w,h,s,ui", COMBOS, ids=[f"{w}x{h}@{s}-ui{ui}" for w, h, s, ui in COMBOS])
+def test_import_and_move_dialogs(studio, edge_factory, tmp_path, w, h, s, ui):
+    folder = tmp_path / "projects" / "long-lines"
+    (folder / LONG_FOLDER).mkdir(parents=True)
+    main = PLAIN.replace("Hello.", "\n".join(LONG_LINES))
+    (folder / "main.tex").write_text(main, encoding="utf-8", newline="\n")
+    for n in range(1, 31):
+        (folder / f"measurement-series-{n:02}-with-a-long-name.png").write_bytes(b"")
+    with closing(studio.client()) as c:
+        r = c.post(f"{studio.base}{API}/projects/open", json={"path": str(folder)})
+        assert r.status_code == 200, r.text
+        if ui != 100:
+            r = c.patch(f"{studio.base}{API}/settings", json={"ui.scale": ui})
+            assert r.status_code == 200, r.text
+    page = edge_factory(studio.url, width=w, height=h, scale=s).page
+    seen: list[str] = []
+    location = tmp_path / "imported"
+    location.mkdir()
+
+    # The import dialog: as it opens, refused with ten long names, and at work (its request is held back).
+    expect(page.locator("tr[data-id]")).to_have_count(1, timeout=FIRST_SCREEN_MS)
+    refused = make_zip(tmp_path / f"{'a-long-zip-name-' * 6}.zip", dict.fromkeys(LONG_NAMES, "x"))
+    dialog = choose_zip(page, refused, location)
+    submit, cancel = (dialog.get_by_role("button", name=name, exact=True) for name in ("Import", "Cancel"))
+    _check(page, "Import ZIP dialog", seen)
+    submit.click()
+    expect(dialog.get_by_role("list", name="Names in the ZIP").get_by_role("listitem")).to_have_count(10)
+    _check(page, "Import ZIP dialog, refused", seen)
+    _in_view(submit, cancel)
+    page.route("**/import-zip?*", lambda route: None)
+    submit.click()
+    expect(dialog.get_by_role("progressbar")).to_be_visible()
+    _check(page, "Import ZIP dialog, running", seen)
+    _in_view(submit, cancel)
+    cancel.click()
+    expect(dialog).to_have_count(0)
+
+    # The move dialog, with 30 long lines.
+    page.get_by_role("button", name="long-lines", exact=True).click()
+    files = page.get_by_role("button", name="Files", exact=True)
+    expect(files).to_be_visible()
+    _settle(page)
+    if files.get_attribute("aria-pressed") == "false":
+        files.click()
+    # The images follow main.tex. A plain click would open one, and close the drawer of a narrow window.
+    page.get_by_role("tree").get_by_role("treeitem").last.click(modifiers=["Control"])
+    first = page.get_by_role("treeitem", name=re.compile("^measurement-series-01"))
+    first.scroll_into_view_if_needed()
+    first.click(modifiers=["Shift"])
+    page.keyboard.press("Shift+F10")
+    page.get_by_role("menuitem", name="Move to…").click()
+    _check(page, "Move to… list", seen)
+    page.keyboard.type("figures")
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name=f"Move 30 items to {LONG_FOLDER}/")
+    expect(dialog).to_contain_text("30 lines name these files:")
+    _check(page, "Move dialog", seen)
+    buttons = [dialog.get_by_role("button", name=name, exact=True)
+               for name in ("Move and update", "Move only", "Cancel")]
+    _in_view(*buttons)
+
+    # The keyboard reaches the list and scrolls it to its end; the buttons stay where they are.
+    lines = dialog.get_by_role("group", name="Lines that name these files")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(lines).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.wait_for_function("(e) => e.scrollTop > 0", arg=lines.element_handle())
+    page.keyboard.press("End")
+    page.wait_for_function("(e) => e.scrollTop + e.clientHeight >= e.scrollHeight - 1", arg=lines.element_handle())
+    expect(lines.get_by_role("listitem").last).to_be_in_viewport()
+    _check(page, "Move dialog, scrolled", seen)
+    _in_view(*buttons)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert (folder / "main.tex").read_text(encoding="utf-8") == main
+    assert seen == [], "\n".join(seen)
+
+
+def _in_view(*buttons) -> None:
+    """layout_faults leaves out what is scrolled out of view: these must not be."""
+    for button in buttons:
+        expect(button).to_be_in_viewport(ratio=0.99)

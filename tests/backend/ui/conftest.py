@@ -8,11 +8,12 @@ import json
 import os
 import subprocess
 import time
+import zipfile
 from pathlib import Path
 
 import httpx
 import pytest
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from realserver import signed_in_client, start_server, stop_server
 
@@ -189,3 +190,47 @@ def snapshot(folder: Path) -> dict[str, str]:
     """Relative path (with /) to the SHA-256 of every file under folder."""
     return {p.relative_to(folder).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest()
             for p in sorted(Path(folder).rglob("*")) if p.is_file()}
+
+
+# ---------------------------------------------------------------- importing a ZIP
+
+MANY_FILES = 15_000  # Windows needs seconds to create so many, time enough to stop an import while it unpacks
+REMOVE_TIMEOUT_S = 60
+
+
+def make_zip(path: Path, files: dict[str, str]) -> Path:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for name, text in files.items():
+            z.writestr(name, text)
+    return path
+
+
+def choose_zip(page, zip_path: Path, location: Path):
+    """Choose a ZIP on the project list and return the dialog. Location is always filled in: it starts as the user's
+    real folder."""
+    page.get_by_label("Choose a ZIP to import").set_input_files(zip_path)
+    dialog = page.get_by_role("dialog", name="Import ZIP")
+    dialog.get_by_role("textbox", name="Location").fill(str(location))
+    return dialog
+
+
+def import_until_unpacking(page, tmp_path: Path, location: Path):
+    """Import a ZIP of many files into the new folder `location`; return the dialog while files are being written."""
+    location.mkdir()
+    big = make_zip(tmp_path / "big.zip", {"main.tex": "\\documentclass{article}\n",
+                                          **{f"data/{n}.txt": "x" for n in range(MANY_FILES)}})
+    dialog = choose_zip(page, big, location)
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(dialog.get_by_role("status")).to_have_text("Unpacking…", timeout=30_000)
+    deadline = time.monotonic() + 10  # the stage is told just before the first file is written
+    while not list(location.glob(".mylatex-import-*/main.tex")):
+        assert time.monotonic() < deadline, f"nothing is being unpacked: {list(location.iterdir())}"
+        time.sleep(0.05)
+    return dialog
+
+
+def wait_until_empty(folder: Path) -> None:
+    deadline = time.monotonic() + REMOVE_TIMEOUT_S
+    while left := list(folder.iterdir()):
+        assert time.monotonic() < deadline, f"still there after {REMOVE_TIMEOUT_S} s: {left}"
+        time.sleep(0.2)

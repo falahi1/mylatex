@@ -10,7 +10,8 @@ from pathlib import Path
 
 from playwright.sync_api import expect
 
-from ui.conftest import TYPING_LOSS_LIMIT_S, editor_text, pick_folder, record_typing_loss
+from ui.conftest import (TYPING_LOSS_LIMIT_S, editor_text, import_until_unpacking, pick_folder, record_typing_loss,
+                         wait_until_empty)
 
 CYCLE = "abcdefghij klmnopqrst "
 MAIN = "\\documentclass{article}\n\\begin{document}\nKilled while typing.\n\\end{document}\n"
@@ -229,3 +230,24 @@ def test_kill_backend_while_typing(studio, edge_factory, tmp_path):
     page = edge_factory(studio.url).page
     loss = _measure("backend", typed, _restored(page))
     assert loss == 0.0, f"{loss:.2f} s of typing lost although the window kept it all"
+
+
+def test_kill_backend_while_unpacking_a_zip(studio, edge_factory, tmp_path):
+    """The half-unpacked folder outlives the kill; the next start deletes it, and there is no project."""
+    location = tmp_path / "imported"
+    page = edge_factory(studio.url).page
+    dialog = import_until_unpacking(page, tmp_path, location)
+    studio.kill()
+    expect(dialog.get_by_role("alert")).to_contain_text("The connection to MyLaTeX was lost during the import.")
+    assert [p.name[:16] for p in location.iterdir()] == [".mylatex-import-"]
+
+    studio.restart()
+    wait_until_empty(location)
+    c = studio.client()
+    try:
+        assert c.get(f"{studio.base}/api/v1/projects").json() == []
+    finally:
+        c.close()
+    wait_until_empty(studio.data / "imports")
+    expect(page.get_by_text("Lost contact with the app")).to_have_count(0, timeout=RECONNECT_MS)
+    expect(dialog.get_by_role("button", name="Import", exact=True)).to_be_enabled()  # it can be tried again

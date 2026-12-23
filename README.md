@@ -36,6 +36,10 @@ mylatex
 
 MyLaTeX opens in its own app window, with that folder as the project. Edit your `.tex` files, press **Compile**, and the PDF appears on the right. Problems from the build are listed in plain words and link back to the line.
 
+To move files, drag them in the file list or choose **Move to…** in a file's menu: MyLaTeX shows the lines that name them, such as `\input` and `\includegraphics`, and can update them.
+
+To start from a ZIP, such as a journal's template, press **Import ZIP…** on the project list: the ZIP is checked before it is unpacked, and it opens as a restricted project.
+
 Unsaved text is kept as a draft if the window or the program closes unexpectedly.
 
 ## Connect your agent

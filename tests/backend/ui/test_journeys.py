@@ -1,4 +1,4 @@
-"""The user journeys J1 to J8 (J1 to J5 are the design spec's appendix A.6), in a real Edge against a real backend and MiKTeX.
+"""The user journeys J1 to J10 (J1 to J5 are the design spec's appendix A.6), in a real Edge against a real backend and MiKTeX.
 
 Builds go to the app-data build folder (<data>\\builds), never into the project. J3 installs a real package into
 this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's approval of that run).
@@ -6,12 +6,16 @@ this laptop's MiKTeX, so it runs only with --run-miktex-install (and the user's 
 import re
 import shutil
 import subprocess
+import time
+import zlib
+from contextlib import closing
 from pathlib import Path
 
 import pytest
 from playwright.sync_api import expect
 
-from ui.conftest import editor_text, pick_folder, snapshot
+from ui.conftest import (choose_zip, editor_text, import_until_unpacking, make_zip, pick_folder, snapshot,
+                         wait_until_empty)
 
 pytestmark = pytest.mark.tex
 
@@ -600,3 +604,411 @@ def test_j8_main_files_profiles_and_errors(studio, edge_factory, tmp_path):
     expect(shared).to_be_visible()
     expect(shared).not_to_have_attribute("aria-label", re.compile("unused"))
     assert snapshot(project) == before
+
+
+# ---------------------------------------------------------------- J9
+
+J9_MAIN = ("\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\n\\input{one}\n\n\\input{two}\n\n"
+           "\\includegraphics{plot}\n\\end{document}\n")
+J9_ONE = "Quebec opens the first chapter.\n"
+J9_TWO = "Romeo opens the second chapter.\n"
+# A dialog of a move or an import ignores the mouse for its first 500 ms (DOUBLE_CLICK_MS in MoveFiles.tsx), and
+# nothing on the page tells when that ends.
+GUARD_MS = 600
+HELLO = ARTICLE.replace("{body}", "Hello.")
+
+
+def _png() -> bytes:
+    """A grey image of one pixel."""
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return len(data).to_bytes(4) + kind + data + zlib.crc32(kind + data).to_bytes(4)
+    return (b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", (1).to_bytes(4) * 2 + bytes([8, 0, 0, 0, 0]))
+            + chunk(b"IDAT", zlib.compress(b"\0\x80")) + chunk(b"IEND", b""))
+
+
+def _open_with(studio, edge_factory, project: Path, files: dict[str, str]):
+    """Write the files, open the project in a new window and return its page."""
+    for path, text in files.items():
+        _write(project / path, text)
+    page = edge_factory(studio.url).page
+    _open(page, project)
+    return page
+
+
+def _row(page, name: str):
+    """An item's row in the tree; its label may go on with ", main file" and the like."""
+    return page.get_by_role("tree").get_by_role("treeitem", name=re.compile(rf"^{re.escape(name)}(,|$)"))
+
+
+def _middle(locator) -> tuple[float, float]:
+    box = locator.bounding_box()
+    assert box, f"{locator} is not on the page"
+    return box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+
+
+def _start_drag(page, row) -> None:
+    """Press on a row and move far enough for the browser to start a drag of its own; the button stays down."""
+    x, y = _middle(row)
+    page.mouse.move(x, y)
+    page.mouse.down()
+    page.mouse.move(x + 10, y, steps=4)
+
+
+def _drag_to(page, x: float, y: float) -> None:
+    """Go on dragging to a point and rest there. A real drag tells the page where it is again and again; here only a
+    mouse move does, and the first one on another row counts as entering it, so one more follows."""
+    page.mouse.move(x, y, steps=8)
+    page.mouse.move(x + 1, y)
+
+
+def _drop_label(page, where: str):
+    return page.get_by_text(f"Move to {where}", exact=True)
+
+
+def _drag(page, row, onto, where: str) -> None:
+    """Drag a row onto another one, and let go once the tree says where it would go."""
+    _start_drag(page, row)
+    _drag_to(page, *_middle(onto))
+    expect(_drop_label(page, where)).to_be_visible()
+    page.mouse.up()
+
+
+def _second_window(studio, edge_factory, file: str):
+    """Another window, in an Edge of its own, on the project that is open; `file` is open in it."""
+    page = edge_factory(studio.url).page
+    expect(page.get_by_role("tree")).to_be_visible(timeout=30_000)
+    _row(page, file).click()
+    expect(_tab(page, file)).to_have_attribute("aria-selected", "true")
+    return page
+
+
+def test_j9_move_files_and_update_paths(studio, edge_factory, tmp_path):
+    project = tmp_path / "report"
+    for folder in ("chapters", "figures"):
+        (project / folder).mkdir(parents=True)
+    (project / "plot.png").write_bytes(_png())
+    page = _open_with(studio, edge_factory, project, {"main.tex": J9_MAIN, "one.tex": J9_ONE, "two.tex": J9_TWO})
+    other = _second_window(studio, edge_factory, "one.tex")
+
+    # Two files by one drag: the lines that name them are shown before anything changes.
+    before = snapshot(project)
+    for name in ("one.tex", "two.tex"):
+        _row(page, name).click(modifiers=["Control"])
+    _drag(page, _row(page, "two.tex"), _row(page, "chapters"), "chapters/")
+    dialog = page.get_by_role("dialog", name="Move 2 items to chapters/")
+    expect(dialog).to_contain_text("2 lines name these files:")
+    for line in ("\\input{one}", "\\input{chapters/one}", "\\input{two}", "\\input{chapters/two}"):
+        expect(dialog.get_by_text(line)).to_be_visible()
+    assert snapshot(project) == before
+    page.wait_for_timeout(GUARD_MS)
+    dialog.get_by_role("button", name="Move and update", exact=True).click()
+    expect(page.get_by_text("2 items moved to chapters/.")).to_be_visible()
+    main = J9_MAIN.replace("{one}", "{chapters/one}").replace("{two}", "{chapters/two}")
+    assert (project / "main.tex").read_text(encoding="utf-8") == main
+    assert set(snapshot(project)) == {"main.tex", "plot.png", "chapters/one.tex", "chapters/two.tex"}
+
+    # The other window's tab went along: it is not "deleted", and what is typed there is saved in the new place.
+    tab = _tab(other, "one.tex")
+    expect(tab).to_have_attribute("title", "chapters/one.tex")
+    expect(tab).not_to_contain_text("needs a decision")
+    other.locator(".cm-line", has_text="Quebec").click()
+    other.keyboard.press("End")
+    other.keyboard.type(" typed after the move")
+    expect(tab).to_contain_text("unsaved")
+    other.keyboard.press("Control+s")
+    expect(tab).not_to_contain_text("unsaved")
+    assert (project / "chapters" / "one.tex").read_text(encoding="utf-8") == J9_ONE.replace(
+        "\n", " typed after the move\n")
+    assert not (project / "one.tex").exists()
+
+    # The image by keyboard only, from where the move left the focus: the first moved file, both still selected.
+    expect(_row(page, "one.tex")).to_be_focused()
+    for name in ("one.tex", "two.tex"):
+        expect(_row(page, name)).to_have_attribute("aria-selected", "true")
+    page.keyboard.press("End")
+    expect(_row(page, "plot.png")).to_be_focused()
+    page.keyboard.press("Shift+F10")
+    move_to = page.get_by_role("menuitem", name="Move to…")
+    expect(page.get_by_role("menuitem", name="Open")).to_be_focused()
+    page.keyboard.press("ArrowDown")
+    page.keyboard.press("ArrowDown")  # past Rename
+    expect(move_to).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_role("combobox", name="Move to…")).to_be_focused()
+    page.keyboard.type("fig")
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Move plot.png to figures/")
+    expect(dialog).to_contain_text("1 line names these files:")
+    expect(dialog.get_by_text("\\includegraphics{figures/plot}")).to_be_visible()
+    expect(dialog.get_by_role("button", name="Cancel", exact=True)).to_be_focused()
+    page.keyboard.press("Shift+Tab")
+    page.keyboard.press("Shift+Tab")
+    expect(dialog.get_by_role("button", name="Move and update", exact=True)).to_be_focused()
+    page.keyboard.press("Enter")
+    expect(page.get_by_text("plot.png moved to figures/.")).to_be_visible()
+    expect(_row(page, "plot.png")).to_be_focused()
+    assert (project / "main.tex").read_text(encoding="utf-8") == main.replace("{plot}", "{figures/plot}")
+    assert (project / "figures" / "plot.png").read_bytes() == _png()
+    assert not (project / "plot.png").exists()
+
+    _compile(page, "Built at")
+    pdf = page.locator("[aria-label='PDF pages'] [data-page='1'] .textLayer")
+    expect(pdf).to_contain_text("Quebec", timeout=30_000)
+    expect(pdf).to_contain_text("Romeo")
+
+
+def test_dragging_in_the_tree(studio, edge_factory, tmp_path):
+    """Escape, a drop on the editor, a closed folder that opens, and the empty area below the rows."""
+    project = tmp_path / "drags"
+    page = _open_with(studio, edge_factory, project, {
+        "main.tex": HELLO, "notes.txt": "Ideas.\n", "parts/deep/old.txt": "Old.\n"})
+    before = snapshot(project)
+    parts, notes = _row(page, "parts"), _row(page, "notes.txt")
+    asked: list[str] = []
+    page.on("request", lambda r: "/files/move" in r.url and asked.append(r.url))
+
+    _start_drag(page, notes)
+    _drag_to(page, *_middle(parts))
+    expect(_drop_label(page, "parts/")).to_be_visible()
+    page.keyboard.press("Escape")
+    expect(_drop_label(page, "parts/")).to_have_count(0)
+    page.mouse.up()
+
+    _row(page, "main.tex").click()
+    editor = page.locator(".cm-content")
+    expect(editor).to_contain_text("Hello.")
+    _start_drag(page, notes)
+    _drag_to(page, *_middle(editor))
+    page.mouse.up()
+    assert editor_text(page) == HELLO
+    expect(_tab(page, "main.tex")).not_to_contain_text("unsaved")
+
+    # Resting on a closed folder opens it, after 0.8 s; then a folder inside it can be the target.
+    expect(parts).to_have_attribute("aria-expanded", "false")
+    _start_drag(page, notes)
+    began = time.monotonic()
+    _drag_to(page, *_middle(parts))
+    expect(parts).to_have_attribute("aria-expanded", "true")
+    assert time.monotonic() - began >= 0.8
+    assert asked == [] and snapshot(project) == before  # nothing so far has moved anything
+    _drag_to(page, *_middle(_row(page, "deep")))
+    expect(_drop_label(page, "parts/deep/")).to_be_visible()
+    page.mouse.up()
+    expect(page.get_by_text("notes.txt moved to parts/deep/.")).to_be_visible()
+    assert set(snapshot(project)) == {"main.tex", "parts/deep/old.txt", "parts/deep/notes.txt"}
+    expect(notes).to_have_attribute("aria-level", "3")  # the tree has been read again: the rows are at rest
+    expect(notes).to_be_focused()
+
+    # Below the last row is the project's top folder.
+    tree, last = page.get_by_role("tree").bounding_box(), _row(page, "main.tex").bounding_box()
+    below = last["y"] + last["height"] + 60
+    assert below < tree["y"] + tree["height"]
+    _start_drag(page, notes)
+    _drag_to(page, tree["x"] + tree["width"] / 2, below)
+    expect(_drop_label(page, "the project's top folder")).to_be_visible()
+    page.mouse.up()
+    expect(page.get_by_text("notes.txt moved to the project's top folder.")).to_be_visible()
+    assert snapshot(project) == before
+
+
+def test_the_drop_label_does_not_block_the_last_rows(studio, edge_factory, tmp_path):
+    project = tmp_path / "long-list"
+    page = _open_with(studio, edge_factory, project, {
+        "main.tex": HELLO, "notes.txt": "Ideas.\n", **{f"data/run-{n:02}.txt": f"{n}\n" for n in range(1, 61)}})
+    _row(page, "data").click()
+    expect(_row(page, "run-60.txt")).to_be_attached()
+    page.get_by_role("tree").evaluate("(t) => { t.scrollTop = t.scrollHeight; }")
+
+    _start_drag(page, _row(page, "run-55.txt"))
+    x, y = _middle(_row(page, "notes.txt"))  # the last row, in the top folder
+    _drag_to(page, x, y)
+    label = _drop_label(page, "the project's top folder")
+    expect(label).to_be_visible()
+    box = label.bounding_box()
+    assert box["x"] < x < box["x"] + box["width"] and box["y"] < y < box["y"] + box["height"], (x, y, box)
+    page.mouse.up()
+    expect(page.get_by_text("run-55.txt moved to the project's top folder.")).to_be_visible()
+    assert (project / "run-55.txt").read_text(encoding="utf-8") == "55\n"
+    assert not (project / "data" / "run-55.txt").exists()
+
+
+# Which dialog and button each mouse click reached, noted before the app sees it.
+_WATCH_CLICKS = """() => {
+  window.__clicks = [];
+  window.addEventListener("click", (e) => {
+    const box = e.target.closest("[role=dialog]");
+    const button = e.target.closest("button")?.innerText;
+    if (box && e.detail) window.__clicks.push([box.querySelector("h2").innerText, button]);
+  }, true);
+}"""
+
+
+def _double_click(page, button, next_dialog) -> list[list[str]]:
+    """Double-click `button`, whose first click brings up another dialog: the second click comes in the same place as
+    soon as that one is there. Returns the dialog and button that each click reached."""
+    x, y = _middle(button)
+    page.evaluate(_WATCH_CLICKS)
+    page.mouse.click(x, y)
+    next_dialog.wait_for()
+    page.mouse.down(click_count=2)
+    page.mouse.up(click_count=2)
+    return page.evaluate("() => window.__clicks")
+
+
+def test_each_clash_needs_its_own_answer(studio, edge_factory, tmp_path):
+    files = {"main.tex": HELLO, "a.tex": "New a.\n", "b.tex": "New b.\n", "parts/a.tex": "Old a.\n",
+             "parts/b.tex": "Old b.\n"}
+    project = tmp_path / "clashes"
+    page = _open_with(studio, edge_factory, project, files)
+    before = snapshot(project)
+    a_clash, b_clash = (page.get_by_role("dialog", name=f"{name} already exists") for name in ("a.tex", "b.tex"))
+    for name in ("a.tex", "b.tex"):
+        _row(page, name).click(modifiers=["Control"])
+
+    # Enter held down in "Move to…" picks the folder and does nothing more, before and after the clash appears.
+    page.keyboard.press("Shift+F10")
+    page.get_by_role("menuitem", name="Move to…").click()
+    page.keyboard.type("parts")
+    page.keyboard.down("Enter")
+    for _ in range(10):
+        page.keyboard.down("Enter")  # of a key that is down: a repeat
+    expect(a_clash).to_be_visible()
+    for _ in range(10):
+        page.keyboard.down("Enter")
+    page.keyboard.up("Enter")
+    expect(a_clash.get_by_role("button", name="Skip", exact=True)).to_be_focused()
+    expect(page.get_by_role("tablist", name="Open files").get_by_role("tab")).to_have_count(0)
+
+    page.wait_for_timeout(GUARD_MS)
+    a_clash.get_by_role("button", name="Cancel", exact=True).click()
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    assert snapshot(project) == before
+
+    # A double click on Replace answers for a.tex only.
+    _drag(page, _row(page, "a.tex"), _row(page, "parts"), "parts/")
+    expect(a_clash).to_be_visible()
+    page.wait_for_timeout(GUARD_MS)
+    clicks = _double_click(page, a_clash.get_by_role("button", name="Replace", exact=True), b_clash)
+    assert clicks == [["a.tex already exists", "Replace"], ["b.tex already exists", "Replace"]]
+    page.wait_for_timeout(GUARD_MS)
+    assert snapshot(project) == before
+    b_clash.get_by_role("button", name="Skip", exact=True).click()
+    expect(page.get_by_text("a.tex moved to parts/.")).to_be_visible()
+    now = {path: (project / path).read_text(encoding="utf-8") for path in snapshot(project)}
+    assert now == {"main.tex": HELLO, "b.tex": "New b.\n", "parts/a.tex": "New a.\n", "parts/b.tex": "Old b.\n"}
+
+
+def test_f2_updates_paths(studio, edge_factory, tmp_path):
+    project = tmp_path / "renames"
+    page = _open_with(studio, edge_factory, project, {
+        "main.tex": ARTICLE.replace("{body}", "\\input{one}"), "one.tex": J9_ONE})
+    _row(page, "one.tex").click()
+    expect(_tab(page, "one.tex")).to_be_visible()
+    _row(page, "one.tex").press("F2")
+    field = page.get_by_role("textbox", name="New name for one.tex")
+    expect(field).to_be_focused()
+    page.keyboard.type("intro")  # over the name only: its ending is not selected
+    expect(field).to_have_value("intro.tex")
+    page.keyboard.press("Enter")
+    dialog = page.get_by_role("dialog", name="Rename one.tex")
+    expect(dialog.get_by_text("\\input{intro}")).to_be_visible()
+    page.wait_for_timeout(GUARD_MS)
+    dialog.get_by_role("button", name="Rename and update", exact=True).click()
+    expect(_row(page, "intro.tex")).to_be_focused()
+    expect(_tab(page, "intro.tex")).to_have_attribute("aria-selected", "true")
+    assert (project / "main.tex").read_text(encoding="utf-8") == ARTICLE.replace("{body}", "\\input{intro}")
+    assert set(snapshot(project)) == {"main.tex", "intro.tex"}
+
+
+def test_unsaved_typing_in_another_window_refuses_a_move(studio, edge_factory, tmp_path):
+    project = tmp_path / "two-windows"
+    page = _open_with(studio, edge_factory, project, {
+        "main.tex": HELLO, "one.tex": J9_ONE, "chapters/two.tex": J9_TWO})
+    before = snapshot(project)
+    other = _second_window(studio, edge_factory, "one.tex")
+    other.route("**/draft", lambda route: route.abort())  # so that only the window itself can tell of the typing
+    other.locator(".cm-line", has_text="Quebec").click()
+    other.keyboard.press("End")
+    other.keyboard.type(" not saved")
+    expect(_tab(other, "one.tex")).to_contain_text("unsaved")
+
+    _drag(page, _row(page, "one.tex"), _row(page, "chapters"), "chapters/")
+    dialog = page.get_by_role("dialog", name="Move one.tex to chapters/")
+    expect(dialog.get_by_role("alert")).to_have_text("Save one.tex first, then move.")
+    expect(dialog.get_by_role("button", name=re.compile("^Move"))).to_have_count(0)
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+    assert snapshot(project) == before
+    assert editor_text(other) == J9_ONE.replace("\n", " not saved\n")
+
+
+# ---------------------------------------------------------------- J10
+
+def test_j10_import_a_zip(studio, edge_factory, tmp_path):
+    location = tmp_path / "imported"
+    location.mkdir()
+    page = edge_factory(studio.url).page
+
+    # One path that leads outside refuses the whole ZIP, and is named.
+    evil = make_zip(tmp_path / "evil.zip", {"main.tex": HELLO, "../evil.tex": "Out.\n"})
+    dialog = choose_zip(page, evil, location)
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(dialog.get_by_role("alert")).to_have_text(
+        "The ZIP holds a path that leads outside its folder or isn't valid.")
+    expect(dialog.get_by_role("list", name="Names in the ZIP").get_by_role("listitem")).to_have_text(["../evil.tex"])
+    assert list(location.iterdir()) == [] and list(tmp_path.rglob("evil.tex")) == []
+    page.keyboard.press("Escape")
+    expect(dialog).to_have_count(0)
+
+    files = {"main.tex": MAIN_WITH_CHAPTER, "chapters/one.tex": J9_ONE,
+             "latexmkrc": "$pdflatex = 'echo';\n"}  # run, it would leave no PDF
+    good = make_zip(tmp_path / "thesis.zip", {f"thesis-main/{path}": text for path, text in files.items()})
+    dialog = choose_zip(page, good, location)
+    expect(dialog.get_by_role("textbox", name="Name")).to_have_value("thesis")
+    dialog.get_by_role("button", name="Import", exact=True).click()
+    expect(page.get_by_role("tree")).to_be_visible(timeout=30_000)
+    expect(page.get_by_role("dialog")).to_have_count(0)
+    expect(page.get_by_role("button", name="Restricted", exact=True)).to_be_visible()
+    expect(page.get_by_text("Restricted project: its latexmkrc isn't run and shell escape is off.")).to_be_visible()
+    _compile(page, "Built at")
+    expect(page.locator("[aria-label='PDF pages'] [data-page='1'] .textLayer")).to_contain_text(
+        "Quebec", timeout=30_000)
+    assert [p.name for p in location.iterdir()] == ["thesis"]  # without the ZIP's own top folder, and nothing left over
+    made = location / "thesis"
+    assert {path: (made / path).read_text(encoding="utf-8") for path in snapshot(made)} == files
+
+
+def test_import_a_taken_name_and_a_zip_without_tex(studio, edge_factory, tmp_path):
+    location = tmp_path / "imported"
+    _write(location / "taken" / "mine.txt", "Mine.\n")
+    page = edge_factory(studio.url).page
+    dialog = choose_zip(page, make_zip(tmp_path / "taken.zip", {"readme.txt": "No TeX here.\n"}), location)
+    submit = dialog.get_by_role("button", name="Import", exact=True)
+    submit.click()
+    name = dialog.get_by_role("textbox", name="Name")
+    expect(name).to_have_attribute("aria-invalid", "true")
+    expect(name).to_be_focused()
+    expect(dialog.get_by_role("alert")).to_contain_text('A folder named "taken" already exists')
+
+    # A double click on Import brings up the question, and doesn't answer it.
+    name.fill("fresh")
+    question = page.get_by_role("dialog", name="This ZIP has no .tex files. Import anyway?")
+    _double_click(page, submit, question)
+    page.wait_for_timeout(GUARD_MS)
+    expect(question.get_by_role("status")).to_have_text("")  # no import is running
+    assert set(snapshot(location)) == {"taken/mine.txt"}
+    question.get_by_role("button", name="Import anyway", exact=True).click()
+    expect(_row(page, "readme.txt")).to_be_visible(timeout=30_000)
+    assert set(snapshot(location)) == {"taken/mine.txt", "fresh/readme.txt"}
+
+
+def test_cancel_while_unpacking_leaves_nothing(studio, edge_factory, tmp_path):
+    location = tmp_path / "imported"
+    page = edge_factory(studio.url).page
+    dialog = import_until_unpacking(page, tmp_path, location)
+    dialog.get_by_role("button", name="Cancel", exact=True).click()
+    expect(dialog).to_have_count(0)
+    wait_until_empty(location)
+    with closing(studio.client()) as c:
+        assert c.get(f"{studio.base}/api/v1/projects").json() == []
+    assert list((studio.data / "imports").iterdir()) == []
