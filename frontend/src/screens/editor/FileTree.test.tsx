@@ -4,7 +4,7 @@ import { userEvent } from "@testing-library/user-event";
 import { events } from "../../api/events";
 import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
-import { mainFile, profile, project } from "../../test/fixtures";
+import { mainFile, profile, project, treeFixture } from "../../test/fixtures";
 import { fakeEvents } from "../../test/socket";
 
 afterEach(() => {
@@ -291,4 +291,178 @@ test("unused files: marks refresh when a main file is added", async () => {
   p = project({ main_files: [mainFile(), mainFile({ id: "r2", rel_path: "slides.tex", profiles: [profile({ id: "pr2" })] })] });
   act(() => FakeSocket.last.onmessage!({ data: JSON.stringify({ type: "projects.changed", ts: "", seq: 1, project_id: "p1", kind: "main_files" }) }));
   await waitFor(() => expect(count()).toBe(before + 1));
+});
+
+const row = (name: RegExp) => screen.getByRole("treeitem", { name });
+const selectedRows = () =>
+  within(screen.getByRole("tree"))
+    .getAllByRole("treeitem", { selected: true })
+    .map((r) => r.dataset.path);
+/** The tree's own count, among the editor's other status regions. */
+const counted = () => screen.getAllByRole("status").map((s) => s.textContent).find((t) => / selected$/.test(t ?? ""));
+
+async function ctrlClick(user: ReturnType<typeof userEvent.setup>, ...names: RegExp[]) {
+  await user.keyboard("{Control>}");
+  for (const name of names) await user.click(await item(name));
+  await user.keyboard("{/Control}");
+}
+
+test("selecting several: Ctrl+click and Shift+click select without opening, a plain click selects one and opens it", async () => {
+  const user = userEvent.setup();
+  const { cmd } = renderEditor();
+  await ctrlClick(user, /^main\.tex/, /^refs\.bib/, /^chapters/);
+  expect(screen.getByRole("tree")).toHaveAttribute("aria-multiselectable", "true");
+  expect(selectedRows()).toEqual(["chapters", "main.tex", "refs.bib"]);
+  expect(row(/^fig\.png/)).toHaveAttribute("aria-selected", "false");
+  expect(counted()).toBe("3 items selected");
+  expect(row(/^chapters/)).toHaveAttribute("aria-expanded", "false");
+  expect(screen.getAllByRole("treeitem").filter((r) => r.tabIndex === 0)).toEqual([row(/^chapters/)]);
+
+  await user.keyboard("{Shift>}");
+  await user.click(row(/^main\.aux/));
+  await user.keyboard("{/Shift}");
+  expect(selectedRows()).toEqual(["chapters", "main.tex", "main.aux"]);
+  expect(cmd.onOpenFile).not.toHaveBeenCalled();
+
+  await user.click(row(/^refs\.bib/));
+  expect(selectedRows()).toEqual(["refs.bib"]);
+  expect(counted()).toBe("1 item selected");
+  expect(cmd.onOpenFile).toHaveBeenCalledExactlyOnceWith("refs.bib");
+});
+
+test("selecting several: by keyboard, with the focus on the row that moved", async () => {
+  const user = userEvent.setup();
+  renderEditor();
+  await item(/^main\.tex/);
+  act(() => row(/^chapters/).focus());
+  await user.keyboard("{ArrowDown}{Shift>}{ArrowDown}{ArrowDown}{/Shift}");
+  expect(selectedRows()).toEqual(["main.tex", "main.aux", "fig.png"]);
+  expect(row(/^fig\.png/)).toHaveFocus();
+  await user.keyboard("{Shift>}{ArrowUp}{/Shift}");
+  expect(selectedRows()).toEqual(["main.tex", "main.aux"]);
+  await user.keyboard("{Control>}{ArrowDown}{ArrowDown}{/Control}");
+  expect(selectedRows()).toEqual(["main.tex", "main.aux"]);
+  expect(row(/^refs\.bib/)).toHaveFocus();
+  expect(row(/^refs\.bib/)).toHaveAttribute("tabindex", "0");
+  await user.keyboard("{Control>} {/Control}");
+  expect(selectedRows()).toEqual(["main.tex", "main.aux", "refs.bib"]);
+  await user.keyboard("{Control>}a{/Control}");
+  expect(selectedRows()).toEqual(["chapters", "main.tex", "main.aux", "fig.png", "refs.bib"]);
+  await user.keyboard("{Escape}");
+  expect(selectedRows()).toEqual(["refs.bib"]);
+  await user.keyboard("{ArrowUp}");
+  expect(selectedRows()).toEqual(["fig.png"]);
+});
+
+test("selecting several: F2 and Enter do nothing, Delete asks for all of them", async () => {
+  const user = userEvent.setup();
+  const { cmd } = renderEditor();
+  await ctrlClick(user, /^main\.tex/, /^refs\.bib/);
+  await user.keyboard("{F2}{Enter}");
+  expect(screen.queryByRole("textbox", { name: /^New name/ })).not.toBeInTheDocument();
+  expect(cmd.onOpenFile).not.toHaveBeenCalled();
+  await user.keyboard("{Delete}");
+  expect(screen.getByRole("dialog", { name: "Delete 2 items?" })).toBeInTheDocument();
+});
+
+test("selecting several: a key on a row outside the selection acts on that row alone", async () => {
+  const user = userEvent.setup();
+  renderEditor();
+  await ctrlClick(user, /^main\.tex/, /^fig\.png/);
+  await user.keyboard("{Control>}{ArrowDown}{/Control}{Delete}");
+  expect(screen.getByRole("dialog", { name: "Delete refs.bib?" })).toBeInTheDocument();
+  expect(row(/^refs\.bib/)).toHaveAttribute("aria-selected", "true");
+  expect(row(/^main\.tex/)).toHaveAttribute("aria-selected", "false");
+});
+
+test("selecting several: a right-click on a selected row keeps them, on another row selects that one", async () => {
+  const user = userEvent.setup();
+  renderEditor();
+  await ctrlClick(user, /^main\.tex/, /^refs\.bib/);
+  fireEvent.contextMenu(row(/^main\.tex/));
+  expect(selectedRows()).toEqual(["main.tex", "refs.bib"]);
+  const disabled = () =>
+    screen
+      .getAllByRole("menuitem")
+      .filter((m) => m.getAttribute("aria-disabled") === "true")
+      .map((m) => m.textContent);
+  expect(disabled()).toEqual(["Open", "Set as main file", "RenameF2", "Show in Explorer"]);
+  await user.keyboard("{Escape}");
+  fireEvent.contextMenu(row(/^fig\.png/));
+  expect(selectedRows()).toEqual(["fig.png"]);
+  expect(disabled()).toEqual([]);
+});
+
+test("selecting several: Delete posts every top item in one request, a folder standing for what is in it", async () => {
+  const user = userEvent.setup();
+  const { api } = renderEditor({ routes: { "POST /projects/p1/file/trash": undefined } });
+  await user.click(await item(/^chapters/));
+  await ctrlClick(user, /^refs\.bib/, /^intro\.tex/, /^fig\.png/);
+  expect(selectedRows()).toEqual(["chapters", "chapters/intro.tex", "fig.png", "refs.bib"]);
+  expect(counted()).toBe("3 items selected");
+  fireEvent.contextMenu(row(/^fig\.png/));
+  await user.click(screen.getByRole("menuitem", { name: /^Delete/ }));
+  const dialog = screen.getByRole("dialog", { name: "Delete 3 items?" });
+  await user.click(within(dialog).getByRole("button", { name: "Move to Recycle Bin" }));
+  await waitFor(() =>
+    expect(api.calls.filter((c) => c.key === "POST /projects/p1/file/trash").map((c) => c.body)).toEqual([
+      { paths: ["chapters", "fig.png", "refs.bib"] },
+    ]),
+  );
+});
+
+test("selecting several: Copy path copies one path per line", async () => {
+  const user = userEvent.setup();
+  renderEditor({ project: project({ path: "C:\\work\\thesis" }) });
+  await ctrlClick(user, /^refs\.bib/, /^main\.tex/);
+  fireEvent.contextMenu(row(/^refs\.bib/));
+  await user.click(screen.getByRole("menuitem", { name: "Copy path" }));
+  expect(await navigator.clipboard.readText()).toBe("C:\\work\\thesis\\main.tex\nC:\\work\\thesis\\refs.bib");
+});
+
+test("selecting several: items hidden by a closed folder or Hide unused aren't counted", async () => {
+  const user = userEvent.setup();
+  renderEditor({ routes: { [DEPS]: deps({ unused: ["refs.bib"] }) } });
+  await screen.findByRole("treeitem", { name: /^refs\.bib, unused/ });
+  await user.click(row(/^chapters/));
+  await ctrlClick(user, /^chapters/, /^intro\.tex/, /^main\.tex/, /^refs\.bib/);
+  expect(counted()).toBe("3 items selected");
+  await user.click(screen.getByRole("button", { name: "File tree options" }));
+  await user.click(screen.getByRole("menuitem", { name: /Hide unused/ }));
+  expect(counted()).toBe("2 items selected");
+  act(() => row(/^chapters/).focus());
+  await user.keyboard("{ArrowLeft}");
+  expect(selectedRows()).toEqual(["main.tex"]);
+  expect(counted()).toBe("1 item selected");
+});
+
+test("selecting several: a moved file stays selected at its new place", async () => {
+  const user = userEvent.setup();
+  const { emit } = fakeEvents();
+  let tree = treeFixture;
+  renderEditor({ routes: { "GET /projects/p1/tree": () => tree } });
+  await ctrlClick(user, /^main\.tex/, /^refs\.bib/);
+  tree = {
+    ...treeFixture,
+    root: { ...treeFixture.root, children: treeFixture.root.children!.map((n) => (n.path === "refs.bib" ? { ...n, name: "library.bib", path: "library.bib" } : n)) },
+  };
+  act(() => {
+    emit("files.moved", { project_id: "p2", moves: [{ from: "main.tex", to: "x.tex" }], edited: [] });
+    emit("files.moved", { project_id: "p1", moves: [{ from: "refs.bib", to: "library.bib" }], edited: [] });
+    emit("file.tree_changed", { project_id: "p1" });
+  });
+  await item(/^library\.bib/);
+  expect(selectedRows()).toEqual(["main.tex", "library.bib"]);
+});
+
+test("selecting several: New file goes to the selected folder, though the focus has moved on", async () => {
+  const user = userEvent.setup();
+  const { api } = renderEditor({ routes: { "POST /projects/p1/file/create": undefined } });
+  await ctrlClick(user, /^chapters/);
+  await user.keyboard("{Control>}{ArrowDown}{/Control}");
+  await user.click(screen.getByRole("button", { name: "New file" }));
+  await user.type(screen.getByRole("textbox", { name: "New file name" }), "notes.tex{Enter}");
+  await waitFor(() =>
+    expect(api.calls.find((c) => c.key === "POST /projects/p1/file/create")?.body).toEqual({ path: "chapters/notes.tex", kind: "file" }),
+  );
 });

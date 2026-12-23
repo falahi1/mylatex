@@ -28,6 +28,7 @@ import { useProjects } from "../../stores/projects";
 import { notify } from "../Notices";
 import { useAddFiles } from "./AddFiles";
 import styles from "./FileTree.module.css";
+import { topItems, useTreeSelection } from "./useTreeSelection";
 
 interface FileTreeProps {
   project: ProjectOut;
@@ -87,10 +88,9 @@ const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ?
 
 export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOpenFile }: FileTreeProps) {
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
-  const [selected, setSelected] = useState<string | null>(null);
   const [adding, setAdding] = useState<{ kind: "file" | "folder"; parent: string } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<TreeNode | null>(null);
+  const [deleting, setDeleting] = useState<TreeNode[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -145,7 +145,16 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   walk(tree?.root.children ?? [], 0);
 
   const nodeRows = rows.filter((r): r is { node: TreeNode; depth: number } => "node" in r);
-  const tabbable = nodeRows.find((r) => r.node.path === selected)?.node.path ?? nodeRows[0]?.node.path;
+  const sel = useTreeSelection(nodeRows.map((r) => r.node.path));
+  const several = sel.selected.size > 1;
+  const top = new Set(topItems(sel.selected));
+  const tabbable = sel.focused ?? [...sel.selected][0] ?? nodeRows[0]?.node.path;
+
+  const { rename: follow } = sel;
+  useEffect(
+    () => events.subscribe("files.moved", (e) => e.project_id === project.id && e.moves.forEach((m) => follow(m.from, m.to))),
+    [project.id],
+  );
 
   async function attempt(work: Promise<unknown>) {
     setError(null);
@@ -167,24 +176,44 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     });
   }
 
-  function focusRow(path: string | undefined) {
-    if (path === undefined) return;
-    setSelected(path);
-    list.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`)?.focus();
+  function focusRow(path: string | undefined, select: (path: string) => void = sel.one) {
+    const row = path !== undefined && list.current?.querySelector<HTMLElement>(`[data-path="${CSS.escape(path)}"]`);
+    if (!row) return;
+    select(path);
+    row.focus();
+  }
+
+  /** Up and Down: Shift extends the selection, Ctrl moves only the focus. */
+  function step(e: KeyboardEvent, from: number, delta: 1 | -1) {
+    const path = nodeRows[Math.max(0, Math.min(nodeRows.length - 1, from + delta))]?.node.path;
+    if (e.shiftKey) focusRow(path, () => sel.extend(delta));
+    else if (e.ctrlKey) focusRow(path, () => sel.moveFocus(delta));
+    else focusRow(path);
+  }
+
+  /** A command on a row is for the whole selection when the row is in it; otherwise the row is selected first. */
+  function selectFor(path: string) {
+    if (!sel.selected.has(path)) sel.one(path);
+  }
+  const forSeveral = (path: string) => several && sel.selected.has(path);
+
+  function askDelete(node: TreeNode) {
+    selectFor(node.path);
+    setDeleting(forSeveral(node.path) ? nodeRows.flatMap((r) => (top.has(r.node.path) ? r.node : [])) : [node]);
   }
 
   function startAdding(kind: "file" | "folder") {
-    const sel = nodeRows.find((r) => r.node.path === selected)?.node;
-    const parent = !sel ? "" : sel.kind === "dir" ? sel.path : parentOf(sel.path);
+    const parent = selectedFolder();
     if (parent) toggle(parent, true);
     setError(null);
     setAdding({ kind, parent });
   }
 
-  /** Where Add files goes: the selected folder (or the folder of the selected file), else the project root. */
+  /** Where new and added files go: the selected folder (or the folder of the selected file), else the project root. With several selected, or none, the row in focus counts. */
   function selectedFolder() {
-    const sel = nodeRows.find((r) => r.node.path === selected)?.node;
-    return !sel ? "" : sel.kind === "dir" ? sel.path : parentOf(sel.path);
+    const path = several ? sel.focused : ([...sel.selected][0] ?? sel.focused);
+    const node = nodeRows.find((r) => r.node.path === path)?.node;
+    return !node ? "" : node.kind === "dir" ? node.path : parentOf(node.path);
   }
 
   /** The folder a drop at `target` lands in: a folder row, the folder of a file row, else the root. */
@@ -243,31 +272,36 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     await reload();
   }
 
-  async function trash(node: TreeNode) {
+  async function trash(nodes: TreeNode[]) {
     setDeleting(null);
-    const ok = await attempt(api.post(`/projects/${project.id}/file/trash`, { paths: [node.path] }));
+    const ok = await attempt(api.post(`/projects/${project.id}/file/trash`, { paths: nodes.map((n) => n.path) }));
     if (ok) await reload();
   }
 
   function menuItems(node: TreeNode): MenuItem[] {
     const isFile = node.kind === "file";
-    const absolute = `${project.path}\\${node.path.replaceAll("/", "\\")}`;
+    const disabled = forSeveral(node.path);
+    const absolute = (path: string) => `${project.path}\\${path.replaceAll("/", "\\")}`;
     return [
-      { label: "Open", onSelect: () => (isFile ? onOpenFile(node.path) : toggle(node.path)) },
+      { label: "Open", disabled, onSelect: () => (isFile ? onOpenFile(node.path) : toggle(node.path)) },
       ...(isFile && node.name.toLowerCase().endsWith(".tex")
         ? [
             {
               label: "Set as main file",
+              disabled,
               onSelect: () => void attempt(useProjects.getState().patchProject(project.id, { default_root: node.path })),
             },
           ]
         : []),
-      { label: "Rename", kbd: "F2", onSelect: () => setRenaming(node.path) },
-      { label: "Delete", kbd: "Del", danger: true, onSelect: () => setDeleting(node) },
+      { label: "Rename", kbd: "F2", disabled, onSelect: () => setRenaming(node.path) },
+      { label: "Delete", kbd: "Del", danger: true, onSelect: () => askDelete(node) },
       "separator",
-      { label: "Copy path", onSelect: () => void attempt(navigator.clipboard.writeText(absolute)) },
+      {
+        label: "Copy path",
+        onSelect: () => void attempt(navigator.clipboard.writeText((disabled ? [...top] : [node.path]).map(absolute).join("\n"))),
+      },
       // The backend reveals the project folder; there is no route that selects a single file.
-      { label: "Show in Explorer", onSelect: () => void attempt(useProjects.getState().reveal(project.id)) },
+      { label: "Show in Explorer", disabled, onSelect: () => void attempt(useProjects.getState().reveal(project.id)) },
     ];
   }
 
@@ -278,10 +312,10 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
     let handled = true;
     switch (e.key) {
       case "ArrowDown":
-        focusRow(nodeRows[Math.min(nodeRows.length - 1, i + 1)]?.node.path);
+        step(e, i, 1);
         break;
       case "ArrowUp":
-        focusRow(nodeRows[Math.max(0, i - 1)]?.node.path);
+        step(e, i, -1);
         break;
       case "Home":
         focusRow(nodeRows[0]?.node.path);
@@ -299,14 +333,31 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         else if (node.path.includes("/")) focusRow(parentOf(node.path));
         break;
       case "Enter":
+        if (forSeveral(node.path)) break;
+        selectFor(node.path);
         if (node.kind === "dir") toggle(node.path);
         else if (node.kind === "file") onOpenFile(node.path);
         break;
       case "F2":
+        if (forSeveral(node.path)) break;
+        selectFor(node.path);
         setRenaming(node.path);
         break;
       case "Delete":
-        setDeleting(node);
+        askDelete(node);
+        break;
+      case " ":
+        if (e.ctrlKey) sel.toggleFocused();
+        else handled = false;
+        break;
+      case "a":
+      case "A":
+        if (e.ctrlKey && !e.shiftKey && !e.altKey) sel.all();
+        else handled = false;
+        break;
+      case "Escape":
+        if (several) sel.one(node.path);
+        else handled = false;
         break;
       case "ContextMenu":
         e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
@@ -324,7 +375,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   function onClick(e: MouseEvent<HTMLDivElement>, node: TreeNode) {
     // Clicks inside the row's menu bubble through the React tree; only clicks on the row itself count.
     if (!e.currentTarget.contains(e.target as Node) || (e.target as HTMLElement).closest("button, input")) return;
-    setSelected(node.path);
+    sel.pick(node.path, { ctrl: e.ctrlKey, shift: e.shiftKey });
+    if (e.ctrlKey || e.shiftKey) return;
     if (node.kind === "dir") toggle(node.path);
     else if (node.kind === "file") onOpenFile(node.path);
   }
@@ -372,19 +424,18 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
         role="treeitem"
         aria-label={name}
         aria-level={depth + 1}
-        aria-selected={selected === node.path}
+        aria-selected={sel.selected.has(node.path)}
         aria-expanded={isDir ? expanded : undefined}
         data-path={node.path}
         tabIndex={node.path === tabbable ? 0 : -1}
         title={leftover ? LEFTOVER_TIP : unused && deps ? unusedTip(deps, isDir) : undefined}
-        className={`${styles.row} ${selected === node.path ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${unused ? styles.unused : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
+        className={`${styles.row} ${sel.selected.has(node.path) ? styles.selected : ""} ${leftover ? styles.leftover : ""} ${unused ? styles.unused : ""} ${isDir && dropTarget === node.path ? styles.dropTarget : ""}`}
         style={{ paddingLeft: 8 + depth * 16 }}
         onClick={(e) => onClick(e, node)}
-        onFocus={(e) => e.target === e.currentTarget && setSelected(node.path)}
+        onFocus={(e) => e.target === e.currentTarget && sel.focus(node.path)}
         onKeyDown={(e) => onKeyDown(e, node)}
         onContextMenu={(e) => {
           e.preventDefault();
-          setSelected(node.path);
           e.currentTarget.querySelector<HTMLElement>('[aria-haspopup="menu"]')?.click();
         }}
       >
@@ -426,7 +477,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           </>
         )}
         <span className={styles.menu}>
-          <Menu label={`Actions for ${node.name}`} items={menuItems(node)} triggerTabIndex={-1} />
+          <Menu label={`Actions for ${node.name}`} items={menuItems(node)} triggerTabIndex={-1} onOpen={() => selectFor(node.path)} />
         </span>
       </div>
     );
@@ -481,6 +532,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           ref={list}
           role="tree"
           aria-label="Project files"
+          aria-multiselectable="true"
           className={`${styles.list} ${dropTarget === "" ? styles.dropTarget : ""}`}
           onDragOver={onDragOver}
           onDragLeave={(e) => !e.currentTarget.contains(e.relatedTarget as Node | null) && setDropTarget(null)}
@@ -490,10 +542,13 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           {tree.root.children?.length === 0 && !adding && <p className={styles.note}>This folder is empty.</p>}
         </div>
       )}
+      <p className={styles.srOnly} role="status">
+        {top.size > 0 && `${top.size} ${top.size === 1 ? "item" : "items"} selected`}
+      </p>
       {tree?.truncated && <p className={styles.note}>Only the first files are shown: the folder is very large.</p>}
       {add.dialog}
       <Dialog
-        title={deleting ? `Delete ${deleting.name}?` : "Delete"}
+        title={deleting ? `Delete ${deleting.length === 1 ? deleting[0].name : `${deleting.length} items`}?` : "Delete"}
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         initialFocus={cancel}
@@ -508,9 +563,11 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
           </>
         }
       >
-        {deleting?.kind === "dir"
-          ? "The folder and everything in it go to the Recycle Bin. You can restore them from there."
-          : "The file goes to the Recycle Bin. You can restore it from there."}
+        {deleting && deleting.length > 1
+          ? `The items${deleting.some((n) => n.kind === "dir") ? ", and everything in the folders," : ""} go to the Recycle Bin. You can restore them from there.`
+          : deleting?.[0].kind === "dir"
+            ? "The folder and everything in it go to the Recycle Bin. You can restore them from there."
+            : "The file goes to the Recycle Bin. You can restore it from there."}
       </Dialog>
     </div>
   );

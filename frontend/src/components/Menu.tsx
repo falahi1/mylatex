@@ -6,7 +6,17 @@ import styles from "./Menu.module.css";
 
 export type MenuItem =
   /** indent: a row under a heading or a parent row; it keeps an icon's room, so checked and unchecked rows line up. */
-  | { label: string; icon?: LucideIcon; onSelect: () => void; danger?: boolean; hint?: string; kbd?: string; indent?: boolean }
+  | {
+      label: string;
+      icon?: LucideIcon;
+      onSelect: () => void;
+      danger?: boolean;
+      hint?: string;
+      kbd?: string;
+      indent?: boolean;
+      /** The arrow keys still reach it, but it can't be chosen. */
+      disabled?: boolean;
+    }
   /** A label over the rows that follow; it can't be chosen. */
   | { heading: string }
   | "separator";
@@ -153,8 +163,10 @@ export function Menu({ items, label, triggerContent, triggerClassName, align = "
                   type="button"
                   role="menuitem"
                   tabIndex={-1}
+                  aria-disabled={item.disabled || undefined}
                   className={[styles.item, item.danger && styles.danger, item.indent && styles.indent].filter(Boolean).join(" ")}
                   onClick={() => {
+                    if (item.disabled) return;
                     close(true);
                     item.onSelect();
                   }}

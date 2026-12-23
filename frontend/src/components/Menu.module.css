@@ -61,6 +61,9 @@
 .item:hover,
 .item:focus-visible { background: var(--bg-hover); }
 .item:focus-visible { outline-offset: -2px; }
+.item[aria-disabled="true"] { cursor: not-allowed; }
+.item[aria-disabled="true"]:hover:not(:focus-visible) { background: transparent; }
+.item[aria-disabled="true"] > * { opacity: 0.5; }
 .itemLabel { flex: 1; }
 .hint { color: var(--text-secondary); font-size: 11px; }
 .danger { color: var(--error); }

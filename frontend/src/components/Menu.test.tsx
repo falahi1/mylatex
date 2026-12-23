@@ -86,3 +86,18 @@ test("menu: the open menu is limited to the window's height and scrolls", async 
   expect(scroll.mock.contexts).toContain(two);
   Reflect.deleteProperty(HTMLElement.prototype, "scrollIntoView");
 });
+
+test("menu: a disabled item can be reached but not chosen", async () => {
+  const user = userEvent.setup();
+  const one = vi.fn();
+  render(<Menu label="Actions" items={[{ label: "One", disabled: true, onSelect: one }, { label: "Two", onSelect: () => {} }]} />);
+  await user.click(screen.getByRole("button", { name: "Actions" }));
+  const item = screen.getByRole("menuitem", { name: "One" });
+  expect(item).toHaveAttribute("aria-disabled", "true");
+  expect(screen.getByRole("menuitem", { name: "Two" })).not.toHaveAttribute("aria-disabled");
+  expect(item).toHaveFocus();
+  await user.keyboard("{Enter}");
+  await user.click(item);
+  expect(one).not.toHaveBeenCalled();
+  expect(screen.getByRole("menu")).toBeInTheDocument();
+});
