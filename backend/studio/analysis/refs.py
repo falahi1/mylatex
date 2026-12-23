@@ -17,9 +17,11 @@ RefKind = Literal["input", "include", "subfile", "graphics", "graphicspath", "bi
 MAX_COMMAND = 4096  # characters from the backslash to the closing brace; bounds the work on a hostile line
 MAX_MAGIC_LINE = 1024
 STYLE_SUFFIXES = (".sty", ".cls", ".tikz", ".pgf")
+PACKAGE_SUFFIXES = (".sty", ".cls")  # loaded by name, so taken to be used by every main file
 SPECIAL = "%#$&~^{}"
 
-_GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{\s*((?:\{[^{}]*\}\s*)*)\}")
+# Group 1: a list of plain folders. Group 2: the start of one that has braces inside a name, `{{\dir{}/}}`.
+_GRAPHICSPATH_RE = re.compile(r"\\graphicspath\s*\{\s*(?:((?:\{[^{}]*\}\s*)*)\}|(\{[^}]*))")
 _COMMANDS: dict[str, tuple[RefKind, re.Pattern[str]]] = {
     "input": ("input", INPUT_RE),
     "include": ("include", INPUT_RE),
@@ -76,7 +78,7 @@ class Unfixable:
 class PathPlan:
     edits: tuple[Edit, ...]
     unfixable: tuple[Unfixable, ...]
-    macro_paths: int  # names that hold a macro or a parameter, so could not be checked
+    macro_paths: int  # names not checked: they hold a macro, a parameter, quotes or braces
 
 
 # ---- Finding references -----------------------------------------------------------------------
@@ -87,7 +89,9 @@ def _blank_comments(text: str) -> str:
 
 def _names(kind: RefKind, m: re.Match[str]) -> Iterable[tuple[str, int]]:
     """Each name in the command's argument with its position, spaces around it left out."""
-    if kind == "graphicspath":
+    if m.lastindex == 2:
+        parts = [(m[2], m.start(2))]
+    elif kind == "graphicspath":
         parts = [(p[1], m.start(1) + p.start(1)) for p in re.finditer(r"\{([^{}]*)\}", m[1])]
     elif kind == "bibliography":
         parts, at = [], m.start(1)
@@ -124,7 +128,7 @@ def find_refs(text: str) -> list[Ref]:
             continue
         kind, pattern = _COMMANDS[command[1]]
         if m := pattern.match(blanked, at, limit):
-            argument = range(m.start(1), m.end())
+            argument = range(m.start(m.lastindex), m.end())
             found.update({start: (kind, name) for name, start in _names(kind, m)})
     refs, line, counted = [], 1, 0
     for at, (kind, name) in sorted(found.items()):
@@ -183,7 +187,7 @@ class _Hit:
 class _Context:
     before: _View
     after: _View
-    reached: list[str] = field(default_factory=list)  # files whose \graphicspath applies
+    with_folders: list[str] = field(default_factory=list)  # files whose \graphicspath applies
 
 
 def _tree(files: Iterable[str], folders: Iterable[str] = ()) -> _Tree:
@@ -227,20 +231,25 @@ def _lookup(view: _View, kind: RefKind, name: str) -> _Hit | None:
 
 # ---- Planning ---------------------------------------------------------------------------------
 
-def _has_macro(ref: Ref) -> bool:
-    return ref.kind != "magic_root" and ("\\" in ref.name or "#" in ref.name)
+def _uncheckable(ref: Ref) -> bool:
+    """The name holds a macro, a parameter, quotes or braces, so which file it finds is not known."""
+    return '"' in ref.name or (ref.kind != "magic_root" and any(c in ref.name for c in "\\#{"))
 
 
-def _reach(main: str, view: _View, refs: dict[str, list[Ref]], by_key: dict[str, str]) -> list[str]:
-    r"""The main file and every file it names with `\input`, `\include` or `\subfile`, to any depth."""
-    reached = {main: None}
-    waiting = [main]
+def _reach(main: str, packages: list[str], view: _View, refs: dict[str, list[Ref]],
+           by_key: dict[str, str]) -> list[str]:
+    r"""The main file, the packages, and all they name with `\input`, `\include` or `\subfile`, to any depth."""
+    reached: dict[str, None] = {}
+    waiting = [*packages, main]
     while waiting:
-        for ref in refs[waiting.pop()]:
+        here = waiting.pop()
+        if here in reached:
+            continue
+        reached[here] = None
+        for ref in refs[here]:
             if ref.kind in ("input", "include", "subfile") and (hit := _lookup(view, ref.kind, ref.name)):
                 path = by_key.get(hit.path.casefold())
                 if path is not None and path not in reached:
-                    reached[path] = None
                     waiting.append(path)
     return list(reached)
 
@@ -308,16 +317,19 @@ def _plan_ref(ref: Ref, path: str, encoding: str, contexts: list[_Context], move
 
 def _contexts(refs: dict[str, list[Ref]], mains: list[str], before: _Tree, after: _Tree,
               moves: dict[str, str]) -> dict[str, list[_Context]]:
-    """For each source, the main files that reach it; a file none reaches is looked up from its own folder."""
+    """For each source, the main files that reach it; a file none reaches is looked up from its own folder.
+    Every main file is taken to load every .sty and .cls file, and their image folders count for every source."""
     by_key = {path.casefold(): path for path in refs}
     used_by: dict[str, list[_Context]] = {path: [] for path in refs}
+    packages = [path for path in refs if path.lower().endswith(PACKAGE_SUFFIXES)]
 
     def add(start: str, from_main: bool) -> None:
         old = _View(before, posixpath.dirname(start), from_main)
-        reached = _reach(start, old, refs, by_key) if from_main else [start]
+        reached = _reach(start, packages, old, refs, by_key) if from_main else [start]
+        with_folders = list(dict.fromkeys([*reached, *packages]))
         old = replace(old, graphicspath=tuple(dict.fromkeys(
-            ref.name for path in reached for ref in refs[path] if ref.kind == "graphicspath")))
-        context = _Context(old, _View(after, posixpath.dirname(_moved(start, moves)), from_main), reached)
+            ref.name for path in with_folders for ref in refs[path] if ref.kind == "graphicspath")))
+        context = _Context(old, _View(after, posixpath.dirname(_moved(start, moves)), from_main), with_folders)
         for path in reached:
             used_by[path].append(context)
 
@@ -339,7 +351,7 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
     after = _tree((_moved(f, move_map) for f in files if f.casefold() not in gone),
                   (_moved(d, move_map) for d in before.folders.values()))  # a folder left empty still exists
     every = {path: find_refs(sources[path].text) for path in sorted(sources)}
-    refs = {path: [ref for ref in found if not _has_macro(ref)] for path, found in every.items()}
+    refs = {path: [ref for ref in found if not _uncheckable(ref)] for path, found in every.items()}
     contexts = _contexts(refs, mains, before, after, move_map)
 
     results: dict[tuple[str, int], tuple[str | None, str | None]] = {}
@@ -359,7 +371,7 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
     for context in {id(c): c for used_by in contexts.values() for c in used_by}.values():
         context.after = replace(context.after, graphicspath=tuple(dict.fromkeys(
             results[path, ref.start][0] or ref.name
-            for path in context.reached for ref in refs[path] if ref.kind == "graphicspath")))
+            for path in context.with_folders for ref in refs[path] if ref.kind == "graphicspath")))
     for path, found in refs.items():
         for ref in found:
             if ref.kind != "graphicspath":

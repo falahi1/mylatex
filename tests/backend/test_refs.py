@@ -254,6 +254,54 @@ def test_macro_names_are_counted_not_guessed():
     assert got.macro_paths == 2 and got.edits == () and got.unfixable == ()
 
 
+@pytest.mark.parametrize("src", [
+    r'\includegraphics{"plot"}', r'\includegraphics{"plot".png}', r"\includegraphics{{plot}.png}",
+    r'\input{"plot"}', r'\graphicspath{{"fig/"}}', r"\graphicspath{{{fig}/}}", r"\graphicspath{{\dir{}/}}",
+    '% !TEX root = "plot.tex"'])
+def test_quoted_and_braced_names_are_counted_not_updated(src):
+    got = plan({"main.tex": src}, [("plot.png", "a/plot.png"), ("plot.tex", "a/plot.tex"), ("fig", "img")],
+               ["plot.png", "plot.tex", "fig/b.png"])
+    assert got.macro_paths == 1 and got.edits == () and got.unfixable == ()
+
+
+def test_braced_graphicspath_list_is_still_read_as_folders():
+    got = plan({"main.tex": r"\graphicspath{ {a/} {b/} }"}, [("a", "x/a"), ("b", "x/b")], ["a/1.png", "b/2.png"])
+    assert [e.new_name for e in got.edits] == ["x/a/", "x/b/"] and got.macro_paths == 0
+
+
+@pytest.mark.parametrize("style", ["t.cls", "styles/t.sty"])
+@pytest.mark.parametrize("folder", ["", "src/"])
+def test_image_moved_out_of_a_folder_named_in_a_style_file(style, folder):
+    texts = {f"{folder}main.tex": r"\input{one}", f"{folder}one.tex": r"\includegraphics{plot}",
+             style: r"\graphicspath{{figures/}}"}
+    images = [f"{folder}figures/plot.png", f"{folder}figures/b.png"]
+    assert outcome(texts, [(images[0], f"{folder}old/plot.png")], images, mains=[f"{folder}main.tex"]) == (
+        {(f"{folder}one.tex", "plot"): "old/plot"}, [])
+
+
+@pytest.mark.parametrize("style", ["t.cls", "styles/t.sty"])
+@pytest.mark.parametrize("folder", ["", "src/"])
+def test_folder_named_in_a_style_file_moves(style, folder):
+    texts = {f"{folder}main.tex": r"\includegraphics{plot}", style: r"\graphicspath{{figures/}}"}
+    got = plan(texts, [(f"{folder}figures", f"{folder}assets/figures")], [f"{folder}figures/plot.png"],
+               mains=[f"{folder}main.tex"])
+    assert [(e.path, e.new_name) for e in got.edits] == [(f"{folder}main.tex", "assets/figures/plot")]
+    assert [(u.path, u.text) for u in got.unfixable] == [(style, r"\graphicspath{{figures/}}")]
+
+
+def test_style_file_names_are_looked_up_from_the_main_file():
+    texts = {"src/main.tex": "", "t.cls": r"\includegraphics{logo}"}
+    got = plan(texts, [("src/logo.pdf", "src/img/logo.pdf")], ["src/logo.pdf"], mains=["src/main.tex"])
+    assert got.edits == () and [u.path for u in got.unfixable] == ["t.cls"]
+
+
+def test_style_file_folder_counts_for_a_file_no_main_reaches():
+    texts = {"main.tex": r"\input{\dir/one}", "ch/one.tex": r"\includegraphics{plot}",
+             "t.cls": r"\graphicspath{{figures/}}"}
+    assert outcome(texts, [("figures/plot.png", "old/plot.png")], ["figures/plot.png"]) == (
+        {("ch/one.tex", "plot"): "old/plot"}, [])
+
+
 def test_reference_five_inputs_deep_is_updated():
     # From its own folder the last file finds nothing: only following the inputs from src/main.tex does.
     texts = {"src/main.tex": r"\input{c/1}", **{f"src/c/{i}.tex": rf"\input{{c/{i + 1}}}" for i in range(1, 5)},
