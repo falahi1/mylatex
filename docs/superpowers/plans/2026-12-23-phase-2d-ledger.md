@@ -5,7 +5,7 @@ Branch `worktree-phase-2d-files`, base `3f8ec25`.
 
 Phase 2d adds two things. One or many files are moved in the file tree, by drag or with **Move to…** from the keyboard; the lines that name them are shown first and updated on the user's yes, and everything the app keeps about a file (open tabs in every window, history, drafts, pending agent changes, main file and profiles) follows it. Rename works the same way. **Import ZIP…** on the project list checks a ZIP before any of its content is written and opens it as a new Restricted project; a ZIP that breaks a rule is refused as a whole.
 
-Status: built on the branch, not merged. 11 tasks; Tasks 1 to 10 each ended with a clean review (fix rounds: four for Task 1, one each for Tasks 2 to 7 and 10, none for Tasks 8 and 9). Task 11's review was clean too, with seven minor findings. The whole-branch review of `3f8ec25..15d1335` said "ready with fixes": nothing critical, three important and seven minor findings, and no way found to lose the user's work (249 moves with 288 saves at the same time; the app killed at two points of a move). One fix wave followed (below). Counts on the final code: frontend 823 passed (61 files, 2 min 3 s), build clean; `test_journeys.py` in the browser 16 passed, 1 deselected (J3) in 3 min 37 s; `-m tex tests/backend/test_move_real.py` 18 passed (2 min 50 s); fast set 3036 passed, 2 skipped (657 + 605 + 685 + 1089 in four parallel parts, about 5 min); no failure and nothing run twice. The other browser tests and the build integration tests were last run in Task 11. Counts on the tree of Task 11: frontend 819 passed (61 files, 2 min 4 s), build clean; browser 58 passed, 1 deselected (the opt-in J3) in 14 min 20 s (typing lost when killed: browser 4.7 s, both 4.7 s, backend 0.0 s, limit 6.0 s); `-m tex tests/backend/test_move_real.py tests/backend/test_build_integration.py` 98 passed (11 min 52 s); fast set 2922 passed, 2 skipped (867 + 627 + 585 + 843 in four parallel parts, 6 min 17 s).
+Status: built on the branch, not merged. 11 tasks; Tasks 1 to 10 each ended with a clean review (fix rounds: four for Task 1, one each for Tasks 2 to 7 and 10, none for Tasks 8 and 9). Task 11's review was clean too, with seven minor findings. The whole-branch review of `3f8ec25..15d1335` said "ready with fixes": nothing critical, three important and seven minor findings, and no way found to lose the user's work (249 moves with 288 saves at the same time; the app killed at two points of a move). One fix wave followed (below); its re-review said "ready to merge", with minor findings only. Counts on the final code: frontend 823 passed (61 files, 2 min 3 s), build clean; `test_journeys.py` in the browser 16 passed, 1 deselected (J3) in 3 min 37 s; `-m tex tests/backend/test_move_real.py` 18 passed (2 min 50 s); fast set 3036 passed, 2 skipped (657 + 605 + 685 + 1089 in four parallel parts, about 5 min); no failure and nothing run twice. The whole browser set (58 passed, J3 deselected, 14 min 34 s) and `-m tex` for `test_build_integration.py` and `test_move_real.py` (98 passed, 11 min 32 s) were run again on the final code. Counts on the tree of Task 11: frontend 819 passed (61 files, 2 min 4 s), build clean; browser 58 passed, 1 deselected (the opt-in J3) in 14 min 20 s (typing lost when killed: browser 4.7 s, both 4.7 s, backend 0.0 s, limit 6.0 s); `-m tex tests/backend/test_move_real.py tests/backend/test_build_integration.py` 98 passed (11 min 52 s); fast set 2922 passed, 2 skipped (867 + 627 + 585 + 843 in four parallel parts, 6 min 17 s).
 
 ## Open decisions for the user
 
@@ -98,7 +98,7 @@ Made by the controller, with the cost if wrong:
 49. The four minor findings of Task 10's review were fixed at once, as they decide whether the dialog tells the truth after a late cancel. Cost: one short round.
 50. A line that names a moved file outside the known commands is mentioned with file and line, not called broken and not edited, as a name in running text may be no reference at all. The design was amended. Cost: now and then a mention that wasn't needed.
 51. Paths in `refs.py` are compared as Windows does (`os.path.normcase`), as in `move.py`, not with `casefold`, which takes `straße` and `strasse` for one name. Cost: none.
-52. Text in `verbatim`, `lstlisting`, `minted`, `\verb` and the like is skipped, for edits and for mentions: an example isn't a reference. The design was amended. Cost: none known.
+52. Text in `verbatim`, `lstlisting`, `minted`, `\verb` and the like is skipped, for edits and for mentions: an example isn't a reference. The design was amended. Cost: in rare layouts a real reference is hidden too (see the fix wave's minors).
 53. The minor findings of the whole-branch review and of Task 11's review went into the one fix wave, except that builds wait while a move is being planned, which stays. Cost: a larger wave.
 54. `move.py` isn't split now, which settles Ruling 30. Decisions 1 and 3 are the user's: the first is outside the design, the second older than this phase.
 
@@ -109,7 +109,7 @@ Made by the controller, with the cost if wrong:
 - An agent's edit whose file moves while a window applies it is recorded at the file's new place, so Undo finds it: its row is there (as an undone one) while the window is asked, and the move's own transaction updates it.
 - `\input` inside `\verb`, `verbatim` and listings is no longer updated. A `%` inside `\verb` no longer hides the rest of its line from a move.
 - A replaced image arrives in the Recycle Bin as `.plot.png.<12 digits>.studio-old`; under the short name only where the long one would pass 259 characters.
-- A session file that is busy is tried again, and one that stays busy no longer stops the move: the tabs stored in it then keep their old paths.
+- A session file that is busy is tried again, and one that can't be read no longer stops the move: the tabs stored in it then keep their old paths. One that can be read but not written (another program holds it open) still fails the move, which is undone.
 - A file that vanishes while it is read is "not found", not an internal error (older than this phase).
 - Entering a project from the project list reads the session again, so tabs of files that another window moved come back.
 - An interrupted rename or edit is no longer counted as done when a move is undone, and an interrupt in one step of the undoing doesn't stop the others.
@@ -189,6 +189,11 @@ Whole-branch review
 Fix wave
 - A mention gives the file's path before the move, as the other lists in the notice do.
 - `loaded` in the session store is used by its tests only.
+- Skipping shown text can hide a real `\input` from a move, with nothing said: after `\Verb|\begin{verbatim}|` or a short `|\begin{verbatim}|` when a real `verbatim` follows later, and in a `comment` environment the project makes with `\def` or `\newtcolorbox`.
+- A main file moved away from its data: image paths are updated, but `\addplot table {data/x.dat}` is neither edited nor mentioned, since the data file itself didn't move. A second name on a line that is already listed isn't mentioned either.
+- A name without its extension or in TeX's escaped form (`my\_data.dat`) isn't mentioned.
+- If saving the session fails, entering a project again can bring back older tabs; drafts are not affected.
+- If the app is killed while a window is asked for an agent's edit, an `undone` row without text stays in the database; nothing shows it. The live event for such an edit can carry the old path; the record is right.
 
 Seen by the implementers, not decided
 - The notice after a move lists every unread or cloud-only file and can get tall.
