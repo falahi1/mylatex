@@ -1,3 +1,6 @@
+import posixpath
+import random
+import re
 import time
 
 import pytest
@@ -242,6 +245,119 @@ def test_includeonly_is_unfixable_when_its_includes_differ():
     edits, reasons = outcome(texts, [("src/ch", "src/p")], ["src/ch/one.tex"], mains=["src/main.tex"])
     assert edits == {("src/parts.tex", "ch/one"): "p/one"}
     assert len(reasons) == 1 and "different" in reasons[0]
+
+
+TWO_MAINS = ["src/main.tex", "other.tex"]
+
+
+def test_includeonly_follows_an_include_that_only_another_main_is_seen_to_reach():
+    texts = {"src/main.tex": r"\includeonly{ch/one}\input ../parts", "other.tex": r"\input{parts}",
+             "parts.tex": r"\include{ch/one}"}
+    assert outcome(texts, [("ch/one.tex", "src/p/one.tex")], ["ch/one.tex"], mains=TWO_MAINS) == (
+        {("src/main.tex", "ch/one"): "src/p/one", ("parts.tex", "ch/one"): "src/p/one"}, [])
+
+
+def test_includeonly_that_needs_no_edit_is_listed_when_its_include_changes():
+    texts = {"src/main.tex": r"\includeonly{ch/one}\input ../parts", "other.tex": r"\input{parts}",
+             "parts.tex": r"\include{ch/one}"}
+    got = plan(texts, [("ch", "p")], ["ch/one.tex", "src/ch/one.tex"], mains=TWO_MAINS)
+    assert [(e.path, e.new_name) for e in got.edits] == [("parts.tex", "p/one")]
+    assert [u.path for u in got.unfixable] == ["src/main.tex"]
+
+
+def test_includeonly_in_a_file_a_main_may_load_unseen_is_listed_when_the_includes_differ():
+    texts = {"pre.tex": r"\includeonly{ch/one}", "other.tex": r"\input{pre}\include{ch/one}",
+             "src/main.tex": r"\input ../pre \include{ch/one}"}
+    got = plan(texts, [("ch/one.tex", "src/p/one.tex")], ["ch/one.tex"], mains=TWO_MAINS)
+    assert [(e.path, e.new_name) for e in got.edits] == [("other.tex", "src/p/one"), ("src/main.tex", "p/one")]
+    assert [u.path for u in got.unfixable] == ["pre.tex"]
+
+
+def test_loaded_file_without_a_readable_text_counts_as_an_unseen_load():
+    # list.tex is in the project but was not read (cloud-only, say): it may load anything.
+    texts = {"src/main.tex": r"\includeonly{ch/one}\include{ch/one}\input{../list}",
+             "b/x.tex": r"\include{ch/one}"}
+    got = plan(texts, [("ch/one.tex", "src/p/one.tex")], ["ch/one.tex", "list.tex"], mains=["src/main.tex"])
+    assert [u.path for u in got.unfixable] == ["src/main.tex"]
+
+
+def test_independent_mains_with_the_same_chapter_name_are_not_listed():
+    line = r"\includeonly{ch/one}\include{ch/one}"
+    texts = {"a/main.tex": line, "b/main.tex": line, "a/ch/one.tex": "", "b/ch/one.tex": ""}
+    got = plan(texts, [("a/ch", "a/p")], mains=["a/main.tex", "b/main.tex"])
+    assert [(e.path, e.new_name) for e in got.edits] == [("a/main.tex", "p/one")] * 2 and got.unfixable == ()
+
+
+def _loaded(texts, files, main):
+    r"""What TeX loads from `main`, written apart from the code under test: `\input x` is understood here."""
+    seen, waiting = [], [main]
+    while waiting:
+        path = waiting.pop()
+        if path in seen or path not in texts:
+            continue
+        seen.append(path)
+        for name in re.findall(r"\\(?:input|include)(?:\{| )([^}\n]+)", texts[path]):
+            for folder in (posixpath.dirname(main),) if name.startswith("../") else (posixpath.dirname(main), ""):
+                target = posixpath.normpath(posixpath.join(folder, name.removesuffix(".tex") + ".tex"))
+                if target in files:
+                    waiting.append(target)
+                    break
+    return seen
+
+
+def _random_project(rng):
+    chapters = ["ch/one", "ch/two", "../ch/one", "ch/one.tex"]
+    texts = {}
+    for path in ["main.tex", "other.tex", "src/main.tex", "pre.tex", "parts.tex", "src/parts.tex", "l/parts.tex"]:
+        if rng.random() < 0.7:
+            lines = []
+            for _ in range(rng.randint(1, 4)):
+                kind = rng.choice(["includeonly", "include", "include", "input", "input"])
+                if kind == "input":
+                    name = rng.choice(["pre", "parts", "../pre", "../parts", "l/parts"])
+                    lines.append(rf"\input {name}" if rng.random() < 0.3 else rf"\input{{{name}}}")
+                else:
+                    lines.append(rf"\{kind}{{{rng.choice(chapters)}}}")
+            texts[path] = "\n".join(lines) + "\n"
+    files = {*texts, *(f for f in ("ch/one.tex", "ch/two.tex", "src/ch/one.tex") if rng.random() < 0.7)}
+    for path in files - set(texts):
+        if rng.random() < 0.9:
+            texts[path] = "text\n"
+    possible = [(old, new) for old, new in [
+        ("ch/one.tex", "src/p/one.tex"), ("ch", "p"), ("src/ch", "src/p"), ("src/ch/one.tex", "one.tex"),
+        ("parts.tex", "src/q/parts.tex"), ("src/main.tex", "deep/er/main.tex"), ("main.tex", "src/moved.tex"),
+    ] if any(f == old or f.startswith(old + "/") for f in files)]
+    mains = [m for m in ("main.tex", "other.tex", "src/main.tex") if m in texts]
+    if not possible or not mains:
+        return None
+    return texts, files, rng.sample(mains, min(len(mains), rng.randint(1, 2))), [rng.choice(possible)]
+
+
+def test_random_projects_never_leave_an_unlisted_includeonly_mismatch():
+    rng = random.Random(20261223)
+    checked = edited = 0
+    for _ in range(4000):
+        project = _random_project(rng)
+        if project is None:
+            continue
+        texts, files, mains, moves = project
+        got = plan(texts, moves, files, mains=mains)
+        new = {(e.path, e.start): e.new_name for e in got.edits}
+        listed = {(u.path, u.line) for u in got.unfixable}
+        for main in mains:
+            refs = [(path, ref) for path in _loaded(texts, files, main) for ref in find_refs(texts[path])]
+            for path, only in refs:
+                for other, include in refs:
+                    if (only.kind, include.kind) != ("includeonly", "include"):
+                        continue
+                    if only.name.removesuffix(".tex") != include.name.removesuffix(".tex"):
+                        continue
+                    checked += 1
+                    edited += (path, only.start) in new
+                    after = [new.get((p, r.start), r.name).removesuffix(".tex") for p, r in
+                             ((path, only), (other, include))]
+                    assert after[0] == after[1] or (path, only.line) in listed, (texts, mains, moves, got)
+    assert checked > 500 and edited > 100  # the projects do exercise the rule
 
 
 def test_includeonly_in_a_style_file_is_listed_when_only_the_include_changes():

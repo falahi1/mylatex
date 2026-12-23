@@ -50,6 +50,7 @@ _LOOK_BACK = 80
 
 _FIXED_SUFFIX = {"include": ".tex", "includeonly": ".tex", "bibliography": ".bib", "bibstyle": ".bst",
                  "magic_root": ".tex"}
+_LOADS = ("input", "include", "subfile")
 _BIB_KINDS = ("bibliography", "addbibresource", "bibstyle")
 
 
@@ -225,7 +226,8 @@ class _Context:
     before: _View
     after: _View
     image_folders: list[tuple[str, str, Ref]]  # each \graphicspath entry: the main file, the file it is in, itself
-    files: frozenset[str] | None  # what is compiled together; None: not known
+    files: frozenset[str] | None  # the files known to be loaded together; None if no main file reaches this one
+    all_seen: bool = True  # every file loaded is known and could be read
 
 
 def _tree(files: Iterable[str], folders: Iterable[str] = ()) -> _Tree:
@@ -281,21 +283,24 @@ def _uncheckable(ref: Ref) -> bool:
 
 
 def _reach(main: str, packages: list[str], view: _View, refs: dict[str, list[Ref]],
-           by_key: dict[str, str]) -> list[str]:
-    r"""The main file, the packages, and all they name with `\input`, `\include` or `\subfile`, to any depth."""
+           by_key: dict[str, str]) -> tuple[list[str], bool]:
+    r"""The main file, the packages, and all they name with `\input`, `\include` or `\subfile`, to any depth; and
+    whether each project file so named has a text here."""
     reached: dict[str, None] = {}
-    waiting = [*packages, main]
+    waiting, all_read = [*packages, main], True
     while waiting:
         here = waiting.pop()
         if here in reached:
             continue
         reached[here] = None
         for ref in refs[here]:
-            if ref.kind in ("input", "include", "subfile") and (hit := _lookup(view, ref.kind, ref.name)):
+            if ref.kind in _LOADS and (hit := _lookup(view, ref.kind, ref.name)):
                 path = by_key.get(hit.path.casefold())
-                if path is not None and path not in reached:
+                if path is None:
+                    all_read = False
+                elif path not in reached:
                     waiting.append(path)
-    return list(reached)
+    return list(reached), all_read
 
 
 def _without_tex(name: str) -> str:
@@ -365,9 +370,10 @@ def _plan_ref(ref: Ref, path: str, encoding: str, contexts: list[_Context], move
     return (None, problem) if problem else (new, None)
 
 
-def _contexts(refs: dict[str, list[Ref]], mains: list[str], before: _Tree, after: _Tree,
+def _contexts(refs: dict[str, list[Ref]], unclear: set[str], mains: list[str], before: _Tree, after: _Tree,
               moves: dict[str, str]) -> dict[str, list[_Context]]:
     """For each source, the main files that reach it; a file none reaches is looked up from its own folder.
+    `unclear` are the sources that load a file through a name that can't be read.
     Every main file is taken to load every .sty and .cls file, and their image folders count for every source."""
     by_key = {path.casefold(): path for path in refs}
     used_by: dict[str, list[_Context]] = {path: [] for path in refs}
@@ -381,9 +387,9 @@ def _contexts(refs: dict[str, list[Ref]], mains: list[str], before: _Tree, after
 
     from_mains: list[tuple[str, str, Ref]] = []
     for main in dict.fromkeys(by_key[m.casefold()] for m in mains if m.casefold() in by_key):
-        reached = _reach(main, packages, view(before, main, True), refs, by_key)
+        reached, all_read = _reach(main, packages, view(before, main, True), refs, by_key)
         context = _Context(view(before, main, True), view(after, _moved(main, moves), True),
-                           image_folders(main, reached), frozenset(reached))
+                           image_folders(main, reached), frozenset(reached), all_read and unclear.isdisjoint(reached))
         from_mains += context.image_folders
         for path in reached:
             used_by[path].append(context)
@@ -410,7 +416,8 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
                   (_moved(d, move_map) for d in before.folders.values()))  # a folder left empty still exists
     every = {path: find_refs(sources[path].text) for path in sorted(sources)}
     refs = {path: [ref for ref in found if not _uncheckable(ref)] for path, found in every.items()}
-    contexts = _contexts(refs, mains, before, after, move_map)
+    unclear = {path for path, found in every.items() if any(r.kind in _LOADS and _uncheckable(r) for r in found)}
+    contexts = _contexts(refs, unclear, mains, before, after, move_map)
 
     results: dict[tuple[str, int], tuple[str | None, str | None]] = {}
     includes: dict[str, list[tuple[str, Ref]]] = {}
@@ -419,18 +426,18 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
             if ref.kind == "include" and path.casefold() not in gone:
                 includes.setdefault(_without_tex(ref.name), []).append((path, ref))
 
-    matched: dict[tuple[str, frozenset[int | None]], set[tuple[str | None, str | None]]] = {}
+    all_seen = all(c.all_seen for used_by in contexts.values() for c in used_by)
+    matched: dict[tuple[str, frozenset[int] | None], set[tuple[str | None, str | None]]] = {}
 
     def include_results(name: str, used_by: list[_Context]) -> set[tuple[str | None, str | None]]:
-        r"""What became of the `\include`s of `name` compiled with these main files. If one has none, those in files
-        no main file reaches count, as it may use them through a name that can't be read. Worked out once each."""
-        key = name, frozenset(None if c.files is None else id(c) for c in used_by)
+        r"""What became of the `\include`s of `name` that may be compiled with these main files: a main file's own if
+        everything it loads is known, else all in the project. Worked out once for each name and main files."""
+        everywhere = not all_seen or any(c.files is None for c in used_by)
+        key = name, None if everywhere else frozenset(id(c) for c in used_by)
         if key not in matched:
-            named = includes.get(name, ())
-            unreached = [(path, ref) for path, ref in named if contexts[path][0].files is None]
-            use: list[tuple[str, Ref]] = []
-            for files in {id(c.files): c.files for c in used_by}.values():
-                use += named if files is None else [n for n in named if n[0] in files] or unreached
+            named = includes.get(name, [])
+            use = named if everywhere else [
+                pair for c in used_by for pair in [n for n in named if n[0] in c.files] or named]
             matched[key] = {results[path, ref.start] for path, ref in use}
         return matched[key]
 
@@ -446,13 +453,15 @@ def plan_updates(sources: dict[str, Source], files: frozenset[str], mains: list[
         same = include_results(_without_tex(ref.name), used_by)
         if not same:
             return own
-        if len(same) > 1:
+        if reason := next((reason for _, reason in sorted(same, key=str) if reason), None):
+            return None, f"A matching \\include can't be updated. {reason}"
+        if len({new and _without_tex(new) for new, _ in same}) > 1:
             return None, "The \\include lines that match this name need different paths."
-        new, reason = next(iter(same))
-        if reason:
-            return None, f"The matching \\include can't be updated. {reason}"
+        new = min((new for new, _ in same if new), key=len, default=None)  # with and without .tex are the same
         if new is None:
             return own if own == (None, None) else (None, "The matching \\include would keep its old path.")
+        if own == (None, None):
+            return None, "The matching \\include gets a new path, but this line finds its file without one."
         problem = STYLE_REASON if path.lower().endswith(STYLE_SUFFIXES) else _problem(ref, new, encoding)
         return (None, problem) if problem else (new, None)
 
