@@ -16,14 +16,14 @@ import {
   Upload,
   type LucideIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type DragEvent, type KeyboardEvent, type MouseEvent } from "react";
 import { api, ApiError } from "../../api/client";
 import { events } from "../../api/events";
 import type { DependenciesOut, ProjectOut, TreeNode, TreeOut } from "../../api/types";
 import { Button } from "../../components/Button";
 import { Dialog } from "../../components/Dialog";
 import { Menu, type MenuItem } from "../../components/Menu";
-import { nameOf } from "../../stores/editorShared";
+import { isWithin, nameOf } from "../../stores/editorShared";
 import { useProjects } from "../../stores/projects";
 import { notify } from "../Notices";
 import { useAddFiles } from "./AddFiles";
@@ -82,6 +82,10 @@ function filesBelow(node: TreeNode): string[] {
   return (node.children ?? []).flatMap((c) => (c.kind === "dir" ? filesBelow(c) : c.kind === "file" ? [c.path] : []));
 }
 
+/** Every item below a folder, folders and links included. */
+const itemsBelow = (node: TreeNode): TreeNode[] => (node.children ?? []).flatMap((c) => [c, ...itemsBelow(c)]);
+
+const overlap = (a: string, b: string) => isWithin(a, b) || isWithin(b, a);
 const parentOf = (path: string) => path.slice(0, Math.max(0, path.lastIndexOf("/")));
 const join = (dir: string, name: string) => (dir ? `${dir}/${name}` : name);
 const messageOf = (e: unknown) => (e instanceof ApiError || e instanceof Error ? e.message : "Something went wrong.");
@@ -90,7 +94,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   const [open, setOpen] = useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = useState<{ kind: "file" | "folder"; parent: string } | null>(null);
   const [renaming, setRenaming] = useState<string | null>(null);
-  const [deleting, setDeleting] = useState<TreeNode[] | null>(null);
+  /** What the Delete dialog asks about; `moved` once a move has touched any of it. */
+  const [deleting, setDeleting] = useState<{ nodes: TreeNode[]; moved: boolean } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const list = useRef<HTMLDivElement>(null);
   const cancel = useRef<HTMLButtonElement>(null);
@@ -150,11 +155,24 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
   const top = new Set(topItems(sel.selected));
   const tabbable = sel.focused ?? [...sel.selected][0] ?? nodeRows[0]?.node.path;
 
-  const { rename: follow } = sel;
-  useEffect(
-    () => events.subscribe("files.moved", (e) => e.project_id === project.id && e.moves.forEach((m) => follow(m.from, m.to))),
-    [project.id],
+  // Subscribed anew after each render: following a move takes the rows as they are now.
+  useLayoutEffect(() =>
+    events.subscribe("files.moved", (e) => {
+      if (e.project_id !== project.id) return;
+      e.moves.forEach((m) => sel.rename(m.from, m.to));
+      const touched = (n: TreeNode) => e.moves.some((m) => overlap(n.path, m.from) || overlap(n.path, m.to));
+      setDeleting((d) => d && { ...d, moved: d.moved || d.nodes.some(touched) });
+    }),
   );
+
+  // The Delete dialog closes when what it asks about changes. The tree alone can't tell: another file may have taken a name.
+  useEffect(() => {
+    if (!deleting) return;
+    const kinds = new Map(tree && itemsBelow(tree.root).map((n) => [n.path, n.kind]));
+    if (!deleting.moved && deleting.nodes.every((n) => kinds.get(n.path) === n.kind)) return;
+    setDeleting(null);
+    notify({ text: "The files changed. Check the selection and delete again." });
+  }, [deleting, tree]);
 
   async function attempt(work: Promise<unknown>) {
     setError(null);
@@ -199,7 +217,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
 
   function askDelete(node: TreeNode) {
     selectFor(node.path);
-    setDeleting(forSeveral(node.path) ? nodeRows.flatMap((r) => (top.has(r.node.path) ? r.node : [])) : [node]);
+    const nodes = forSeveral(node.path) ? nodeRows.flatMap((r) => (top.has(r.node.path) ? r.node : [])) : [node];
+    setDeleting({ nodes, moved: false });
   }
 
   function startAdding(kind: "file" | "folder") {
@@ -274,8 +293,8 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
 
   async function trash(nodes: TreeNode[]) {
     setDeleting(null);
-    const ok = await attempt(api.post(`/projects/${project.id}/file/trash`, { paths: nodes.map((n) => n.path) }));
-    if (ok) await reload();
+    await attempt(api.post(`/projects/${project.id}/file/trash`, { paths: nodes.map((n) => n.path) }));
+    await reload(); // after a failure too: some of the items may have gone
   }
 
   function menuItems(node: TreeNode): MenuItem[] {
@@ -548,7 +567,7 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
       {tree?.truncated && <p className={styles.note}>Only the first files are shown: the folder is very large.</p>}
       {add.dialog}
       <Dialog
-        title={deleting ? `Delete ${deleting.length === 1 ? deleting[0].name : `${deleting.length} items`}?` : "Delete"}
+        title={deleting ? `Delete ${deleting.nodes.length === 1 ? deleting.nodes[0].name : `${deleting.nodes.length} items`}?` : "Delete"}
         open={deleting !== null}
         onClose={() => setDeleting(null)}
         initialFocus={cancel}
@@ -557,15 +576,15 @@ export function FileTree({ project, tree, loadFailed, reload, unsavedPaths, onOp
             <Button ref={cancel} onClick={() => setDeleting(null)}>
               Cancel
             </Button>
-            <Button variant="danger" onClick={() => deleting && void trash(deleting)}>
+            <Button variant="danger" onClick={() => deleting && void trash(deleting.nodes)}>
               Move to Recycle Bin
             </Button>
           </>
         }
       >
-        {deleting && deleting.length > 1
-          ? `The items${deleting.some((n) => n.kind === "dir") ? ", and everything in the folders," : ""} go to the Recycle Bin. You can restore them from there.`
-          : deleting?.[0].kind === "dir"
+        {deleting && deleting.nodes.length > 1
+          ? `The items${deleting.nodes.some((n) => n.kind === "dir") ? ", and everything in the folders," : ""} go to the Recycle Bin. You can restore them from there.`
+          : deleting?.nodes[0].kind === "dir"
             ? "The folder and everything in it go to the Recycle Bin. You can restore them from there."
             : "The file goes to the Recycle Bin. You can restore it from there."}
       </Dialog>

@@ -54,22 +54,25 @@ export function useTreeSelection(visible: string[]) {
     return i < 0 ? null : visible[Math.max(0, Math.min(visible.length - 1, i + delta))];
   }
 
+  /** What the user sees selected. A change they make starts from this, so an item hidden by then can't come back. */
+  const shown = (s: Selection) => visible.filter((p) => s.selected.has(p));
+
   function toggled(s: Selection, path: string): Selection {
-    const selected = new Set(s.selected);
+    const selected = new Set(shown(s));
     if (!selected.delete(path)) selected.add(path);
     return { selected, focused: path, anchor: path };
   }
 
   return {
     // Neither is ever a path that isn't shown; the selection is in tree order.
-    selected: new Set(visible.filter((p) => state.selected.has(p))) as ReadonlySet<string>,
+    selected: new Set(shown(state)) as ReadonlySet<string>,
     focused: state.focused !== null && visible.includes(state.focused) ? state.focused : null,
     /** A click on a row. */
     pick: (path: string, { ctrl, shift }: { ctrl?: boolean; shift?: boolean } = {}) =>
       setState((s) => {
         if (!shift) return ctrl ? toggled(s, path) : only(path);
         const anchor = s.anchor ?? path;
-        return { selected: new Set([...(ctrl ? s.selected : []), ...range(anchor, path)]), focused: path, anchor };
+        return { selected: new Set([...(ctrl ? shown(s) : []), ...range(anchor, path)]), focused: path, anchor };
       }),
     /** The focus came to a row. The selection stays: a mouse press focuses a row before its click is known. */
     focus: (path: string) => setState((s) => (s.focused === path ? s : { ...s, focused: path })),
@@ -87,13 +90,16 @@ export function useTreeSelection(visible: string[]) {
     /** An item is at another path now; what is inside a folder goes with it. */
     rename: (from: string, to: string) =>
       setState((s) => {
-        const follow = (p: string | null, old: string | null = null) =>
-          (p !== null ? (movedPath(p, from, to) ?? p) : old !== null ? movedPath(old, from, to) : null);
-        const back = [...(s.before?.selected ?? [])].flatMap((p) => movedPath(p, from, to) ?? []);
+        const follow = (p: string) => movedPath(p, from, to) ?? p;
+        // One the tree lost before this news comes back only if its new place is on show.
+        const back = (p: string | null | undefined) => {
+          const now = p && movedPath(p, from, to);
+          return now && visible.includes(now) ? now : null;
+        };
         return {
-          selected: new Set([...[...s.selected].map((p) => follow(p)!), ...back]),
-          focused: follow(s.focused, s.before?.focused),
-          anchor: follow(s.anchor, s.before?.anchor),
+          selected: new Set([...[...s.selected].map(follow), ...[...(s.before?.selected ?? [])].flatMap((p) => back(p) ?? [])]),
+          focused: s.focused !== null ? follow(s.focused) : back(s.before?.focused),
+          anchor: s.anchor !== null ? follow(s.anchor) : back(s.before?.anchor),
           before: s.before,
         };
       }),

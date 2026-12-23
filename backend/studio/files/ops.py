@@ -48,15 +48,21 @@ def _drive_type(path: Path) -> int:
 
 
 def trash_entries(project_root: Path, rel_paths: list[str]) -> None:
+    """One by one: the `detail` of TrashFailed lists as `deleted` the paths that had already gone."""
     targets = [resolve_in_project(project_root, p, must_exist=True) for p in rel_paths]
     for rel, target in zip(rel_paths, targets):
         if _drive_type(target) != _DRIVE_FIXED:
             raise TrashUnavailable("Recycle Bin is not available on this drive", {"path": rel})
-    for rel, target in zip(rel_paths, targets):
+    for done, (rel, target) in enumerate(zip(rel_paths, targets)):
         try:
             send2trash(str(target))
         except OSError as exc:
-            raise TrashFailed("Could not move to the Recycle Bin", {"path": rel, "error": str(exc)}) from exc
+            message = f"Could not move {rel} to the Recycle Bin."
+            if done:
+                message += f" {done} {'item was' if done == 1 else 'items were'} already deleted."
+            elif len(rel_paths) > 1:
+                message += " Nothing was deleted."
+            raise TrashFailed(message, {"path": rel, "error": str(exc), "deleted": rel_paths[:done]}) from exc
 
 
 @dataclass

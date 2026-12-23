@@ -14,7 +14,7 @@ from starlette.responses import FileResponse, JSONResponse, Response
 from studio.api.routes_move import rename_one
 from studio.api.routes_projects import _main_files_changed, live_project
 from studio.api.security import api_router, get_conn
-from studio.errors import FileTooLarge, NotFound
+from studio.errors import FileTooLarge, NotFound, TrashFailed
 from studio.files.cloud import conflict_copies
 from studio.files.drafts import Draft, clear_draft, list_drafts, record_project, write_draft
 from studio.files.history import list_entries, read_entry
@@ -169,10 +169,17 @@ def rename(project: Live, body: RenameBody, request: Request, conn=Depends(get_c
 @router.post("/projects/{id}/file/trash")
 def trash(project: Live, body: TrashBody, request: Request, conn=Depends(get_conn)) -> Response:
     root = Path(project.path)
-    mains = touches_main_file(conn, project.id, [canonical_rel(root, p) for p in body.paths])
-    trash_entries(root, body.paths)
-    if mains:
-        _main_files_changed(request, project.id)  # the menu shows the trashed main file as missing
+    rels = [canonical_rel(root, p) for p in body.paths]
+    gone: list[str] = []
+    try:
+        trash_entries(root, body.paths)
+        gone = rels
+    except TrashFailed as exc:
+        gone = rels[:len(exc.detail["deleted"])]
+        raise
+    finally:
+        if touches_main_file(conn, project.id, gone):
+            _main_files_changed(request, project.id)  # the menu shows the trashed main file as missing
     return Response(status_code=200)
 
 

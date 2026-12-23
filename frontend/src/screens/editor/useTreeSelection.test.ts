@@ -124,3 +124,28 @@ test("topItems drops what is inside another selected folder", () => {
   expect(topItems(["a/1", "a", "ab", "b/x/y", "b/x/z", "b"])).toEqual(["a", "ab", "b"]);
   expect(topItems(new Set(["a/1", "a/2"]))).toEqual(["a/1", "a/2"]);
 });
+
+test("selection: an item hidden when the user next changes the selection doesn't come back", () => {
+  const closed = ["a", "b", "c"];
+  const opened = ["a", "a/z", "b", "c"];
+  // The tree first: "z" went into the closed folder "a".
+  const treeFirst = setup(["a", "b", "c", "z"]);
+  treeFirst.run((s) => s.pick("b"), (s) => s.pick("z", { ctrl: true }));
+  treeFirst.show(closed);
+  treeFirst.run((s) => s.rename("z", "a/z"), (s) => s.pick("c", { ctrl: true }));
+  treeFirst.show(opened);
+  expect(treeFirst.selected()).toEqual(["b", "c"]);
+
+  // The news first, and the user changes the selection before the tree is read again.
+  const change: ((s: ReturnType<typeof useTreeSelection>) => void)[] = [
+    (s) => s.pick("c", { ctrl: true }),
+    (s) => s.pick("c", { ctrl: true, shift: true }),
+    (s) => s.toggleFocused(),
+  ];
+  for (const step of change) {
+    const newsFirst = setup(["a", "b", "c", "z"]);
+    newsFirst.run((s) => s.pick("b"), (s) => s.pick("z", { ctrl: true }), (s) => s.rename("z", "a/z"), (s) => s.focus("c"), step);
+    newsFirst.show(opened);
+    expect(newsFirst.selected()).not.toContain("a/z");
+  }
+});

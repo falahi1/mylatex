@@ -6,6 +6,7 @@ import { useEditor } from "../../stores/editor";
 import { renderEditor } from "../../test/editor";
 import { mainFile, profile, project, treeFixture } from "../../test/fixtures";
 import { fakeEvents } from "../../test/socket";
+import { useNotices } from "../Notices";
 
 afterEach(() => {
   events.disconnect();
@@ -465,4 +466,116 @@ test("selecting several: New file goes to the selected folder, though the focus 
   await waitFor(() =>
     expect(api.calls.find((c) => c.key === "POST /projects/p1/file/create")?.body).toEqual({ path: "chapters/notes.tex", kind: "file" }),
   );
+});
+
+const CHANGED = "The files changed. Check the selection and delete again.";
+const notices = () => useNotices.getState().items.map((i) => i.text);
+
+/** An open Delete dialog for `names`, and what other windows then do: rename files, and have the tree read again. */
+async function whileDeleting(...names: RegExp[]) {
+  useNotices.setState({ items: [] });
+  const user = userEvent.setup();
+  const { emit } = fakeEvents();
+  let tree = treeFixture;
+  const { api } = renderEditor({ routes: { "GET /projects/p1/tree": () => tree, "POST /projects/p1/file/trash": undefined } });
+  await ctrlClick(user, ...names);
+  await user.keyboard("{Delete}");
+  expect(screen.getByRole("dialog", { name: /^Delete/ })).toBeInTheDocument();
+  const nodes = treeFixture.root.children!;
+  return {
+    user,
+    api,
+    /** The tree is read again; `rename` maps old top-level names to new ones, null for a file that is gone. */
+    reload: async (rename: Record<string, string | null>) => {
+      tree = {
+        ...treeFixture,
+        root: {
+          ...treeFixture.root,
+          children: nodes.flatMap((n) => {
+            const name = rename[n.name] === undefined ? n.name : rename[n.name];
+            return name === null ? [] : [{ ...n, name, path: name }];
+          }),
+        },
+      };
+      const reads = () => api.keys().filter((k) => k === "GET /projects/p1/tree").length;
+      const before = reads();
+      act(() => emit("file.tree_changed", { project_id: "p1" }));
+      await waitFor(() => expect(reads()).toBe(before + 1));
+      await act(async () => {});
+    },
+    moved: (from: string, to: string, project_id = "p1") => act(() => emit("files.moved", { project_id, moves: [{ from, to }], edited: [] })),
+  };
+}
+
+const expectClosed = (api: { keys: () => string[] }) => {
+  expect(screen.queryByRole("dialog", { name: /^Delete/ })).not.toBeInTheDocument();
+  expect(notices()).toEqual([CHANGED]);
+  expect(api.keys()).not.toContain("POST /projects/p1/file/trash");
+};
+
+const SWAP = { "refs.bib": "zold.bib", "fig.png": "refs.bib" };
+
+test.each(["the news", "the tree"])("deleting: closes when another file took an item's name, %s first", async (first) => {
+  const t = await whileDeleting(/^main\.tex/, /^refs\.bib/);
+  if (first === "the tree") {
+    await t.reload(SWAP);
+    expect(await item(/^zold\.bib/)).toBeInTheDocument();
+  }
+  t.moved("refs.bib", "zold.bib");
+  t.moved("fig.png", "refs.bib");
+  if (first === "the news") await t.reload(SWAP);
+  expectClosed(t.api);
+});
+
+test.each(["the news", "the tree"])("deleting: closes when an item was renamed, %s first", async (first) => {
+  const t = await whileDeleting(/^main\.tex/, /^refs\.bib/, /^fig\.png/);
+  if (first === "the tree") await t.reload({ "refs.bib": "zold.bib" });
+  else t.moved("refs.bib", "zold.bib");
+  expectClosed(t.api);
+  if (first === "the tree") t.moved("refs.bib", "zold.bib");
+  else await t.reload({ "refs.bib": "zold.bib" });
+  expectClosed(t.api); // and says so once
+});
+
+test("deleting: closes when one of three items was deleted elsewhere", async () => {
+  const t = await whileDeleting(/^main\.tex/, /^refs\.bib/, /^fig\.png/);
+  await t.reload({ "refs.bib": null });
+  expectClosed(t.api);
+});
+
+test("deleting: a single item is watched the same way", async () => {
+  const t = await whileDeleting(/^refs\.bib/);
+  t.moved("refs.bib", "zold.bib");
+  expectClosed(t.api);
+});
+
+test("deleting: closes when something is moved into or out of a folder to be deleted", async () => {
+  const t = await whileDeleting(/^chapters/);
+  t.moved("main.tex", "chapters/main.tex");
+  expectClosed(t.api);
+});
+
+test("deleting: other changes, and other projects', leave the dialog open", async () => {
+  const t = await whileDeleting(/^main\.tex/, /^refs\.bib/);
+  t.moved("refs.bib", "zold.bib", "p2");
+  t.moved("fig.png", "plot.png");
+  await t.reload({ "fig.png": "plot.png" });
+  expect(notices()).toEqual([]);
+  await t.user.click(within(screen.getByRole("dialog", { name: "Delete 2 items?" })).getByRole("button", { name: "Move to Recycle Bin" }));
+  await waitFor(() => expect(t.api.calls.find((c) => c.key === "POST /projects/p1/file/trash")?.body).toEqual({ paths: ["main.tex", "refs.bib"] }));
+});
+
+test("deleting: a failed delete shows the message and reads the tree again", async () => {
+  const user = userEvent.setup();
+  const message = "Could not move refs.bib to the Recycle Bin. 1 item was already deleted.";
+  const { api } = renderEditor({
+    routes: { "POST /projects/p1/file/trash": () => new Response(JSON.stringify({ code: "trash_failed", message }), { status: 500 }) },
+  });
+  await ctrlClick(user, /^main\.tex/, /^refs\.bib/);
+  await user.keyboard("{Delete}");
+  const reads = () => api.keys().filter((k) => k === "GET /projects/p1/tree").length;
+  const before = reads();
+  await user.click(screen.getByRole("button", { name: "Move to Recycle Bin" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  await waitFor(() => expect(reads()).toBe(before + 1));
 });

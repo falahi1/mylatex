@@ -520,3 +520,24 @@ def test_trashing_a_main_file_or_its_folder_publishes_main_files_changed(client,
     assert changes == [{"project_id": pid, "kind": "main_files"}] * 2
     missing = {m["rel_path"]: m["missing"] for m in client.get(base).json()["main_files"]}
     assert missing == {"main.tex": True, "ch/a.tex": True}
+
+
+def test_a_partly_failed_trash_publishes_main_files_changed_only_if_a_main_file_went(client, pid, project, conn, changes,
+                                                                                   monkeypatch):
+    from pathlib import Path
+    from studio.projects.profiles import add_main_file
+
+    def send(path):
+        if path.endswith("stuck.txt"): raise OSError("in use")
+        Path(path).unlink()
+
+    monkeypatch.setattr("studio.files.ops.send2trash", send)
+    url = f"/api/v1/projects/{pid}/file/trash"
+    (project / "stuck.txt").write_text("x")
+    add_main_file(conn, pid, "main.tex")
+    r = client.post(url, json={"paths": ["stuck.txt", "main.tex"]})
+    assert r.status_code == 500 and r.json()["code"] == "trash_failed" and changes == []
+    r = client.post(url, json={"paths": ["main.tex", "stuck.txt"]})
+    assert r.status_code == 500 and r.json()["code"] == "trash_failed"
+    assert r.json()["message"] == "Could not move stuck.txt to the Recycle Bin. 1 item was already deleted."
+    assert changes == [{"project_id": pid, "kind": "main_files"}]

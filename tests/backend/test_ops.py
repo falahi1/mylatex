@@ -24,6 +24,26 @@ def test_trash_failure_keeps_file(project, monkeypatch):
     assert (project / "main.tex").exists()
 
 
+@pytest.mark.parametrize("paths, gone, message", [
+    (["main.tex"], [], "Could not move main.tex to the Recycle Bin."),
+    (["main.tex", "a.tex"], [], "Could not move main.tex to the Recycle Bin. Nothing was deleted."),
+    (["a.tex", "main.tex", "b.tex"], ["a.tex"], "Could not move main.tex to the Recycle Bin. 1 item was already deleted."),
+    (["a.tex", "b.tex", "main.tex"], ["a.tex", "b.tex"],
+     "Could not move main.tex to the Recycle Bin. 2 items were already deleted."),
+])
+def test_trash_failure_names_the_item_and_counts_those_already_gone(project, monkeypatch, paths, gone, message):
+    for name in ("a.tex", "b.tex"): (project / name).write_bytes(b"x")
+
+    def send(path):
+        if path.endswith("main.tex"): raise OSError("in use")
+        (project / path).unlink()
+
+    monkeypatch.setattr("studio.files.ops.send2trash", send)
+    with pytest.raises(TrashFailed) as e: trash_entries(project, paths)
+    assert e.value.message == message
+    assert e.value.detail == {"path": "main.tex", "error": "in use", "deleted": gone}
+
+
 def test_trash_refused_on_non_fixed_drive_without_calling_send2trash(project, monkeypatch):
     monkeypatch.setattr("studio.files.ops._drive_type", lambda p: 4)
     monkeypatch.setattr("studio.files.ops.send2trash", raise_(AssertionError("must not be called")))
