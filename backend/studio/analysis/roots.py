@@ -14,10 +14,10 @@ MAX_FILES = 2000
 MAX_BYTES = 64 * 1024
 
 INPUT_RE = re.compile(r"\\(?:input|include|subfile)(?![A-Za-z])\s*\{([^}]*)\}")
-GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:\[[^\]]*\]\s*)*\{([^}]*)\}")
+GRAPHICS_RE = re.compile(r"\\includegraphics\*?\s*(?:<[^<>{}]*>\s*)?(?:\[[^\]]*\]\s*)*\{([^}]*)\}")
 _DOCCLASS_RE = re.compile(r"\\documentclass(?![A-Za-z])")
 BIBLIOGRAPHY_RE = re.compile(r"\\bibliography(?![A-Za-z])\s*\{([^}]*)\}")
-ADDBIBRESOURCE_RE = re.compile(r"\\addbibresource(?![A-Za-z])\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
+ADDBIBRESOURCE_RE = re.compile(r"\\addbibresource(?![A-Za-z])\s*(?:\[[^\]]*\]\s*)?\{([^}]*)\}")
 BIBSTYLE_RE = re.compile(r"\\bibliographystyle(?![A-Za-z])\s*\{([^}]*)\}")
 _FILECONTENTS_RE = re.compile(r"\\begin\s*\{filecontents\*?\}\s*(?:\[[^\]]*\])?\s*\{([^}]*)\}")
 

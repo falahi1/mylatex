@@ -39,7 +39,7 @@ def test_find_refs_kinds_names_and_spans():
 
 
 def test_find_refs_skips_empty_names_other_commands_and_escaped_backslashes():
-    assert find_refs(r"\input{} \bibliography{,} \inputs{a} \\input{b} \includeonly{c}") == []
+    assert find_refs(r"\input{} \bibliography{,} \inputs{a} \\input{b} \includeonly{}") == []
 
 
 def test_find_refs_reads_each_name_once_when_commands_are_nested():
@@ -65,12 +65,13 @@ def test_escaped_percent_is_not_a_comment():
 
 @pytest.mark.parametrize("piece", [
     r"\includegraphics[", r"\includegraphics[a]", r"\input{", r"\graphicspath{{a}   ", r"\%", "\\", "%", " ",
-    r"\bibliography{a,", r"\input{a}", "\\bibliography{a," * 200 + "}", "\\includegraphics[" * 200 + "]{a}"])
+    r"\bibliography{a,", r"\input{a}", "\\bibliography{a," * 200 + "}", "\\includegraphics[" * 200 + "]{a}",
+    "\\addbibresource" + " " * 4000 + "}", "\\input ", "\\newcommand" + " " * 60 + "\\input"])
 def test_long_hostile_lines_are_read_quickly(piece):
     text = "% !TEX root = a" + " " * 200_000 + "b\n" + piece * (400_000 // len(piece))
     start = time.perf_counter()
     find_refs(text)
-    assert time.perf_counter() - start < 10  # a scan that grows with the square of the length takes minutes
+    assert time.perf_counter() - start < 3  # a scan that grows with the square of the length takes far longer
 
 
 # ---- moved_path and apply_edits ---------------------------------------------------------------
@@ -97,6 +98,7 @@ def test_apply_edits_changes_only_the_names():
 @pytest.mark.parametrize("src, files, moves, want", [
     (r"\includegraphics[width=1cm]{plot}", ["plot.png"], [("plot.png", "figures/plot.png")], "figures/plot"),
     (r"\includegraphics{plot.png}", ["plot.png"], [("plot.png", "figures/plot.png")], "figures/plot.png"),
+    (r"\includegraphics<1->[width=1cm]{figures/plot}", ["figures/plot.png"], [("figures", "img")], "img/plot"),
     (r"\includegraphics{Figures/Plot}", ["figures/plot.png"], [("figures", "img")], "img/plot"),
     (r"\input{ch/one}", ["ch/one.tex"], [("ch", "parts/ch")], "parts/ch/one"),
     (r"\include{one}", ["one.tex"], [("one.tex", "ch/one.tex")], "ch/one"),
@@ -194,6 +196,40 @@ def test_lines_of_a_replaced_file_are_not_listed():
                    replaced=["one.tex"]) == ({}, [])
 
 
+def test_image_extension_is_tried_in_every_folder_before_the_next():
+    texts = {"main.tex": r"\graphicspath{{figures/}}\includegraphics{plot}"}
+    images = ["plot.png", "figures/plot.pdf"]
+    assert outcome(texts, [("plot.png", "old/plot.png")], images) == ({}, [])
+    assert outcome(texts, [("figures/plot.pdf", "old/plot.pdf")], images) == (
+        {("main.tex", "plot"): "old/plot"}, [])
+
+
+def test_file_without_an_extension_does_not_hide_the_image():
+    texts = {"main.tex": r"\includegraphics{plot}"}
+    assert outcome(texts, [("plot.png", "figures/plot.png")], ["plot", "plot.png"]) == (
+        {("main.tex", "plot"): "figures/plot"}, [])
+
+
+def test_includeonly_is_written_like_the_include():
+    texts = {"main.tex": "\\includeonly{ch/one, ch/two}\n\\include{ch/one}\\include{ch/two.tex}"}
+    got = plan(texts, [("ch", "parts")], ["ch/one.tex", "ch/two.tex"])
+    assert apply_edits(texts["main.tex"], list(got.edits)) == (
+        "\\includeonly{parts/one, parts/two.tex}\n\\include{parts/one}\\include{parts/two.tex}")
+    assert got.unfixable == () and got.macro_paths == 0
+
+
+def test_includeonly_is_unfixable_when_the_include_is():
+    texts = {"main.tex": r"\includeonly{one}\input{list}", "list.tex": r"\include{one}"}
+    edits, reasons = outcome(texts, [("one.tex", "a&b/one.tex")], ["one.tex"])
+    assert edits == {} and len(reasons) == 2 and all("&" in r for r in reasons)
+
+
+def test_comma_in_includeonly_unfixable():
+    texts = {"main.tex": r"\includeonly{one}\include{one}"}
+    edits, reasons = outcome(texts, [("one.tex", "a,b/one.tex")], ["one.tex"])
+    assert edits == {("main.tex", "one"): "a,b/one"} and len(reasons) == 1 and "comma" in reasons[0]
+
+
 def test_two_mains_needing_different_text_is_unfixable():
     texts = {"a/main.tex": r"\input{shared/pre}", "b/main.tex": r"\input{shared/pre}",
              "shared/pre.tex": r"\includegraphics{plot}"}
@@ -264,6 +300,33 @@ def test_quoted_and_braced_names_are_counted_not_updated(src):
     assert got.macro_paths == 1 and got.edits == () and got.unfixable == ()
 
 
+@pytest.mark.parametrize("src", [
+    r"\input ch/one", r"\input\dir/one", r"\input", r"\includegraphics[alt={see [1] here}]{figures/plot}",
+    r"\includegraphics[alt={a]{b}]{figures/plot}", r"\includegraphics[alt={" + "x" * 5000 + "}]{figures/plot}",
+    r"\bibliography{" + ",".join(f"reference{i}" for i in range(600)) + "}", r"\graphicspath{figures/}",
+    "% !TEX root = ch/one" + " " * 2000 + ".tex", "\\input{ch/%\none}", "\\bibliography{a,r%\nefs}"])
+def test_command_that_cannot_be_read_is_counted(src):
+    got = plan({"main.tex": src + "\n"}, [("ch", "parts"), ("figures", "img"), ("refs.bib", "bib/refs.bib")],
+               ["ch/one.tex", "figures/plot.png", "refs.bib"])
+    assert got.macro_paths == (0 if src == r"\input" else 1) and got.edits == () and got.unfixable == ()
+
+
+@pytest.mark.parametrize("src", [
+    r"\newcommand{\input}[1]{x}", r"\renewcommand\input[1]{x}", r"\renewcommand*{\input}{x}", r"\def\input#1{x}",
+    r"\RenewDocumentCommand\includegraphics{sO{}m}{x}", r"\let\oldinput\input \let\old=\include x",
+    r"\let\input\oldinput", r"\input{}", r"\includegraphics[width=1cm]{}", r"\let\Ginput@path\input@path"])
+def test_definitions_and_empty_names_are_not_counted(src):
+    got = plan({"main.tex": src + "\n"}, [("a.tex", "b/a.tex")], ["a.tex"])
+    assert got.macro_paths == 0 and got.edits == () and got.unfixable == ()
+
+
+@pytest.mark.parametrize("src", [
+    r"\makeatletter\def\input@path{{ch/}{figures/}}", r"\providecommand{\input@path}{{ch/}}",
+    r"\let\input@path\mypath", r"\g@addto@macro\input@path{{ch/}}"])
+def test_input_path_definition_is_counted_once(src):
+    assert plan({"main.tex": src}, [("ch", "parts")], ["ch/one.tex"]).macro_paths == 1
+
+
 def test_braced_graphicspath_list_is_still_read_as_folders():
     got = plan({"main.tex": r"\graphicspath{ {a/} {b/} }"}, [("a", "x/a"), ("b", "x/b")], ["a/1.png", "b/2.png"])
     assert [e.new_name for e in got.edits] == ["x/a/", "x/b/"] and got.macro_paths == 0
@@ -300,6 +363,17 @@ def test_style_file_folder_counts_for_a_file_no_main_reaches():
              "t.cls": r"\graphicspath{{figures/}}"}
     assert outcome(texts, [("figures/plot.png", "old/plot.png")], ["figures/plot.png"]) == (
         {("ch/one.tex", "plot"): "old/plot"}, [])
+
+
+@pytest.mark.parametrize("folder", ["", "src/"])
+def test_main_file_image_folders_count_for_a_file_no_main_reaches(folder):
+    texts = {f"{folder}main.tex": r"\graphicspath{{figures/}}\input ch/one",
+             f"{folder}ch/one.tex": r"\includegraphics{plot}"}
+    got = plan(texts, [(f"{folder}figures/plot.png", f"{folder}old/plot.png")], [f"{folder}figures/plot.png"],
+               mains=[f"{folder}main.tex"])
+    # From the project root, which is searched whatever the main file is.
+    assert [(e.path, e.new_name) for e in got.edits] == [(f"{folder}ch/one.tex", f"{folder}old/plot")]
+    assert got.unfixable == () and got.macro_paths == 1
 
 
 def test_reference_five_inputs_deep_is_updated():
