@@ -205,7 +205,8 @@ def _walk(page, seen: list[str]) -> None:
     page.get_by_role("button", name="All projects").click()
     settings("Settings from the project list")
     page.get_by_role("button", name="Unsaved work").click()
-    expect(page.get_by_role("heading", name="Unsaved work (1)", level=1)).to_be_visible()
+    # The count comes with the drafts, whose request queues behind the project list's (one per project).
+    expect(page.get_by_role("heading", name="Unsaved work (1)", level=1)).to_be_visible(timeout=FIRST_SCREEN_MS)
     _check(page, "Unsaved work", seen)
 
 
