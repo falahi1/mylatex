@@ -132,6 +132,40 @@ def test_edit_open_file_goes_to_most_recent_window(client, agent, sid, pid, proj
                              "colour": "agent-claude", "reason": "split b", "start_line": 2, "end_line": 3}) in events
 
 
+def test_file_moved_while_its_window_applies_an_edit(client, agent, sid, pid, project, windows, events):
+    """The move finds no record of the change yet; Undo must still find the file."""
+    def reply(kind, payload):
+        r = client.post(f"/api/v1/projects/{pid}/file/rename", json={"from": "main.tex", "to": "new.tex"})
+        assert r.status_code == 200, r.text
+        return {**APPLIED, "path": "../evil.tex"}  # an answer says nothing about where the change is
+    announce(client, "w1", pid, "main.tex")
+    windows.reply = reply
+    r = edit(agent, sid)
+    assert r["applied"] is True
+    assert [(c["id"], c["path"]) for c in pending(client, pid)] == [(r["change_id"], "new.tex")]
+    assert [p["path"] for kind, p in events if kind == "agent.change"] == ["new.tex"]
+    client.delete(f"{UI}/windows/w1")
+    (project / "new.tex").write_bytes(b"a\nB1\nB2\nc\n")
+    assert client.post(f"{UI}/changes/{r['change_id']}/undo").status_code == 200
+    assert (project / "new.tex").read_bytes() == b"a\nb\nc\n" and not (project / "main.tex").exists()
+
+
+@pytest.mark.parametrize("answer", [None, {"applied": False}])
+def test_edit_that_a_window_did_not_apply_leaves_no_row(client, agent, sid, pid, windows, fast, conn, answer):
+    seen = []
+
+    def reply(kind, payload):
+        id = payload["change_id"]
+        seen.append([client.post(f"{UI}/changes/{id}/{what}").status_code for what in ("keep", "undo")])
+        assert pending(client, pid) == []
+        return answer
+    announce(client, "w1", pid, "main.tex")
+    windows.reply = reply
+    assert edit(agent, sid)["applied"] is False
+    assert seen == [[409, 409]]  # there is no change until the window has made it
+    assert conn.execute("SELECT COUNT(*) FROM agent_changes").fetchone()[0] == 0
+
+
 def test_window_no_answer_means_read_again(client, agent, sid, pid, project, windows, events, fast):
     announce(client, "w1", pid, "main.tex")
     assert edit(agent, sid) == {"applied": False, "message": READ_AGAIN}

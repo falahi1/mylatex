@@ -1,7 +1,7 @@
 """Pending changes made by AI agents (spec 6.3, 6.5), and agent edits: on disk for a file no window has open, else
 by the window where that file's tab was most recently active, in its live buffer.
 
-A disk change is recorded before it is applied, so Undo is always possible; a window's change is recorded once the
+A disk change is recorded before it is applied, so Undo is always possible; a window's change counts once the
 window says it applied it (the window keeps the previous text in the meantime). Records live in the app database, so
 they survive a restart. A disk write goes through `save_text`, so History keeps the text before it (and,
 after an Undo, the agent's version too). A block is whole lines, without the unchanged
@@ -252,23 +252,34 @@ def _window_block(answer: dict | None) -> tuple[str, str, int, int, int, int] | 
 def _edit_in_window(conn: sqlite3.Connection, live: LiveWindows, hub, session: AgentSession, project: Project,
                     rel: str, window: str, old: str, new: str, reason: str) -> dict:
     """The window checks the match against its live buffer and applies it as an unsaved edit (spec 6.3); the
-    change is recorded only once it says it did."""
+    change is pending only once it says it did.
+
+    Its row is there before the window is asked, as an undone one, because a move of the file brings the paths of all
+    rows up to date in its own transaction: the change is then at the right path whenever the move comes."""
     change_id = uuid.uuid4().hex
     reason = _one_line(reason)
-    answers = live.request(project.id, "edit", {
-        "project_id": project.id, "path": rel, "old": old, "new": new, "change_id": change_id,
-        "label": session.label, "colour": session.colour, "reason": reason,
-    }, [window], WINDOW_TIMEOUT_S)
-    answer = answers.get(window)
-    block = _window_block(answer)
+    with _lock:
+        _insert(conn, Change(change_id, project.id, rel, session.id, session.label, session.colour, reason, _now(),
+                             "", "", 1, 1, 1, 0, "undone"))
+    block = None
+    try:
+        answers = live.request(project.id, "edit", {
+            "project_id": project.id, "path": rel, "old": old, "new": new, "change_id": change_id,
+            "label": session.label, "colour": session.colour, "reason": reason,
+        }, [window], WINDOW_TIMEOUT_S)
+        answer = answers.get(window)
+        block = _window_block(answer)
+    finally:
+        if block is None:
+            with _lock:
+                conn.execute("DELETE FROM agent_changes WHERE id = ?", (change_id,))
     if block is None:
         # A tab in conflict, deleted or unchecked waits for the user: reading again would not help.
         return _refused(WAITS_FOR_USER if (answer or {}).get("needs_decision") is True else READ_AGAIN)
-    before, after, first, last, copies, which = block
-    change = Change(change_id, project.id, rel, session.id, session.label, session.colour, reason, _now(),
-                    before, after, first, last, copies, which, "pending")
     with _lock:
-        _insert(conn, change)
+        conn.execute("UPDATE agent_changes SET before_text = ?, after_text = ?, start_line = ?, end_line = ?, "
+                     "occurrences = ?, occurrence = ?, state = 'pending' WHERE id = ?", (*block, change_id))
+        change = get_change(conn, change_id)
     remember_edit(session, rel, old, new)
     hub.publish("agent.change", _event(change))
     return {"applied": True, "change_id": change.id}
