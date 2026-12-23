@@ -491,7 +491,7 @@ def _naming(root: Path, path: str, new: str | None = None) -> Iterator[None]:
 def _naming_draft(path: str) -> Iterator[None]:
     try:
         yield
-    except (OSError, FileLocked) as exc:
+    except (OSError, FileLocked, FileOperationFailed) as exc:
         raise _draft_error(path, exc) from exc
 
 
@@ -506,10 +506,18 @@ def _signature(path: Path) -> tuple[int, ...]:
     return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
 
 
+def _is_spelled(root: Path, rel: str) -> bool:
+    """Whether a file or folder is there, in this spelling."""
+    try:
+        return posixpath.basename(rel) in os.listdir((root / rel).parent)
+    except FileNotFoundError:
+        return False
+
+
 def _is_at(root: Path, rel: str, itself: tuple[int, int]) -> bool:
     """Whether that very file or folder is there, in this spelling."""
     try:
-        return _identity(root / rel) == itself and posixpath.basename(rel) in os.listdir((root / rel).parent)
+        return _identity(root / rel) == itself and _is_spelled(root, rel)
     except FileNotFoundError:
         return False
 
@@ -640,27 +648,42 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
     new_blobs: list[Path] = []
     asides: dict[str, str] = {}
     edited: list[tuple[str, str]] = []
+    unmoved: set[str] = set()  # new paths of renames that failed
+    refused: set[str] = set()  # files whose edit failed: a failed atomic write has not touched the file
 
     def rename(src: str, dst: str) -> None:
         with _naming(root, src, dst):
             itself = _identity(root / src)
             undo.add(lambda: rename_back(src, dst, itself), src, dst)
-            _rename_retrying(root / src, root / dst)
+            try:
+                _rename_retrying(root / src, root / dst)
+            except Exception:
+                unmoved.add(dst)
+                raise
 
     def rename_back(src: str, dst: str, itself: tuple[int, int]) -> None:
-        if not _is_at(root, src, itself):
-            with _naming(root, dst, src):
-                _rename_retrying(root / dst, root / src)
+        if _is_at(root, src, itself):
+            return
+        # What is at the old place may be another program's: if nothing is at the new one, the rename never happened.
+        if not _is_spelled(root, dst) and (dst in unmoved or os.path.lexists(root / src)):
+            return
+        with _naming(root, dst, src):
+            _rename_retrying(root / dst, root / src)
 
     def restore(rel: str, unwritten: tuple[int, ...], ours: str, before: bytes) -> None:
-        if _signature(root / rel) == unwritten:
-            return
-        with _naming(root, rel):
-            now = _read_bytes_with_retry(root / rel, rel)
-        if now == before:
-            return
-        if hash_bytes(now) != ours:  # another program's newer text is not overwritten
-            raise _changed(rel)
+        try:
+            if _signature(root / rel) == unwritten:
+                return
+            with _naming(root, rel):
+                now = _read_bytes_with_retry(root / rel, rel)
+            if now == before:
+                return
+            if hash_bytes(now) != ours:  # another program's newer text is not overwritten
+                raise _changed(rel)
+        except (OSError, StudioError):
+            if rel in refused:  # whatever has become of the file, it was not our edit
+                return
+            raise
         _write(root, rel, before)
 
     def restore_session(before: bytes) -> None:
@@ -699,7 +722,11 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                 before = _read_expected(root, new, plan.hashes[path])
                 after = _edited(before, own)
                 undo.add(partial(restore, new, _signature(root / new), hash_bytes(after), before), path)
-                _write(root, new, after)
+                try:
+                    _write(root, new, after)
+                except Exception:
+                    refused.add(new)
+                    raise
                 edited.append((new, hash_bytes(after)))
             with _tx(conn):  # rolled back by any failure up to its commit, which comes last
                 conn.execute("INSERT INTO finished_moves VALUES (?)", (marker,))

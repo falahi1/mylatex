@@ -563,6 +563,92 @@ def test_items_changed_since_the_plan(conn, paths, project, root, gone):
     assert state(project, conn, paths) == before
 
 
+@pytest.mark.parametrize("item", [("plot.png", "parts/plot.png"), ("plot.png", "Plot.png")], ids=["move", "case"])
+def test_rename_that_never_happened_needs_no_undo(monkeypatch, conn, paths, project, root, item):
+    """Another program replaced the file and still holds it: it is where it was."""
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item(*item)], {})
+    before = state(project, conn, paths)
+
+    def rename(src, dst):
+        put(root, "newer.png", b"newer")
+        os.replace(root / "newer.png", src)
+        raise PermissionError(13, "held")
+    monkeypatch.setattr(move, "_rename_retrying", rename)
+    with pytest.raises(FileLocked) as e:
+        apply_move(conn, paths, project, plan, False)
+    assert e.value.detail["path"] == "plot.png"
+    before["files"]["plot.png"] = b"newer"
+    assert state(project, conn, paths) == before
+
+
+def test_item_deleted_just_before_its_rename(monkeypatch, conn, paths, project, root):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("ch", "parts/ch"), Item("plot.png", "parts/plot.png")], {})
+    before = state(project, conn, paths)
+    real = move._rename_retrying
+
+    def rename(src, dst):
+        if src.name == "plot.png":
+            src.unlink()
+        real(src, dst)
+    monkeypatch.setattr(move, "_rename_retrying", rename)
+    with pytest.raises(MoveChanged) as e:
+        apply_move(conn, paths, project, plan, False)
+    assert e.value.detail == {"path": "plot.png"}
+    del before["files"]["plot.png"]
+    assert state(project, conn, paths) == before
+
+
+def test_moved_item_that_is_nowhere_is_told(monkeypatch, conn, paths, project, root):
+    """Its rename did happen, so that it can't be put back is not kept quiet."""
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {})
+
+    def fail(*args):
+        (root / "parts/plot.png").unlink()
+        raise OSError(5, "injected")
+    monkeypatch.setattr(move, "follow_move", fail)
+    with pytest.raises(MoveIncomplete) as e:
+        apply_move(conn, paths, project, plan, False)
+    assert [f["path"] for f in e.value.detail["files"]] == ["plot.png"]
+
+
+@pytest.mark.parametrize("then", ["readable", "locked", "gone"])
+def test_edit_that_was_never_written_needs_no_undo(monkeypatch, conn, paths, project, root, share_lock, then):
+    """Another program changed the file while the write was refused: its text stays, and is not called unrestored."""
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+    lock, release = share_lock
+
+    def write(path, data):
+        put(root, "main.tex", b"newer")
+        if then == "locked":
+            lock(root / "main.tex")
+        elif then == "gone":
+            (root / "main.tex").unlink()
+        raise FileLocked("main.tex is locked by another program", {"reason": "locked"})
+    monkeypatch.setattr(move, "atomic_write_bytes", write)
+    with pytest.raises(FileLocked) as e:
+        apply_move(conn, paths, project, plan, True)
+    release()
+    assert e.value.detail["path"] == "main.tex"
+    assert (root / "ch/one.tex").exists() and names(root / "parts") == []
+    assert (root / "main.tex").exists() == (then != "gone")
+    if then != "gone":
+        assert (root / "main.tex").read_bytes() == b"newer"
+
+
+def test_draft_that_cannot_be_written_is_named(monkeypatch, conn, paths, project):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+    before = state(project, conn, paths)
+    fail_on(monkeypatch, drafts, "atomic_write_bytes", 1,
+            FileOperationFailed("The file could not be written", {"errno": 5}))
+    with pytest.raises(FileOperationFailed) as e:
+        apply_move(conn, paths, project, plan, True)
+    assert e.value.detail == {"path": "ch/one.tex"} and "one.tex" in e.value.message
+    assert state(project, conn, paths) == before
+
+
 def test_failed_undo_says_where_files_are(monkeypatch, conn, paths, project, root):
     monkeypatch.setattr(registry, "RENAME_WAITS_S", ())
     plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
