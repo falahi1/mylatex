@@ -73,7 +73,9 @@ class FileOperationFailed(StudioError):
 
 
 class MoveIncomplete(StudioError):
-    """A failed move could not be undone completely."""
+    """A failed move could not be undone completely. `detail`: `files` and `drafts` (unsaved work), each a list of
+    {"path": old path, "now": where it is}, and `tabs`, true if the stored window sessions may name the new paths. A
+    file whose `now` is its old path is in its place, but its old text could not be put back; that is in History."""
     code, status = "move_incomplete", 500
 
 

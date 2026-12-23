@@ -60,14 +60,12 @@ def save_session(paths: AppPaths, s: Session) -> None:
     atomic_write_bytes(paths.session_file, s.model_dump_json().encode("utf-8"))
 
 
-def move_session_paths(paths: AppPaths, project_id: str, moves: list[tuple[str, str]]) -> bytes | None:
-    """Point the project's stored tabs at the new paths. Returns the file's previous bytes, or None if it was not
-    changed. A damaged file is left for `load_session`."""
+def move_session_paths(paths: AppPaths, project_id: str, moves: list[tuple[str, str]]) -> None:
+    """Point the project's stored tabs at the new paths. A damaged file is left for `load_session`."""
     try:
-        before = paths.session_file.read_bytes()
-        session = Session.model_validate_json(before)
+        session = Session.model_validate_json(paths.session_file.read_bytes())
     except (FileNotFoundError, ValidationError):
-        return None
+        return
     move = path_mover(moves)
     changed = False
     for window in session.windows:
@@ -82,7 +80,5 @@ def move_session_paths(paths: AppPaths, project_id: str, moves: list[tuple[str, 
         active = window.active_tab and move(window.active_tab)
         changed = changed or bool(arrived) or active != window.active_tab
         window.active_tab = active
-    if not changed:
-        return None
-    save_session(paths, session)
-    return before
+    if changed:
+        save_session(paths, session)

@@ -10,12 +10,19 @@ from studio.errors import DiskFull, FileLocked, FileOperationFailed
 
 log = logging.getLogger(__name__)
 TMP_SUFFIX = ".studio-tmp"
+SIDE_NAME_LENGTH = 24  # of the name of a temporary or set-aside file, see `side_name`
 RETRY_DELAYS_S = (0.1, 0.5)
 _DISK_FULL_WINERRORS = (39, 112)  # ERROR_HANDLE_DISK_FULL, ERROR_DISK_FULL
 
 
 def hash_bytes(data: bytes) -> str:
     return hashlib.sha256(data).hexdigest()
+
+
+def side_name(suffix: str) -> str:
+    """A free name for a file kept beside another for a moment. It is short, and does not grow with the other's
+    name, so that it fits where that one does; 48 random bits keep it unique."""
+    return f".{uuid.uuid4().hex[:12]}{suffix}"
 
 
 def _is_disk_full(exc: OSError) -> bool:
@@ -38,8 +45,7 @@ def _replace_with_retry(tmp: Path, target: Path) -> None:
 def atomic_write_bytes(target: Path, data: bytes) -> None:
     """Replace target with data, or leave target unchanged."""
     target = Path(target)
-    # The name must not grow with the target's: a long filename would overflow 255 characters.
-    tmp = target.with_name(f".{uuid.uuid4().hex}{TMP_SUFFIX}")
+    tmp = target.with_name(side_name(TMP_SUFFIX))
     try:
         with open(tmp, "wb") as f:
             f.write(data)

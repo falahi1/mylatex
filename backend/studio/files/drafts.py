@@ -4,13 +4,16 @@ import logging
 import os
 import shutil
 import sqlite3
+import time
+from collections.abc import Callable
 from dataclasses import asdict, dataclass, replace
+from functools import partial
 from pathlib import Path
 from typing import get_args
 
 from studio.config import AppPaths
 from studio.errors import TargetExists, Unencodable
-from studio.files.atomic import atomic_write_bytes
+from studio.files.atomic import RETRY_DELAYS_S, atomic_write_bytes
 from studio.files.textcodec import Encoding, Eol
 
 
@@ -39,11 +42,15 @@ def _file(paths: AppPaths, project_id: str, rel_path: str) -> Path:
     return _dir(paths, project_id) / (hashlib.sha256(key).hexdigest() + ".json")
 
 
+def _dump(draft: Draft) -> bytes:
+    return json.dumps(asdict(draft), ensure_ascii=False).encode("utf-8")
+
+
 def write_draft(paths: AppPaths, project_id: str, draft: Draft) -> None:
     f = _file(paths, project_id, draft.rel_path)
     f.parent.mkdir(parents=True, exist_ok=True)
     try:
-        data = json.dumps(asdict(draft), ensure_ascii=False).encode("utf-8")
+        data = _dump(draft)
     except UnicodeEncodeError:
         raise Unencodable("The draft contains characters that cannot be stored") from None
     atomic_write_bytes(f, data)
@@ -53,22 +60,52 @@ def clear_draft(paths: AppPaths, project_id: str, rel_path: str) -> None:
     _file(paths, project_id, rel_path).unlink(missing_ok=True)
 
 
+def _retrying[T](action: Callable[[], T]) -> T:
+    """action(), tried again after short waits while another program holds the file."""
+    for delay in RETRY_DELAYS_S:
+        try:
+            return action()
+        except PermissionError:
+            time.sleep(delay)
+    return action()
+
+
+def draft_checker(paths: AppPaths, project_id: str) -> Callable[[str], bool]:
+    """A function telling whether a path has a draft file now, readable or not."""
+    held = {f.name for f in _dir(paths, project_id).glob("*.json")}
+    return lambda rel_path: _file(paths, project_id, rel_path).name in held
+
+
 def move_draft(paths: AppPaths, project_id: str, src: str, dst: str) -> None:
     """The draft of `src`, if there is one, becomes the draft of `dst`. Never overwrites another draft."""
     old, new = _file(paths, project_id, src), _file(paths, project_id, dst)
     if new != old and new.exists():
         raise TargetExists("A draft with that name exists", {"path": dst})
     try:
-        draft = Draft(**json.loads(old.read_text(encoding="utf-8")))
+        draft = Draft(**json.loads(_retrying(lambda: old.read_text(encoding="utf-8"))))
     except FileNotFoundError:
         return
     write_draft(paths, project_id, replace(draft, rel_path=dst))
     if new != old:
         try:
-            old.unlink(missing_ok=True)
+            _retrying(lambda: old.unlink(missing_ok=True))
         except OSError:
             new.unlink(missing_ok=True)
             raise
+
+
+def undo_move_draft(paths: AppPaths, project_id: str, draft: Draft, dst: str) -> None:
+    """Reverse `move_draft` of `draft` to `dst`, however far it came."""
+    old, new = _file(paths, project_id, draft.rel_path), _file(paths, project_id, dst)
+    if old == new or not old.exists():
+        move_draft(paths, project_id, dst, draft.rel_path)
+        return
+    if not new.exists():
+        return
+    if Draft(**json.loads(old.read_text(encoding="utf-8"))) != draft:
+        raise TargetExists("A newer draft has taken its place", {"path": draft.rel_path})
+    if new.read_bytes() == _dump(replace(draft, rel_path=dst)):  # else it is another draft, which was in the way
+        new.unlink()
 
 
 def _storable(s: object) -> bool:
@@ -88,15 +125,21 @@ def _valid(d: Draft) -> bool:
             and d.encoding in _ENCODINGS and d.eol in _EOLS and _storable(d.saved_at))
 
 
-def list_drafts(paths: AppPaths, project_id: str) -> list[Draft]:
+def list_drafts(paths: AppPaths, project_id: str, strict: bool = False) -> list[Draft]:
+    """The project's drafts; damaged files are skipped. A file that can't be read now is skipped too, or with
+    `strict`, after short retries, raises its OSError with that file as `filename`."""
     d = _dir(paths, project_id)
     if not d.is_dir():
         return []
     drafts = []
     for f in d.glob("*.json"):
         try:
-            draft = Draft(**json.loads(f.read_text(encoding="utf-8")))
-        except (ValueError, TypeError, OSError, RecursionError):  # corrupt draft: skip, never fatal
+            text = _retrying(partial(f.read_text, encoding="utf-8")) if strict else f.read_text(encoding="utf-8")
+            draft = Draft(**json.loads(text))
+        except (ValueError, TypeError, OSError, RecursionError) as exc:  # corrupt draft: skip, never fatal
+            if strict and isinstance(exc, OSError) and not isinstance(exc, FileNotFoundError):
+                exc.filename = str(f)
+                raise
             log.warning("skipping unreadable draft file %s", f.name)
             continue
         if not _valid(draft):

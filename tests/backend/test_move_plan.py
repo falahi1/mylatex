@@ -9,8 +9,8 @@ from studio.agent.changes import Change, _insert, _line_hits, _line_span
 from studio.analysis.refs import apply_edits
 from studio.errors import FileLocked, InvalidRequest, NotFound, PathOutsideProject
 from studio.files import move
-from studio.files.atomic import hash_bytes
-from studio.files.drafts import Draft, write_draft
+from studio.files.atomic import SIDE_NAME_LENGTH, TMP_SUFFIX, hash_bytes, side_name
+from studio.files.drafts import Draft, _file, write_draft
 from studio.files.move import MAX_FULL_PATH, Block, Clash, Item, plan_move
 from studio.files.save import read_text
 from studio.projects.profiles import add_main_file
@@ -290,12 +290,57 @@ def test_leftover_draft_at_destination_is_a_clash(plan, paths, root):
     assert plan(("ch", "figures/ch"), on_clash={"ch": "keep_both"}).items == (Item("ch", "figures/ch (2)"),)
 
 
+@pytest.mark.parametrize("there", [False, True], ids=["file is gone", "file is there"])
+def test_damaged_draft_at_destination_is_a_clash(plan, paths, root, there):
+    put(root, "ch/deep/one.tex")
+    for name in ("figures/plot.png", "figures/ch/deep/one.tex"):
+        put(paths.drafts, _file(paths, plan.project.id, name).relative_to(paths.drafts).as_posix(), b"{damaged")
+    if there:
+        put(root, "figures/plot.png")
+    for name in ("plot.png", "ch"):
+        clash, = plan((name, f"figures/{name}")).clashes
+        assert not clash.can_replace and "unsaved work" in clash.why_not
+        with pytest.raises(InvalidRequest):
+            plan((name, f"figures/{name}"), on_clash={name: "replace"})
+    assert plan(("ch", "figures/ch"), on_clash={"ch": "keep_both"}).items == (Item("ch", "figures/ch (2)"),)
+
+
+@pytest.mark.parametrize("rel, whose", [("main.tex", "main.tex"), ("deleted.tex", "a file in this project")])
+def test_locked_draft_stops_the_plan(plan, paths, share_lock, rel, whose):
+    draft(paths, plan.project, rel)
+    lock, _ = share_lock
+    lock(_file(paths, plan.project.id, rel))
+    with pytest.raises(FileLocked) as e:
+        plan(("plot.png", "figures/plot.png"))
+    assert e.value.message == f"The unsaved work of {whose} is locked by another program"
+    assert e.value.detail == {"reason": "locked", **({"path": rel} if whose == rel else {})}
+
+
 def test_unsaved_text_of_a_deleted_file_at_destination_is_a_clash(plan):
     clash, = plan(("plot.png", "figures/plot.png"), unsaved=frozenset({"figures/plot.png"})).clashes
     assert not clash.can_replace
 
 
 # ---- Blocks -----------------------------------------------------------------------------------
+
+def test_names_beside_a_file_must_fit(plan, root, monkeypatch):
+    """A replaced file is set aside, and an edit is written, under a name of 24 characters beside the file."""
+    assert len(side_name(".studio-old")) == len(side_name(TMP_SUFFIX)) == SIDE_NAME_LENGTH
+    folder = "figures/" + "d" * 40
+    put(root, f"{folder}/p.png", b"old")
+    put(root, "p.png")
+    put(root, "a.tex", b"\\documentclass{article}\\addbibresource{refs.bib}\\begin{document}\\end{document}")
+    put(root, "refs.bib")
+    limit = len(str(root / folder)) + 1 + SIDE_NAME_LENGTH
+    replaced = ("p.png", f"{folder}/p.png"), {"p.png": "replace"}
+    monkeypatch.setattr(move, "MAX_FULL_PATH", limit)
+    assert plan(replaced[0], on_clash=replaced[1]).blocked == ()
+    assert plan(("a.tex", f"{folder}/a.tex")).blocked == ()
+    monkeypatch.setattr(move, "MAX_FULL_PATH", limit - 1)
+    assert plan(replaced[0], on_clash=replaced[1]).blocked == (Block("path_too_long", f"{folder}/p.png", False),)
+    p = plan(("a.tex", f"{folder}/a.tex"))
+    assert p.blocked == (Block("path_too_long", "a.tex", True),) and "a.tex" in {e.path for e in p.paths.edits}
+
 
 def test_unsaved_moved_file_blocks(plan, root):
     put(root, "ch/deep/one.tex")

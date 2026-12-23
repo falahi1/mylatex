@@ -14,6 +14,7 @@ import uuid
 from collections.abc import Callable, Container, Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
+from functools import partial
 from pathlib import Path
 from typing import Literal
 
@@ -26,10 +27,11 @@ from studio.analysis.roots import detect_roots
 from studio.config import AppPaths
 from studio.errors import (FileLocked, FileOperationFailed, InvalidRequest, MoveChanged, MoveIncomplete, NotFound,
                            StudioError, TrashUnavailable)
-from studio.files.atomic import atomic_write_bytes, hash_bytes
+from studio.files.atomic import SIDE_NAME_LENGTH, atomic_write_bytes, hash_bytes, side_name
 from studio.files.classify import classify
 from studio.files.cloud import is_cloud_only
-from studio.files.drafts import list_drafts, move_draft
+from studio.files.drafts import _file as _draft_file
+from studio.files.drafts import Draft, draft_checker, list_drafts, move_draft, undo_move_draft
 from studio.files.history import record
 from studio.files.ops import _DRIVE_FIXED, TreeNode, _drive_type, build_tree
 from studio.files.pathguard import canonical_rel, path_mover, resolve_in_project, validate_name
@@ -87,7 +89,8 @@ class MoveResult:
     moves: tuple[Item, ...]
     edited: tuple[tuple[str, str], ...]  # (new path, hash) of each file whose lines were changed
     main_files_moved: bool
-    kept_aside: tuple[str, ...]  # where replaced files are that could not be sent to the Recycle Bin or deleted
+    # (path, where it is now) of each replaced file that could not be sent to the Recycle Bin or deleted
+    kept_aside: tuple[tuple[str, str], ...]
 
 
 @dataclass(frozen=True)
@@ -97,6 +100,7 @@ class _InUse:
     unsaved: frozenset[str]
     drafts: frozenset[str]
     agent: frozenset[str]
+    has_draft: Callable[[str], bool]  # also true of a draft file that can't be read
 
 
 def _key(rel: str) -> str:
@@ -199,7 +203,7 @@ def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[s
         return "It is a main file."
     if key in in_use.unsaved:
         return "It has unsaved edits."
-    if key in in_use.drafts:
+    if key in in_use.drafts or in_use.has_draft(item.dst):
         return "It has unsaved work from an earlier session."
     if key in in_use.agent:
         return "It has a change by an agent that is waiting for you."
@@ -208,6 +212,13 @@ def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[s
     if _needs_missing_bin(target):
         return "This drive has no Recycle Bin to keep the old file in."
     return None
+
+
+def _contents(root: Path, src: str, drafts: Iterable[str]) -> list[str]:
+    """What the item takes along, as endings of its path: itself, and below a folder every file and draft."""
+    own, top = _key(src), root / src
+    below = [os.path.join(folder, name)[len(str(top)):] for folder, _, names in os.walk(top) for name in names]
+    return ["", *below, *(held[len(own):] for held in drafts if held != own and _within(held, own))]
 
 
 def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
@@ -219,13 +230,17 @@ def _settle_clashes(root: Path, items: list[Item], on_clash: dict[str, OnClash],
     replaced: set[str] = set()
     clashes: list[Clash] = []
     claimed: set[str] = set()  # new names of the items so far
+    contents: dict[str, list[str]] = {}
 
     def taken(dst: str, src: str) -> bool:
         key, own = _key(dst), _key(src)
         if key == own:  # only the case of its name changes
             return False
+        if src not in contents:
+            contents[src] = _contents(root, src, in_use.drafts)
         return os.path.lexists(root / dst) or any(
-            _within(held, key) and not _within(held, own) for held in in_use.drafts | in_use.unsaved)
+            _within(held, key) and not _within(held, own) for held in in_use.drafts | in_use.unsaved) or any(
+            in_use.has_draft(dst + ending) for ending in contents[src])
 
     for item in items:
         second = _key(item.dst) in claimed
@@ -276,6 +291,27 @@ def _files(root: Path) -> tuple[frozenset[str], list[str]]:
 
     walk(build_tree(root, limit=sys.maxsize)[0])
     return frozenset(found), sorted(links)
+
+
+def _draft_error(path: str | None, exc: Exception) -> StudioError:
+    """Why the draft of `path` can't be used; None if it is not known whose draft it is."""
+    whose = posixpath.basename(path) if path else "a file in this project"
+    known = {"path": path} if path else {}
+    if isinstance(exc, (PermissionError, FileLocked)):
+        return FileLocked(f"The unsaved work of {whose} is locked by another program", {"reason": "locked", **known})
+    return FileOperationFailed(f"The unsaved work of {whose} can't be read or moved", known)
+
+
+def _list_drafts(paths: AppPaths, project: Project, root: Path,
+                 moves: Iterable[tuple[str, str]] = ()) -> list[Draft]:
+    """The project's drafts, or an error if one can't be read now. `moves` are those already made on disk."""
+    try:
+        return list_drafts(paths, project.id, strict=True)
+    except OSError as exc:
+        old_path = path_mover((new, old) for old, new in moves)
+        path = next((old for old in map(old_path, sorted(_files(root)[0]))
+                     if _draft_file(paths, project.id, old) == Path(exc.filename or "")), None)
+        raise _draft_error(path, exc) from exc
 
 
 def _read_sources(root: Path, files: Iterable[str]) -> tuple[dict[str, Source], dict[str, str], list[str], list[str]]:
@@ -339,6 +375,16 @@ def _move_blocks(root: Path, by_src: dict[str, Item], moved: dict[str, str], lin
     return blocks + [Block("path_too_long", path, False) for _, path in longest.values()]
 
 
+def _side_blocks(root: Path, replaced: Iterable[str], edited: Iterable[str],
+                 moves: list[tuple[str, str]]) -> list[Block]:
+    """Files beside which the short-lived file does not fit that a replacement or an edit needs."""
+    def fits(rel: str) -> bool:
+        return _length((root / rel).parent) + 1 + SIDE_NAME_LENGTH <= MAX_FULL_PATH
+    move = path_mover(moves)
+    return ([Block("path_too_long", path, False) for path in sorted(replaced) if not fits(path)]
+            + [Block("path_too_long", path, True) for path in dict.fromkeys(edited) if not fits(move(path))])
+
+
 def _undo_lost(text: str, edits: list[Edit], change: Change) -> bool:
     """Whether the agent's block, found in `text` now, would not be found in its place after the edits: one of
     them is inside it, or makes another line the same as it."""
@@ -386,8 +432,8 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
     selected, blocked = _selected(root, items)
     pending = list_pending(conn, project.id)
     main_files = [m.rel_path for m in list_main_files(conn, project.id)]
-    in_use = _InUse(_keys(main_files), _keys(unsaved), _keys(d.rel_path for d in list_drafts(paths, project.id)),
-                    _keys(c.path for c in pending))
+    in_use = _InUse(_keys(main_files), _keys(unsaved), _keys(d.rel_path for d in _list_drafts(paths, project, root)),
+                    _keys(c.path for c in pending), draft_checker(paths, project.id))
     moving, replaced, clashes = _settle_clashes(root, selected, on_clash, in_use)
     if silent:
         blocked.append(Block("window_silent", None, False))
@@ -411,6 +457,7 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
         styles = sorted(path for path in moved if path in files and path.lower().endswith(PACKAGE_SUFFIXES))
         stops = _move_blocks(root, by_src, moved, links, unsaved)
         blocked += stops
+        blocked += _side_blocks(root, replaced, (e.path for e in path_plan.edits), [(i.src, i.dst) for i in moving])
         blocked += _update_blocks(root, path_plan.edits, sources, in_use, pending,
                                   _keys(b.path for b in stops if b.code == "unsaved"))
     return MovePlan(tuple(moving), replaced, tuple(clashes), tuple(blocked), path_plan, hashes, tuple(cloud_only),
@@ -420,17 +467,51 @@ def plan_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, items
 # ---- Moving -----------------------------------------------------------------------------------
 
 @contextmanager
-def _naming(path: str) -> Iterator[None]:
-    """Turn what goes wrong with the file or folder into an error that names it."""
+def _naming(root: Path, path: str, new: str | None = None) -> Iterator[None]:
+    """Turn what goes wrong with the file or folder, or with its move to `new`, into an error that names it."""
     try:
         yield
     except (FileNotFoundError, FileExistsError) as exc:
-        raise _changed(path) from exc
+        if isinstance(exc, FileExistsError) or not os.path.lexists(root / path):
+            raise _changed(path) from exc
+        if new is not None and os.path.lexists(root / new):
+            raise _changed(path) from exc
+        if new is not None and not (root / new).parent.is_dir():
+            raise NotFound("Folder not found", {"path": posixpath.dirname(new)}) from exc
+        # Windows also says "not found" of a name that does not fit, which another preview would not change.
+        raise FileOperationFailed(f"{posixpath.basename(path)} could not be moved or changed", {"path": path}) from exc
     except (PermissionError, FileLocked) as exc:
         raise FileLocked(f"{posixpath.basename(path)} is locked by another program",
                          {"reason": "locked", "path": path}) from exc
-    except OSError as exc:
-        raise FileOperationFailed("The operation failed", {"path": path, "errno": exc.errno}) from exc
+    except (OSError, FileOperationFailed) as exc:
+        raise FileOperationFailed(f"{posixpath.basename(path)} could not be moved or changed", {"path": path}) from exc
+
+
+@contextmanager
+def _naming_draft(path: str) -> Iterator[None]:
+    try:
+        yield
+    except (OSError, FileLocked) as exc:
+        raise _draft_error(path, exc) from exc
+
+
+def _identity(path: Path) -> tuple[int, int]:
+    info = os.lstat(path)
+    return info.st_dev, info.st_ino
+
+
+def _signature(path: Path) -> tuple[int, ...]:
+    """Changes when the file is written to or replaced."""
+    info = os.lstat(path)
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns
+
+
+def _is_at(root: Path, rel: str, itself: tuple[int, int]) -> bool:
+    """Whether that very file or folder is there, in this spelling."""
+    try:
+        return _identity(root / rel) == itself and posixpath.basename(rel) in os.listdir((root / rel).parent)
+    except FileNotFoundError:
+        return False
 
 
 def _changed(path: str) -> MoveChanged:
@@ -439,7 +520,7 @@ def _changed(path: str) -> MoveChanged:
 
 def _read_expected(root: Path, rel: str, expected: str) -> bytes:
     """The file's content, if it still has the hash it was planned with."""
-    with _naming(rel):
+    with _naming(root, rel):
         data = _read_bytes_with_retry(root / rel, rel)
     if hash_bytes(data) != expected:
         raise _changed(rel)
@@ -447,7 +528,7 @@ def _read_expected(root: Path, rel: str, expected: str) -> bytes:
 
 
 def _write(root: Path, rel: str, data: bytes) -> None:
-    with _naming(rel):
+    with _naming(root, rel):
         recent_writes.note(root / rel, hash_bytes(data))
         atomic_write_bytes(root / rel, data)
 
@@ -478,39 +559,41 @@ def follow_move(conn: sqlite3.Connection, project_id: str, moves: list[tuple[str
 
 
 class _Undo:
-    """The reverse of each step done so far."""
+    """The reverse of each step begun so far."""
 
     def __init__(self) -> None:
         self._steps: list[tuple[Callable[[], object], str, str | None, bool]] = []
 
     def add(self, reverse: Callable[[], object], path: str = "", now: str | None = None, draft: bool = False) -> None:
-        """`path` is what the step changed, by its old path, and `now` where the step put it, if elsewhere. A step
-        without a path holds nothing of the user's."""
+        """`path` is what the step changes, by its old path, and `now` where the step puts it, if elsewhere. The step
+        without a path is the one for the stored window sessions."""
         self._steps.append((reverse, path, now, draft))
 
-    def run(self) -> dict[str, list[dict[str, str]]] | None:
-        """Reverse everything, last step first. Returns where the files and drafts are that could not be put back."""
+    def run(self) -> dict[str, object] | None:
+        """Reverse everything, last step first. Returns what could not be put back, as `MoveIncomplete` tells it."""
         failed = []
         for step in reversed(self._steps):
             try:
                 step[0]()
             except Exception:
                 log.exception("could not undo a step of a move: %s", step[1] or "stored window sessions")
-                if step[1]:
-                    failed.append(step)
+                failed.append(step)
         if not failed:
             return None
         # A changed file whose text could not be put back may also be in a place that could not be undone.
         where = path_mover((path, now) for _, path, now, draft in failed if now and not draft)
-        files = {path: where(path) for _, path, _, draft in reversed(failed) if not draft}
+        files = {path: where(path) for _, path, _, draft in reversed(failed) if path and not draft}
         return {"files": [{"path": path, "now": now} for path, now in files.items()],
+                "tabs": any(not path for _, path, _, _ in failed),
                 "drafts": [{"path": path, "now": now} for _, path, now, draft in reversed(failed) if draft and now]}
 
 
-def _forget_entries(conn: sqlite3.Connection, project_id: str, entries: list[str], blobs: list[Path]) -> None:
-    """Take back history entries, and those of their files that did not exist before."""
+def _forget_entries(conn: sqlite3.Connection, project_id: str, last: int, blobs: list[Path]) -> None:
+    """Take back the move's history entries, which are those after row `last` (the save lock keeps others out), and
+    those of their files that did not exist before."""
     try:
-        conn.executemany("DELETE FROM history_entries WHERE id = ?", [(entry,) for entry in entries])
+        conn.execute("DELETE FROM history_entries WHERE project_id = ? AND reason = 'before_move' AND rowid > ?",
+                     (project_id, last))
         for blob in blobs:
             if not conn.execute("SELECT 1 FROM history_entries WHERE project_id = ? AND content_hash = ? LIMIT 1",
                                 (project_id, blob.name)).fetchone():
@@ -519,8 +602,9 @@ def _forget_entries(conn: sqlite3.Connection, project_id: str, entries: list[str
         log.exception("could not remove the history entries of an undone move")
 
 
-def _discard(root: Path, asides: dict[str, str]) -> tuple[str, ...]:
-    """Remove the replaced files (old path: where it is set aside). The move stands whatever happens here."""
+def _discard(root: Path, asides: dict[str, str]) -> tuple[tuple[str, str], ...]:
+    """Remove the replaced files (old path: where it is set aside). The move stands whatever happens here. Returns
+    those that are still there."""
     kept = []
     for path, aside in asides.items():
         try:
@@ -530,7 +614,7 @@ def _discard(root: Path, asides: dict[str, str]) -> tuple[str, ...]:
                 send2trash(str(root / aside))
         except Exception as exc:
             log.warning("could not remove the replaced file %s; it is kept as %s (%s)", path, aside, exc)
-            kept.append(aside)
+            kept.append((path, aside))
     return tuple(kept)
 
 
@@ -553,61 +637,90 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
     moves = [(item.src, item.dst) for item in plan.items]
     move = path_mover(moves)
     undo = _Undo()
-    entries: list[str] = []
     new_blobs: list[Path] = []
     asides: dict[str, str] = {}
     edited: list[tuple[str, str]] = []
 
     def rename(src: str, dst: str) -> None:
-        with _naming(src):
+        with _naming(root, src, dst):
+            itself = _identity(root / src)
+            undo.add(lambda: rename_back(src, dst, itself), src, dst)
             _rename_retrying(root / src, root / dst)
 
-    def restore(rel: str, ours: str, before: bytes) -> None:
-        _read_expected(root, rel, ours)  # another program's newer text is not overwritten
+    def rename_back(src: str, dst: str, itself: tuple[int, int]) -> None:
+        if not _is_at(root, src, itself):
+            with _naming(root, dst, src):
+                _rename_retrying(root / dst, root / src)
+
+    def restore(rel: str, unwritten: tuple[int, ...], ours: str, before: bytes) -> None:
+        if _signature(root / rel) == unwritten:
+            return
+        with _naming(root, rel):
+            now = _read_bytes_with_retry(root / rel, rel)
+        if now == before:
+            return
+        if hash_bytes(now) != ours:  # another program's newer text is not overwritten
+            raise _changed(rel)
         _write(root, rel, before)
 
-    with _save_lock:
+    def restore_session(before: bytes) -> None:
+        if paths.session_file.read_bytes() != before:
+            atomic_write_bytes(paths.session_file, before)
+
+    def committed() -> bool:
         try:
+            return (not conn.in_transaction and conn.execute(
+                "SELECT 1 FROM finished_moves WHERE id = ?", (marker,)).fetchone() is not None)
+        except sqlite3.Error:
+            return False
+
+    marker = uuid.uuid4().hex  # rolled back or committed with the rest, so it tells which of the two happened
+    conn.execute("CREATE TEMP TABLE IF NOT EXISTS finished_moves (id TEXT)")
+    with _save_lock:
+        last_entry = conn.execute("SELECT coalesce(max(rowid), 0) FROM history_entries").fetchone()[0]
+        try:
+            # The reverse of each step is registered before the step, and does nothing if the step did not happen.
             for path in [*edits, *sources]:
                 data = _read_expected(root, path, plan.hashes[path])
                 blob = paths.history / project.id / plan.hashes[path]
                 if not blob.exists():
                     new_blobs.append(blob)
-                entries.append(record(conn, paths, project.id, path, data, "before_move"))
+                record(conn, paths, project.id, path, data, "before_move")
             for path in replaced:
-                aside = posixpath.join(posixpath.dirname(path), f".{uuid.uuid4().hex}{_ASIDE_SUFFIX}")
-                rename(path, aside)
-                undo.add(lambda path=path, aside=aside: rename(aside, path), path, aside)
-                asides[path] = aside
-                with _naming(path):  # checked once nothing can open it by its name any more
-                    if _with_lock_retry(root / aside, _digest) != plan.hashes[path]:
+                asides[path] = posixpath.join(posixpath.dirname(path), side_name(_ASIDE_SUFFIX))
+                rename(path, asides[path])
+                with _naming(root, path):  # checked once nothing can open it by its name any more
+                    if _with_lock_retry(root / asides[path], _digest) != plan.hashes[path]:
                         raise _changed(path)
             for src, dst in moves:
                 rename(src, dst)
-                undo.add(lambda src=src, dst=dst: rename(dst, src), src, dst)
             for path, own in edits.items():
                 new = move(path)
                 before = _read_expected(root, new, plan.hashes[path])
                 after = _edited(before, own)
+                undo.add(partial(restore, new, _signature(root / new), hash_bytes(after), before), path)
                 _write(root, new, after)
-                undo.add(lambda new=new, ours=hash_bytes(after), before=before: restore(new, ours, before), path)
                 edited.append((new, hash_bytes(after)))
             with _tx(conn):  # rolled back by any failure up to its commit, which comes last
+                conn.execute("INSERT INTO finished_moves VALUES (?)", (marker,))
                 main_files_moved = follow_move(conn, project.id, moves)
-                for old in [draft.rel_path for draft in list_drafts(paths, project.id)]:
+                for draft in _list_drafts(paths, project, root, moves):
+                    old = draft.rel_path
                     if (new := move(old)) != old:
-                        move_draft(paths, project.id, old, new)
-                        undo.add(lambda old=old, new=new: move_draft(paths, project.id, new, old), old, new,
-                                 draft=True)
-                session = move_session_paths(paths, project.id, moves)
-                if session is not None:
-                    undo.add(lambda: atomic_write_bytes(paths.session_file, session))
+                        undo.add(partial(undo_move_draft, paths, project.id, draft, new), old, new, draft=True)
+                        with _naming_draft(old):
+                            move_draft(paths, project.id, old, new)
+                if paths.session_file.exists():
+                    undo.add(partial(restore_session, paths.session_file.read_bytes()))
+                    move_session_paths(paths, project.id, moves)
         except BaseException as exc:
-            if left := undo.run():  # the history entries stay: one may hold the only copy of a file's old text
-                raise MoveIncomplete("The move failed and could not be undone completely", left) from exc
-            _forget_entries(conn, project.id, entries, new_blobs)
-            if isinstance(exc, OSError):
-                raise FileOperationFailed("The files could not be moved", {"errno": exc.errno}) from exc
-            raise
+            if not committed():
+                if left := undo.run():  # history entries stay: one may hold the only copy of a file's old text
+                    raise MoveIncomplete("The move failed and could not be undone completely", left) from exc
+                _forget_entries(conn, project.id, last_entry, new_blobs)
+                if isinstance(exc, OSError):
+                    raise FileOperationFailed("The files could not be moved", {"errno": exc.errno}) from exc
+                raise
+            log.warning("a move was committed, then something failed; it stands", exc_info=exc)
         kept_aside = _discard(root, asides)
     return MoveResult(plan.items, tuple(edited), main_files_moved, kept_aside)

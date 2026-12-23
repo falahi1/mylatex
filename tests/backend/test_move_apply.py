@@ -10,10 +10,11 @@ from studio.agent import changes
 from studio.agent.changes import Change, _insert
 from studio.build.store import create_build, save_inputs, save_problems
 from studio.diagnostics.problems import Problem
-from studio.errors import FileLocked, FileOperationFailed, MoveChanged, MoveIncomplete, TargetExists, TrashUnavailable
-from studio.files import move
+from studio.errors import (FileLocked, FileOperationFailed, MoveChanged, MoveIncomplete, NotFound, TargetExists,
+                           TrashUnavailable)
+from studio.files import drafts, move
 from studio.files.atomic import atomic_write_bytes, hash_bytes
-from studio.files.drafts import Draft, _file, list_drafts, move_draft, write_draft
+from studio.files.drafts import Draft, _file, list_drafts, move_draft, undo_move_draft, write_draft
 from studio.files.history import list_entries, read_entry, record
 from studio.files.move import Item, apply_move, plan_move
 from studio.files.pathguard import path_mover
@@ -146,6 +147,12 @@ def fail_on(monkeypatch, target, name: str, call: int, exc: BaseException, after
     monkeypatch.setattr(target, name, wrapper)
 
 
+def raise_(exc: BaseException):
+    def raiser(*args, **kwargs):
+        raise exc
+    return raiser
+
+
 # ---- What follows -----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("item, old, new", [
@@ -275,8 +282,8 @@ def test_replaced_file_that_cannot_be_removed_is_kept(run, monkeypatch, root, na
     monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False, real=Path.unlink:
                         fail() if self.name.endswith(".studio-old") else real(self, missing_ok))
     result = run((src, f"parts/{name}"), on_clash={src: "replace"})
-    aside, = result.kept_aside
-    assert (root / aside).read_bytes() == b"replaced"
+    (path, aside), = result.kept_aside
+    assert path == f"parts/{name}" and (root / aside).read_bytes() == b"replaced"
     assert not (root / src).exists() and (root / "parts" / name).read_bytes() != b"replaced"
 
 
@@ -366,28 +373,64 @@ def test_the_undo_scenario_works_without_a_failure(conn, paths, project, root, b
 
 
 STEPS = {
-    "first history entry": (move, "record", 1, False), "third history entry": (move, "record", 3, False),
-    "first set aside": (move, "_rename_retrying", 1, False), "second set aside": (move, "_rename_retrying", 2, False),
-    "check of a file set aside": (move, "_with_lock_retry", 2, False),
-    "first rename": (move, "_rename_retrying", 3, False), "second rename": (move, "_rename_retrying", 4, False),
-    "third rename": (move, "_rename_retrying", 5, False),
-    "first edit": (move, "atomic_write_bytes", 1, False), "second edit": (move, "atomic_write_bytes", 2, False),
-    "main files": (move, "follow_rename", 3, True), "database": (move, "follow_move", 1, True),
-    "listing the drafts": (move, "list_drafts", 1, False),
-    "first draft": (move, "move_draft", 1, False), "second draft": (move, "move_draft", 2, False),
-    "session": (move, "move_session_paths", 1, False),
+    "first history entry": ("record", 1), "third history entry": ("record", 3),
+    "first set aside": ("_rename_retrying", 1), "second set aside": ("_rename_retrying", 2),
+    "check of a file set aside": ("_with_lock_retry", 2),
+    "first rename": ("_rename_retrying", 3), "second rename": ("_rename_retrying", 4),
+    "third rename": ("_rename_retrying", 5),
+    "first edit": ("atomic_write_bytes", 1), "second edit": ("atomic_write_bytes", 2),
+    "main files": ("follow_rename", 3), "database": ("follow_move", 1),
+    "listing the drafts": ("list_drafts", 1),
+    "first draft": ("move_draft", 1), "third draft": ("move_draft", 3),
+    "session": ("move_session_paths", 1),
 }
 
 
+@pytest.mark.parametrize("error", [OSError(5, "injected"), KeyboardInterrupt()], ids=["error", "interrupt"])
+@pytest.mark.parametrize("after", [False, True], ids=["before its work", "after its work"])
 @pytest.mark.parametrize("step", STEPS)
-def test_failure_at_each_step_restores_everything(monkeypatch, conn, paths, project, busy, recycled, step):
+def test_failure_at_each_step_restores_everything(monkeypatch, conn, paths, project, busy, recycled, step, after,
+                                                  error):
     before = state(project, conn, paths)
-    target, name, call, after = STEPS[step]
-    fail_on(monkeypatch, target, name, call, OSError(5, "injected"), after)
-    with pytest.raises(FileOperationFailed):
+    fail_on(monkeypatch, move, *STEPS[step], error, after)
+    with pytest.raises(FileOperationFailed if isinstance(error, OSError) else KeyboardInterrupt):
         apply_move(conn, paths, project, busy, True)
     assert state(project, conn, paths) == before
     assert recycled == [] and not conn.in_transaction
+
+
+@pytest.mark.parametrize("item", [("ch/one.tex", "ch/One.tex"), ("ch", "CH")], ids=["file", "folder"])
+@pytest.mark.parametrize("after", [False, True])
+def test_failed_case_only_rename_restores_everything(monkeypatch, conn, paths, project, item, after):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item(*item)], {})
+    before = state(project, conn, paths)
+    for step in ("_rename_retrying", "move_draft", "move_session_paths"):
+        with monkeypatch.context() as m:
+            fail_on(m, move, step, 1, KeyboardInterrupt(), after)
+            with pytest.raises(KeyboardInterrupt):
+                apply_move(conn, paths, project, plan, True)
+        assert state(project, conn, paths) == before
+
+
+@pytest.mark.parametrize("step", ["unlink", "atomic_write_bytes"])
+def test_draft_move_interrupted_halfway_is_undone(monkeypatch, conn, paths, project, step):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+    before = state(project, conn, paths)
+    if step == "unlink":  # the draft has been written under its new name
+        old, real = _file(paths, project.id, "ch/one.tex"), Path.unlink
+
+        def unlink(self, missing_ok=False):
+            if self == old:
+                raise KeyboardInterrupt
+            real(self, missing_ok)
+        monkeypatch.setattr(Path, "unlink", unlink)
+    else:
+        fail_on(monkeypatch, drafts, step, 1, KeyboardInterrupt(), after=True)
+    with pytest.raises(KeyboardInterrupt):
+        apply_move(conn, paths, project, plan, False)
+    assert state(project, conn, paths) == before
 
 
 def test_refused_history_entry_restores_everything(conn, paths, project, busy):
@@ -402,15 +445,18 @@ def test_refused_history_entry_restores_everything(conn, paths, project, busy):
 
 
 class FailingCommit:
-    """The connection, but the transaction can't be committed."""
+    """The connection, but committing the transaction raises: `error` once it is done, else before."""
 
-    def __init__(self, conn):
-        self._conn = conn
+    def __init__(self, conn, error=None):
+        self._conn, self._error = conn, error
 
     def __getattr__(self, name):
         return getattr(self._conn, name)
 
     def execute(self, sql, *args):
+        if sql == "COMMIT" and self._error:
+            self._conn.execute(sql)
+            raise self._error
         if sql == "COMMIT":
             raise sqlite3.OperationalError("disk I/O error")
         return self._conn.execute(sql, *args)
@@ -421,6 +467,47 @@ def test_failed_commit_restores_everything(conn, paths, project, busy):
     with pytest.raises(sqlite3.OperationalError):
         apply_move(FailingCommit(conn), paths, project, busy, True)
     assert state(project, conn, paths) == before and not conn.in_transaction
+
+
+@pytest.mark.parametrize("error", [OSError(5, "injected"), KeyboardInterrupt()], ids=["error", "interrupt"])
+def test_what_is_committed_stands(conn, paths, project, root, busy, recycled, error):
+    """Undoing the files then would part them from their rows."""
+    assert apply_move(FailingCommit(conn, error), paths, project, busy, True).main_files_moved
+    assert names(root / "parts") == ["ch", "note.tex", "plot.png"] and len(recycled) == 1
+    assert held(conn, paths, project, "parts/ch/deep/two.tex") == ALL
+
+
+def test_locked_draft_undoes_the_move(conn, paths, project, busy, share_lock):
+    before = state(project, conn, paths)
+    lock, release = share_lock
+    lock(_file(paths, project.id, "ch/one.tex"))
+    with pytest.raises(FileLocked) as e:
+        apply_move(conn, paths, project, busy, True)
+    release()
+    assert e.value.detail == {"reason": "locked", "path": "ch/one.tex"}
+    assert "unsaved work of one.tex" in e.value.message and ".json" not in e.value.message
+    assert state(project, conn, paths) == before
+
+
+def test_damaged_draft_is_left_alone(run, paths, project):
+    damaged = _file(paths, project.id, "ch/one.tex")
+    damaged.parent.mkdir(parents=True, exist_ok=True)
+    damaged.write_bytes(b"{damaged")
+    run(("ch/one.tex", "parts/one.tex"))
+    assert damaged.read_bytes() == b"{damaged"
+
+
+@pytest.mark.parametrize("name, step", [("plot.png", "_rename_retrying"), ("main.tex", "atomic_write_bytes")])
+def test_name_that_does_not_fit_is_not_called_a_change(monkeypatch, conn, paths, project, name, step):
+    """Windows answers "not found" for a path that is too long; another preview would change nothing."""
+    keep_work(conn, paths, project, "plot.png")
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {})
+    before = state(project, conn, paths)
+    fail_on(monkeypatch, move, step, 1, FileNotFoundError(2, "injected"))
+    with pytest.raises(FileOperationFailed) as e:
+        apply_move(conn, paths, project, plan, True)
+    assert e.value.detail["path"] == name and name in e.value.message
+    assert state(project, conn, paths) == before
 
 
 def test_locked_file_undoes_the_move(monkeypatch, conn, paths, project, root, busy, share_lock):
@@ -471,7 +558,7 @@ def test_items_changed_since_the_plan(conn, paths, project, root, gone):
     else:
         put(root, "parts/ch", b"appeared")
     before = state(project, conn, paths)
-    with pytest.raises(MoveChanged):
+    with pytest.raises(NotFound if gone == "folder" else MoveChanged):
         apply_move(conn, paths, project, plan, True)
     assert state(project, conn, paths) == before
 
@@ -511,11 +598,22 @@ def test_failed_undo_of_an_edit_keeps_its_old_text_in_history(monkeypatch, conn,
 def test_failed_undo_of_a_draft_names_it(monkeypatch, conn, paths, project):
     keep_work(conn, paths, project, "ch/one.tex")
     plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
-    fail_on(monkeypatch, move, "move_draft", 2, OSError(5, "injected"))  # the undo
+    monkeypatch.setattr(move, "undo_move_draft", raise_(OSError(5, "injected")))
     fail_on(monkeypatch, move, "move_session_paths", 1, OSError(5, "injected"))
     with pytest.raises(MoveIncomplete) as e:
         apply_move(conn, paths, project, plan, True)
-    assert e.value.detail == {"files": [], "drafts": [{"path": "ch/one.tex", "now": "parts/one.tex"}]}
+    assert e.value.detail == {"files": [], "tabs": False,
+                              "drafts": [{"path": "ch/one.tex", "now": "parts/one.tex"}]}
+
+
+def test_failed_undo_of_the_tabs_is_told(monkeypatch, conn, paths, project, root):
+    keep_work(conn, paths, project, "ch/one.tex")
+    plan = plan_move(conn, paths, project, [Item("ch/one.tex", "parts/one.tex")], {})
+    monkeypatch.setattr(move, "atomic_write_bytes", raise_(OSError(5, "injected")))
+    with pytest.raises(MoveIncomplete) as e:
+        apply_move(FailingCommit(conn), paths, project, plan, False)
+    assert e.value.detail == {"files": [], "drafts": [], "tabs": True}
+    assert (root / "ch/one.tex").exists() and held(conn, paths, project, "ch/one.tex")["drafts"] == ["unsaved é"]
 
 
 # ---- Drafts and the session file ----------------------------------------------------------------
@@ -533,21 +631,51 @@ def test_move_draft_never_overwrites(paths):
 
 def test_move_draft_that_cannot_be_removed_leaves_one(monkeypatch, paths):
     write_draft(paths, "p", Draft("a.tex", "a", None, "utf-8", "lf", "2026-12-23T00:00:00+00:00"))
-    fail_on(monkeypatch, Path, "unlink", 2, PermissionError(13, "held"))  # the first is the write's own temp file
+    old, real = _file(paths, "p", "a.tex"), Path.unlink
+    monkeypatch.setattr(Path, "unlink", lambda self, missing_ok=False:
+                        raise_(PermissionError(13, "held"))() if self == old else real(self, missing_ok))
     with pytest.raises(PermissionError):
         move_draft(paths, "p", "a.tex", "b.tex")
     assert [d.rel_path for d in list_drafts(paths, "p")] == ["a.tex"]
 
 
+def test_undo_move_draft_keeps_newer_and_other_drafts(paths):
+    def texts():
+        return {d.rel_path: d.content for d in list_drafts(paths, "p")}
+    first = Draft("a.tex", "first", None, "utf-8", "lf", "2026-12-23T00:00:00+00:00")
+    write_draft(paths, "p", first)
+    write_draft(paths, "p", replace(first, rel_path="b.tex", content="another"))
+    undo_move_draft(paths, "p", first, "b.tex")  # the move was refused: b.tex is not ours
+    assert texts() == {"a.tex": "first", "b.tex": "another"}
+    move_draft(paths, "p", "a.tex", "c.tex")
+    write_draft(paths, "p", replace(first, content="newer"))
+    with pytest.raises(TargetExists):
+        undo_move_draft(paths, "p", first, "c.tex")
+    assert texts() == {"a.tex": "newer", "b.tex": "another", "c.tex": "first"}
+
+
+def test_list_drafts_strict(paths, share_lock):
+    for rel in ("a.tex", "b.tex"):
+        write_draft(paths, "p", Draft(rel, rel, None, "utf-8", "lf", "2026-12-23T00:00:00+00:00"))
+    _file(paths, "p", "b.tex").write_bytes(b"{damaged")
+    assert [d.rel_path for d in list_drafts(paths, "p", strict=True)] == ["a.tex"]
+    lock, _ = share_lock
+    lock(_file(paths, "p", "a.tex"))
+    assert list_drafts(paths, "p") == []
+    with pytest.raises(PermissionError) as e:
+        list_drafts(paths, "p", strict=True)
+    assert Path(e.value.filename) == _file(paths, "p", "a.tex")
+
+
 def test_move_session_paths(paths):
     moves = [("ch", "parts/ch")]
-    assert move_session_paths(paths, "p", moves) is None and not paths.session_file.exists()
+    move_session_paths(paths, "p", moves)
+    assert not paths.session_file.exists()
     for data in (b"damaged", b'{"windows": [ {"project_id": "p", "tabs": [], "active_tab": null}]}'):
         atomic_write_bytes(paths.session_file, data)
-        assert move_session_paths(paths, "p", moves) is None
+        move_session_paths(paths, "p", moves)
         assert paths.session_file.read_bytes() == data  # not even rewritten
     window = WindowState(project_id="p", active_tab="CH/a.tex", tabs=[])
     save_session(paths, Session(windows=[window]))
-    before = paths.session_file.read_bytes()
-    assert move_session_paths(paths, "p", moves) == before
+    move_session_paths(paths, "p", moves)
     assert load_session(paths).windows[0].active_tab == "parts/ch/a.tex"
