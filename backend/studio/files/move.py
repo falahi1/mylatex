@@ -179,6 +179,11 @@ def _selected(root: Path, wanted: list[Item]) -> tuple[list[Item], list[Block]]:
             [block for key, block in links.items() if not _owner(os.path.dirname(key), found)])
 
 
+def _needs_missing_bin(path: Path) -> bool:
+    """Whether the file, once replaced, belongs in the Recycle Bin (text goes to History) but its drive has none."""
+    return classify(path.name) != "source" and _drive_type(path) != _DRIVE_FIXED
+
+
 def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[str]) -> str | None:
     """Why the file at the item's new path can't be replaced; None if it can."""
     target, key = root / item.dst, _key(item.dst)
@@ -200,6 +205,8 @@ def _why_not_replace(root: Path, item: Item, in_use: _InUse, moving: frozenset[s
         return "It has a change by an agent that is waiting for you."
     if is_cloud_only(target):  # neither its History entry nor its hash can be made without downloading it
         return "It is only in OneDrive, not on this computer."
+    if _needs_missing_bin(target):
+        return "This drive has no Recycle Bin to keep the old file in."
     return None
 
 
@@ -541,7 +548,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
     replaced = sorted(plan.replaced)
     sources = [path for path in replaced if classify(path) == "source"]
     for path in replaced:
-        if path not in sources and _drive_type(root / path) != _DRIVE_FIXED:
+        if _needs_missing_bin(root / path):
             raise TrashUnavailable("Recycle Bin is not available on this drive", {"path": path})
     moves = [(item.src, item.dst) for item in plan.items]
     move = path_mover(moves)

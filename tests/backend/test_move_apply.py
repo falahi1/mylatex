@@ -280,13 +280,14 @@ def test_replaced_file_that_cannot_be_removed_is_kept(run, monkeypatch, root, na
     assert not (root / src).exists() and (root / "parts" / name).read_bytes() != b"replaced"
 
 
-def test_replace_needs_a_recycle_bin(run, monkeypatch, conn, paths, project, root):
+def test_replace_needs_a_recycle_bin(monkeypatch, conn, paths, project, root):
     keep_work(conn, paths, project, "ch/one.tex")
     put(root, "parts/plot.png", b"replaced")
     before = state(project, conn, paths)
+    plan = plan_move(conn, paths, project, [Item("plot.png", "parts/plot.png")], {"plot.png": "replace"})
     monkeypatch.setattr(move, "_drive_type", lambda p: 4)
     with pytest.raises(TrashUnavailable):
-        run(("plot.png", "parts/plot.png"), on_clash={"plot.png": "replace"})
+        apply_move(conn, paths, project, plan, True)
     assert state(project, conn, paths) == before
 
 

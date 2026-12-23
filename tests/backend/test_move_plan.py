@@ -260,6 +260,19 @@ def test_cannot_replace(plan, conn, paths, root, monkeypatch):
         assert not clash.can_replace and reason in clash.why_not, name
 
 
+def test_cannot_replace_without_a_recycle_bin(plan, root, monkeypatch):
+    for name in ("plot.png", "one.tex"):
+        put(root, name)
+        put(root, f"figures/{name}")
+    monkeypatch.setattr(move, "_drive_type", lambda path: 4)  # a network drive
+    clash, = plan(("plot.png", "figures/plot.png")).clashes
+    assert not clash.can_replace and "Recycle Bin" in clash.why_not
+    with pytest.raises(InvalidRequest):
+        plan(("plot.png", "figures/plot.png"), on_clash={"plot.png": "replace"})
+    clash, = plan(("one.tex", "figures/one.tex")).clashes  # its text goes to History
+    assert clash.can_replace
+
+
 def test_an_item_that_moves_too_is_not_replaced(plan, root):
     put(root, "a.png")
     put(root, "b.png")

@@ -262,7 +262,7 @@ def _suffixes(kind: RefKind, name: str) -> tuple[str, ...]:
     if fixed := _FIXED_SUFFIX.get(kind):
         return ("",) if name.lower().endswith(fixed) else (fixed,)
     if kind in ("input", "subfile"):
-        return ("",) if name.lower().endswith(".tex") else ("", ".tex")
+        return ("",) if name.lower().endswith(".tex") else (".tex", "")
     if kind == "graphics":  # graphicx tries a name as it stands first only if it has an extension
         return ("", *GRAPHIC_SUFFIXES) if name.lower().endswith(GRAPHIC_SUFFIXES) else (*GRAPHIC_SUFFIXES, "")
     return ("", ".bib") if kind == "addbibresource" else ("",)
@@ -280,7 +280,7 @@ def _lookup(view: _View, kind: RefKind, name: str) -> _Hit | None:
     places = [(folder, prefix + name) for base, prefix in bases for folder in dict.fromkeys(
         (base,) if beside_only or (prefix + name).startswith(("./", "../")) else (base, ""))]
     suffixes = _suffixes(kind, name)
-    if kind == "graphics":  # graphicx looks everywhere for one extension before it tries the next
+    if kind in ("graphics", "input", "subfile"):  # one extension is looked for everywhere before the next
         tries = ((place, suffix) for suffix, place in product(suffixes, places))
     else:
         tries = product(places, suffixes)

@@ -207,6 +207,38 @@ def test_image_extension_is_tried_in_every_folder_before_the_next():
         {("main.tex", "plot"): "old/plot"}, [])
 
 
+@pytest.mark.parametrize("command", ["input", "subfile"])
+@pytest.mark.parametrize("bare, main", [("one", "main.tex"), ("src/one", "src/main.tex")])
+def test_input_tries_the_tex_extension_in_every_folder_first(command, bare, main):
+    texts = {main: f"\\{command}{{one}}"}
+    edited = {(main, "one"): posixpath.relpath("ch/one", posixpath.dirname(main) or ".")}
+    files = [bare, "one.tex", "ch/x"]
+    assert outcome(texts, [("one.tex", "ch/one.tex")], files, mains=[main]) == (edited, [])
+    assert outcome(texts, [(bare, "ch/one")], files, mains=[main]) == ({}, [])
+    assert outcome(texts, [(bare, "ch/one")], [bare, "ch/x"], mains=[main]) == (edited, [])
+
+
+def test_input_of_another_extension_tries_tex_first():
+    texts, files = {"main.tex": r"\input{a.tikz}"}, ["a.tikz", "a.tikz.tex"]
+    assert outcome(texts, [("a.tikz.tex", "ch/a.tikz.tex")], files) == ({("main.tex", "a.tikz"): "ch/a.tikz"}, [])
+    assert outcome(texts, [("a.tikz", "ch/a.tikz")], files) == ({}, [])
+
+
+def test_input_with_the_extension_written_finds_only_that_file():
+    texts = {"src/main.tex": r"\input{one.tex}"}
+    for old in ("one.tex", "src/one.tex"):
+        assert outcome(texts, [(old, "ch/one.tex")], [old, "src/one"], mains=["src/main.tex"]) == (
+            {("src/main.tex", "one.tex"): "../ch/one.tex"}, [])
+
+
+def test_include_always_means_the_tex_file():
+    texts = {"src/main.tex": r"\include{one}"}
+    files = ["src/one", "one.tex"]
+    assert outcome(texts, [("src/one", "ch/one")], files, mains=["src/main.tex"]) == ({}, [])
+    assert outcome(texts, [("one.tex", "ch/one.tex")], files, mains=["src/main.tex"]) == (
+        {("src/main.tex", "one"): "ch/one"}, [])
+
+
 def test_file_without_an_extension_does_not_hide_the_image():
     texts = {"main.tex": r"\includegraphics{plot}"}
     assert outcome(texts, [("plot.png", "figures/plot.png")], ["plot", "plot.png"]) == (

@@ -189,9 +189,18 @@ def test_an_image_is_looked_for_one_extension_at_a_time(compile_, make):
     assert "figures/plot.pdf" in built.inputs and "plot.png" not in built.inputs
 
 
-def test_input_of_a_name_with_and_without_extension(compile_, make):
-    project = make({"main.tex": doc("\\input{one}"), "one": "\\typeout{WITHOUT EXTENSION}x\n",
-                    "one.tex": "\\typeout{WITH EXTENSION}x\n"})
-    built = compile_(project)
-    assert "WITH EXTENSION" in built.log and "WITHOUT EXTENSION" not in built.log  # `one.tex` comes first
-    assert "one.tex" in built.inputs and "one" not in built.inputs
+@pytest.mark.parametrize("main, body, files, found", [
+    ("main.tex", r"\input{one}", ("one", "one.tex"), "one.tex"),
+    ("src/main.tex", r"\input{one}", ("src/one", "one.tex"), "one.tex"),
+    ("src/main.tex", r"\input{one}", ("one", "src/one.tex"), "src/one.tex"),
+    ("src/main.tex", r"\input{one}", ("one",), "one"),
+    ("main.tex", r"\input{one.tikz}", ("one.tikz", "one.tikz.tex"), "one.tikz.tex"),
+    ("src/main.tex", r"\input{one.tex}", ("src/one.tex",), "src/one.tex"),
+    ("src/main.tex", r"\input{one.tex}", ("one.tex",), "one.tex"),
+    ("src/main.tex", r"\include{one}", ("src/one", "one.tex"), "one.tex"),
+])
+def test_tex_extension_is_tried_in_every_folder_before_the_bare_name(compile_, make, main, body, files, found):
+    project = make({main: doc(body), **{f: f"\\typeout{{FOUND <{f}>}}x\n" for f in files}})
+    built = compile_(project, main)
+    assert built.log.count("FOUND <") == 1 and f"FOUND <{found}>" in built.log
+    assert built.inputs == {main, found}
