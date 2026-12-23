@@ -23,6 +23,7 @@ from studio.files.upload import MAX_UPLOAD_BYTES
 
 MiB = 1024 * 1024
 GiB = 1024 * MiB
+MAX_FOLDER_PATH = 247  # without long paths, Windows makes no folder with a longer one: 260 less an 8.3 name and a null
 
 _LOCAL = struct.Struct("<4s5H3L2H")
 _CENTRAL = struct.Struct("<4s6H3L5H2L")
@@ -58,6 +59,7 @@ class ZipLimits:
     spare_bytes: int = 100 * MiB
     index_bytes: int = 64 * MiB
     path_chars: int = MAX_FULL_PATH
+    folder_chars: int = MAX_FOLDER_PATH
 
 
 @dataclass(frozen=True)
@@ -384,6 +386,11 @@ def check_zip(zf: zipfile.ZipFile, longest_base: int, limits: ZipLimits = ZipLim
     refuse_any("path_too_long", "The ZIP holds a path that is too long",
                (e for e, rel in placed if longest_base + 1 + _length(Path(rel)) > limits.path_chars),
                limits.path_chars)
+    if longest_base > limits.folder_chars:
+        raise _refuse("path_too_long", "The project's folder path is too long", limit=limits.folder_chars)
+    refuse_any("path_too_long", "The ZIP holds a folder whose path is too long",
+               (e for e, rel in placed if (folder := rel if e.is_folder else posixpath.dirname(rel))
+                and longest_base + 1 + _length(Path(folder)) > limits.folder_chars), limits.folder_chars)
     refuse_any("damaged", "The ZIP is damaged", _damaged_entries(zf, entries))
 
     files = tuple(ZipFileEntry(e.info, rel) for e, rel in placed if not e.is_folder)

@@ -176,8 +176,9 @@ def open_project(conn: sqlite3.Connection, paths: AppPaths, folder: Path,
     return project
 
 
-def create_project(conn: sqlite3.Connection, paths: AppPaths, parent: Path, name: str,
-                   skeleton: Literal["blank", "default", "article"]) -> Project:
+def check_new_folder(conn: sqlite3.Connection, paths: AppPaths, parent: Path, name: str) -> Path:
+    """The folder for a new project `name` in `parent`, if the name and the location are allowed. Makes nothing and
+    doesn't look whether the folder exists. `parent` may be missing only if it is the default project folder."""
     validate_name(name)
     parent = Path(parent)
     _require_absolute(parent)
@@ -187,8 +188,14 @@ def create_project(conn: sqlite3.Connection, paths: AppPaths, parent: Path, name
             raise NotFound("Parent folder not found", {"path": str(parent)})
     folder = parent / name
     _check_folder_allowed(conn, paths, folder)
+    return folder
+
+
+def create_project(conn: sqlite3.Connection, paths: AppPaths, parent: Path, name: str,
+                   skeleton: Literal["blank", "default", "article"]) -> Project:
+    folder = check_new_folder(conn, paths, parent, name)
     try:
-        parent.mkdir(parents=True, exist_ok=True)  # only reached for an existing parent or the default folder
+        folder.parent.mkdir(parents=True, exist_ok=True)  # only reached for an existing parent or the default folder
         folder.mkdir(exist_ok=False)
     except FileExistsError:
         raise TargetExists("A folder with this name already exists", {"path": str(folder)}) from None

@@ -157,6 +157,8 @@ API_ROUTES = [
     ("POST", "/api/v1/projects/open"),
     ("POST", "/api/v1/projects"),
     ("GET", "/api/v1/projects/{id}"),
+    ("POST", "/api/v1/projects/import-zip"),
+    ("POST", "/api/v1/projects/import-zip/{import_id}/cancel"),
     ("PATCH", "/api/v1/projects/{id}"),
     ("POST", "/api/v1/projects/{id}/relink"),
     ("POST", "/api/v1/projects/{id}/rename"),

@@ -96,6 +96,14 @@ class ZipRefused(StudioError):
     code, status = "zip_refused", 422
 
 
+class ImportCancelled(StudioError):
+    code, status = "import_cancelled", 409
+
+
+class ImportBusy(StudioError):
+    code, status = "import_busy", 409
+
+
 class InvalidSetting(StudioError):
     code, status = "invalid_setting", 400
 

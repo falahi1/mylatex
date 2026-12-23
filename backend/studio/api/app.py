@@ -23,8 +23,8 @@ from starlette.websockets import WebSocketDisconnect
 
 from studio.agent.live import LiveWindows
 from studio.agent.sessions import AgentSessions
-from studio.api import (routes_agent, routes_agent_ui, routes_app, routes_builds, routes_files, routes_move,
-                        routes_projects)
+from studio.api import (routes_agent, routes_agent_ui, routes_app, routes_builds, routes_files, routes_import,
+                        routes_move, routes_projects)
 from studio.api.events import EventHub
 from studio.api.security import (
     SESSION_COOKIE,
@@ -49,6 +49,7 @@ from studio.errors import StudioError
 from studio.files.watcher import WatchManager
 from studio.instance import write_instance
 from studio.lifecycle import Lifecycle, clear_marker, read_previous_exit, write_marker
+from studio.projects.importzip import sweep_imports
 from studio.projects.overlap import overlaps
 from studio.projects.settings import migrate_build_root, resolve_settings
 from studio.session import load_session
@@ -245,11 +246,18 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
 
     builds.after_build = cleanup_quietly
 
+    def sweep_quietly() -> None:
+        try:
+            sweep_imports(paths)
+        except Exception:
+            log.exception("deleting what an unfinished import left failed")
+
     @asynccontextmanager
     async def lifespan(_app: FastAPI):
         write_marker(paths)
         builds.start()
         threading.Thread(target=cleanup_quietly, name="build-cleanup", daemon=True).start()
+        threading.Thread(target=sweep_quietly, name="import-sweep", daemon=True).start()
         if check_tex_on_start:
             threading.Thread(target=check_tex, name="tex-check", daemon=True).start()
         write_instance(paths.instance_file, port, token, os.getpid())
@@ -281,11 +289,13 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
     app.state.agent_key = load_agent_key(paths, token, app.state.session_value)  # stored, equal to neither
     app.state.agent_sessions = AgentSessions()
     app.state.live = LiveWindows(hub)
+    app.state.imports = routes_import.RunningImport()
     app.add_middleware(SecurityMiddleware, port=port)
     app.include_router(routes_agent.router)
     app.include_router(routes_agent_ui.router)
     app.include_router(routes_projects.router)
     app.include_router(routes_files.router)
+    app.include_router(routes_import.router)
     app.include_router(routes_move.router)
     app.include_router(routes_builds.router)
     app.include_router(routes_app.router)

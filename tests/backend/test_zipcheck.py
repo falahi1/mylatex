@@ -108,6 +108,7 @@ def test_default_limits():
     assert (limits.zip_bytes, limits.file_bytes, limits.total_bytes) == (512 << 20, 512 << 20, 2 << 30)
     assert (limits.entries, limits.ratio, limits.ratio_from_bytes) == (20_000, 200, 10 << 20)
     assert (limits.spare_bytes, limits.index_bytes, limits.path_chars) == (100 << 20, 64 << 20, 259)
+    assert limits.folder_chars == 247
 
 
 @pytest.mark.parametrize("data", [build(E("a"), count=20_001), zip64(build(E("a"), count=20_001))],
@@ -125,6 +126,18 @@ def test_a_lying_index_never_reaches_zipfile(monkeypatch, case):
     data = BAD[case][0]()
     monkeypatch.setattr(zipcheck.zipfile, "ZipFile", lambda *a, **k: pytest.fail("the index was read"))
     refusal(data, limits=LOW.get(case, ZipLimits()))
+
+
+def test_folders_have_a_shorter_limit():
+    """Without long paths Windows makes no folder over 247 characters, though it makes files up to 259."""
+    refused_folder = {"reason": "path_too_long", "limit": 247}
+    implied, own = names("a.tex", "d" * 100 + "/b"), names("a.tex", "d" * 100 + "/")
+    for data, entry in ((implied, "d" * 100 + "/b"), (own, "d" * 100 + "/")):
+        assert plan(data, 247 - 101).folders == ("d" * 100,)
+        assert refusal(data, 247 - 100).detail == {**refused_folder, "entries": [entry]}
+    assert plan(names("d" * 100 + "/b"), 247 - 100).files  # that folder is dropped
+    assert plan(names("a.tex"), 247).files
+    assert refusal(names("a.tex"), 248).detail == {**refused_folder, "entries": []}  # the project's own folder
 
 
 def test_longest_base_decides_path_length():
