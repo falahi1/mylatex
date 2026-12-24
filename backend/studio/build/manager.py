@@ -220,6 +220,17 @@ def _pdf_is_locked(pdf: Path) -> bool:
     return False
 
 
+def _pdf_is_cut_off(pdf: Path) -> bool:
+    """Whether the end marker is missing, which readers look for in the last 1024 bytes: a program that stopped in
+    the middle, such as xdvipdfmx at an image it can't include, leaves the start of a PDF [T]."""
+    try:
+        with open(pdf, "rb") as f:
+            f.seek(max(0, os.fstat(f.fileno()).st_size - 1024))
+            return b"%%EOF" not in f.read()
+    except OSError:
+        return False  # not known; storing the preview then says what is wrong
+
+
 def _stamp(path: Path) -> tuple[int, int] | None:
     """(mtime_ns, size) of a file, or None if it is absent. A file counts as written by a build only
     if its stamp changed during the run."""
@@ -878,6 +889,8 @@ class BuildManager:
         problems, log_text = self._parse(prep, outcome, console)
         pdf = cmd.out_dir / f"{cmd.job_name}.pdf"
         pdf_exists = pdf.is_file() and _stamp(pdf) != prep.before[".pdf"]
+        if pdf_exists and outcome.exit_code and _pdf_is_cut_off(pdf):
+            pdf_exists = False
         if outcome.reason == "exited":
             # XeLaTeX's xdvipdfmx cannot write a locked PDF and says so only on the console, not in the log.
             if (pdf.is_file() and not pdf_exists and outcome.exit_code

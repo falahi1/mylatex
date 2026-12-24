@@ -105,7 +105,7 @@ class FakeRunner:
             (cmd.out_dir / f"{cmd.job_name}.aux").write_text(self.aux)
         if self.write_pdf:
             try:
-                (cmd.out_dir / f"{cmd.job_name}.pdf").write_bytes(b"%PDF-1.5 fake")
+                (cmd.out_dir / f"{cmd.job_name}.pdf").write_bytes(b"%PDF-1.5 fake %%EOF")
             except PermissionError:
                 pass  # a locked old PDF: latexmk could not replace it either
         return self.outcome or RunOutcome("exited", self.exit_code)
@@ -854,7 +854,7 @@ def test_previous_pdf_file_survives_a_cancelled_build(mgr, proj, fake):
     wait_status(mgr, b, "running")
     mgr.cancel(b)
     assert wait_finished(mgr, b).status == "cancelled"
-    assert pdf.read_bytes() == b"%PDF-1.5 fake"
+    assert pdf.read_bytes() == b"%PDF-1.5 fake %%EOF"
 
 
 def test_leftover_pdf_is_not_this_builds_pdf(mgr, proj, fake):
@@ -1347,6 +1347,31 @@ def test_a_failed_build_without_a_pdf_reports_no_pdf_and_not_also_tool_exit(mgr,
     fake.write_pdf, fake.exit_code = False, 12
     r = run(mgr, proj)
     assert r.status == "failed" and [p.category for p in problems(mgr, r.id)] == ["no_pdf"]
+
+
+def _writes_pdf(fake, data):
+    def runner(cmd, *a):
+        res = fake(cmd, *a)
+        (cmd.out_dir / "main.pdf").write_bytes(data)
+        return res
+    return runner
+
+
+def test_a_pdf_the_failed_converter_left_cut_off_does_not_count(mgr, proj, fake):
+    """xdvipdfmx, stopped by an image it can't include, leaves the start of a PDF; only the console says why."""
+    fake.exit_code, fake.lines = 12, ["No output PDF file written.\n"]
+    mgr.runner = _writes_pdf(fake, b"%PDF-1.5\n1 0 obj\nendobj\n")
+    r = run(mgr, proj)
+    assert r.status == "failed" and r.pdf_preview_path is None
+    assert [(p.category, p.raw_excerpt) for p in problems(mgr, r.id)] == [("no_pdf", "No output PDF file written.\n")]
+
+
+def test_a_whole_pdf_and_a_failing_exit_is_still_a_warning(mgr, proj, fake):
+    fake.exit_code = 12
+    mgr.runner = _writes_pdf(fake, b"%PDF-1.5\n" + b"x" * 5000 + b"\nstartxref\n9\n%%EOF\r\n")
+    r = run(mgr, proj)
+    assert r.status == "succeeded_with_warnings" and r.pdf_preview_path
+    assert [p.category for p in problems(mgr, r.id)] == ["tool_exit"]
 
 
 def test_locked_old_pdf_with_a_failing_engine_is_locked_output(mgr, proj, fake, share_lock):

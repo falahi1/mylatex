@@ -9,6 +9,7 @@ from ctypes import wintypes
 from pathlib import Path
 
 import pytest
+from test_move_real import pdf
 
 from studio.build.manager import BuildManager
 from studio.build.outputs import MARKER, clean_project_output, output_dir_for
@@ -184,6 +185,17 @@ def test_rebuild_without_edits_gives_the_same_result(mgr, make_project, label, e
     assert summary(*second) == summary(*first)
     assert (second[0].pdf_preview_path is not None) == (expected != "failed")
     assert tree_hash(proj.path) == before  # a compile never writes into the project
+
+
+def test_an_image_the_converter_refuses_fails_the_build(mgr, make_project):
+    """XeLaTeX itself accepts this image (a page without /Contents); xdvipdfmx then stops and leaves half a PDF."""
+    proj = make_project({"main.tex": "\\documentclass{article}\n\\usepackage{graphicx}\n\\begin{document}\nHi\n"
+                                     "\\includegraphics{p.pdf}\n\\end{document}\n"})
+    (Path(proj.path) / "p.pdf").write_bytes(pdf().replace(b"/Contents 4 0 R", b" " * 15))
+    row, ps = build(mgr, proj, "xelatex")
+    assert row.status == "failed" and row.pdf_preview_path is None, summary(row, ps)
+    assert [p.category for p in ps] == ["no_pdf"], summary(row, ps)
+    assert "No output PDF file written" in ps[0].raw_excerpt
 
 
 def test_biblatex_undefined_citation_is_classified(mgr, make_project):
