@@ -27,6 +27,7 @@ from studio.analysis.roots import detect_roots
 from studio.config import AppPaths
 from studio.errors import (FileLocked, FileOperationFailed, InvalidRequest, MoveChanged, MoveIncomplete, NotFound,
                            StudioError, TrashUnavailable)
+from studio.files import movenote
 from studio.files.atomic import SIDE_NAME_LENGTH, atomic_write_bytes, hash_bytes, side_name
 from studio.files.classify import classify
 from studio.files.cloud import is_cloud_only
@@ -659,7 +660,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
     move = path_mover(moves)
     undo = _Undo()
     new_blobs: list[Path] = []
-    asides: dict[str, str] = {}
+    asides = {path: _aside_name(root, path) for path in replaced}
     edited: list[tuple[str, str]] = []
     unmoved: set[str] = set()  # new paths of renames that failed
     refused: set[str] = set()  # files whose edit failed: at most an interrupted one was written
@@ -711,7 +712,7 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
 
     marker = uuid.uuid4().hex  # rolled back or committed with the rest, so it tells which of the two happened
     conn.execute("CREATE TEMP TABLE IF NOT EXISTS finished_moves (id TEXT)")
-    with _save_lock:
+    with _save_lock, movenote.noted(paths, marker, project.name, moves, list(asides.values())):
         last_entry = conn.execute("SELECT coalesce(max(rowid), 0) FROM history_entries").fetchone()[0]
         try:
             # The reverse of each step is registered before the step, and does nothing if the step did not happen.
@@ -722,7 +723,6 @@ def apply_move(conn: sqlite3.Connection, paths: AppPaths, project: Project, plan
                     new_blobs.append(blob)
                 record(conn, paths, project.id, path, data, "before_move")
             for path in replaced:
-                asides[path] = _aside_name(root, path)
                 rename(path, asides[path])
                 with _naming(root, path):  # checked once nothing can open it by its name any more
                     if _with_lock_retry(root / asides[path], _digest) != plan.hashes[path]:

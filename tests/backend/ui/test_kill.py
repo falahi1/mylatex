@@ -251,3 +251,24 @@ def test_kill_backend_while_unpacking_a_zip(studio, edge_factory, tmp_path):
     wait_until_empty(studio.data / "imports")
     expect(page.get_by_text("Lost contact with the app")).to_have_count(0, timeout=RECONNECT_MS)
     expect(dialog.get_by_role("button", name="Import", exact=True)).to_be_enabled()  # it can be tried again
+
+
+def test_a_move_cut_short_is_named_until_dismissed(studio, edge_factory):
+    """The window that was open during the crash names the move once the app runs again; dismissed, it stays away.
+    (test_move_note.py kills a real move; here only its note is left.)"""
+    page = edge_factory(studio.url).page
+    expect(page.get_by_role("button", name="Import ZIP").first).to_be_visible()
+    studio.kill()
+    (studio.data / "moves").mkdir()
+    note = studio.data / "moves" / "x.json"
+    note.write_text('{"project": "Thesis", "items": [["a.png", "figures/a.png"]], "aside": []}', encoding="utf-8")
+    studio.restart()
+    banner = page.get_by_role("status").filter(has_text="MyLaTeX stopped while moving files in Thesis")
+    expect(banner).to_contain_text("Check a.png → figures/a.png.", timeout=RECONNECT_MS)
+    banner.get_by_role("button", name="Dismiss").click()
+    expect(banner).to_have_count(0)
+    wait_until_empty(studio.data / "moves")
+    studio.restart()
+    page.reload()
+    expect(page.get_by_role("button", name="Import ZIP").first).to_be_visible()
+    expect(banner).to_have_count(0)

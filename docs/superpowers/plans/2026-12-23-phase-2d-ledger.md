@@ -9,16 +9,16 @@ Status: merged to local `main` on 2026-12-23 (fast-forward to `b8f14b6`), not pu
 
 ## Open decisions for the user
 
-1. **No recovery if the app is killed in the middle of a move** (Ruling 29). A move that fails is undone; a move cut short by a crash or a power cut is not, and nothing says so at the next start. No bytes are lost: old text is in History, a replaced image is in a file set aside beside its old place. The design names this as a non-goal; the cost is a user who finds files half moved. The whole-branch review killed the app at two points of a move: no text was lost, and moving the file back by hand restored its place. Its suggested remedy is a note in app data while a move runs and a notice at the next start, about 50 to 70 lines.
+1. **A move cut short by a crash or power cut** (Ruling 29). Decided 2026-12-24: a notice, no recovery. While a move runs, `<data>/moves/<id>.json` (`backend/studio/files/movenote.py`) holds the project's name, the old and new paths and where replaced files are set aside; the next start names them in a banner until it is dismissed. Nothing is put back by itself, and the notice doesn't say which files had already moved. A crash in the moment between the end of a move and the removal of its note gives a notice about a move that had finished, hence "may be half done". A note that can't be written doesn't stop the move. Tests: `test_move_note.py` kills a real move; a browser test in `ui/test_kill.py` shows and dismisses the notice.
 2. **A build that writes no PDF is reported as "succeeded with warnings"** (seen when `xdvipdfmx` ended with code 12). Older than this phase, not touched.
 3. **`\\?\C:\…` is accepted as a project location.** Confirmed by the whole-branch review: written that way, a folder of the app's own data can be opened as a project, and a registered folder a second time. `\\localhost\C$\…` gets past the comparison too. Older than this phase, not fixed.
-4. **The real OneDrive test** (`test_moving_a_cloud_only_file_keeps_it_cloud_only`) is written and has not been run. It creates a throwaway folder in the user's OneDrive, so it needs their approval (`-m onedrive --run-onedrive`). **`scripts/release_check.py` runs it as well:** its "OneDrive test" part is `-m onedrive --run-onedrive`, which now takes in this test beside the older one. So decide about it before running the release check.
+4. **The real OneDrive test** (`test_moving_a_cloud_only_file_keeps_it_cloud_only`): run on 2026-12-24 with the user's approval, passed, as did the older one (2 passed in 23 s). `scripts/release_check.py` runs both in its "OneDrive test" part when OneDrive is running.
 
 ## Assumptions
 
 - ZIP limits: 2 GiB unpacked in total, a compression ratio of 200:1 for a file over 10 MiB, 100 MiB of free space beyond the unpacked total. Chosen, not measured on real projects.
 - The `subfiles` package isn't installed here. What the app does with `\documentclass[../main]{subfiles}` (it counts as an unchecked path) comes from knowledge of the package, not from a build.
-- Moving a cloud-only file doesn't download it. Section 3.4 of the design promises this; only the test in decision 4 can show it.
+- Moving a cloud-only file doesn't download it. Section 3.4 of the design promises this; the test in decision 4 showed it on 2026-12-24, without a running app's file watcher.
 - 259 characters is applied to every moved or unpacked path, even where Windows allows longer ones, since not every TeX tool does.
 
 ## Not tested
@@ -201,5 +201,5 @@ Seen by the implementers, not decided
 
 ## Next
 
-- The user's decisions above. Decision 4 comes before the release check, which runs the new OneDrive test in its OneDrive part.
+- The user's decisions 2 and 3 above.
 - `scripts/release_check.py` (run by the user), the mirror to the public repository and the release wait for the user's word and follow `docs/releasing.md`.

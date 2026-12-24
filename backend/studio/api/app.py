@@ -46,6 +46,7 @@ from studio.config import (AppPaths, ensure_dirs, legacy_output_folders, links_i
 from studio.db import connect, migrate
 from studio.db.backup import backup_database, recover_database
 from studio.errors import StudioError
+from studio.files import movenote
 from studio.files.watcher import WatchManager
 from studio.instance import write_instance
 from studio.lifecycle import Lifecycle, clear_marker, read_previous_exit, write_marker
@@ -150,6 +151,12 @@ def create_app(paths: AppPaths, token: str, port: int, *, request_exit: Callable
             "code": "database_reset",
             "message": "The database was damaged and no usable backup existed, so a fresh one was created.",
             "detail": None,
+        })
+    if cut_short := movenote.read_all(paths):
+        notices.append({
+            "code": "unfinished_move",
+            "message": "The app stopped while it was moving files, so the move may be half done.",
+            "detail": {"moves": [{"id": id, **move.model_dump()} for id, move in cut_short.items()]},
         })
     conn = connect(paths.db_file)
     try:

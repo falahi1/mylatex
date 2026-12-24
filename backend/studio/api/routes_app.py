@@ -16,6 +16,7 @@ from studio.api.security import api_router, get_conn
 from studio.dialogs import cancel_dialog, pick_folder
 from studio.api.routes_files import DraftOut
 from studio.errors import FileTooLarge, NotFound, StudioError
+from studio.files import movenote
 from studio.files.atomic import atomic_write_bytes
 from studio.files.drafts import all_drafts, clear_draft, list_drafts
 from studio.session import SESSION_MAX_BYTES, Session, load_session, save_session
@@ -111,6 +112,17 @@ def dismiss_old_output_folder(request: Request) -> Response:
         atomic_write_bytes(request.app.state.paths.data / OLD_OUTPUT_DISMISSED, b"")
     except (OSError, StudioError):
         pass  # the notice comes back at the next start: no harm
+    return Response(status_code=204)
+
+
+@router.post("/app/dismiss-unfinished-move", status_code=204)
+def dismiss_unfinished_move(request: Request) -> Response:
+    """Forgets only the moves the notice names: the note of a move running now stays."""
+    state = request.app.state
+    for notice in (n for n in state.notices if n["code"] == "unfinished_move"):
+        for move in notice["detail"]["moves"]:
+            movenote.drop(state.paths, move["id"])
+    state.notices = [n for n in state.notices if n["code"] != "unfinished_move"]
     return Response(status_code=204)
 
 

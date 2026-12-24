@@ -146,10 +146,19 @@ export interface SettingValue {
 }
 
 /** backend/studio/api/app.py create_app notices */
-export interface AppNotice {
-  code: "database_restored" | "database_reset" | "backup_failed" | "old_data_folder" | "old_output_folder";
-  message: string;
-  detail: { path: string } | null;
+export type AppNotice = { message: string } & (
+  | { code: "database_restored" | "database_reset" | "backup_failed"; detail: null }
+  | { code: "old_data_folder" | "old_output_folder"; detail: { path: string } }
+  | { code: "unfinished_move"; detail: { moves: UnfinishedMove[] } }
+);
+
+/** backend/studio/files/movenote.py Unfinished: a move that a crash or power cut stopped */
+export interface UnfinishedMove {
+  project: string;
+  /** Old and new path. */
+  items: [string, string][];
+  /** Where the files it replaces were to be set aside. */
+  aside: string[];
 }
 
 export interface AppStatus {

@@ -225,6 +225,7 @@ API_ROUTES = [
     ("POST", "/api/v1/app/open-old-data-dir"),
     ("POST", "/api/v1/app/open-old-output-dir"),
     ("POST", "/api/v1/app/dismiss-old-output-folder"),
+    ("POST", "/api/v1/app/dismiss-unfinished-move"),
     ("GET", "/api/v1/session"),
     ("PUT", "/api/v1/session"),
     ("POST", "/api/v1/dialog/folder"),

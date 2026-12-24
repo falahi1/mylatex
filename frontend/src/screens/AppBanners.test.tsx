@@ -104,6 +104,42 @@ test("banners: earlier PDFs come after the other start-up notices", () => {
   expect(screen.getByRole("status")).toHaveTextContent(/old data folder/);
 });
 
+const cutShort = (...moves: { project: string; items: [string, string][]; aside: string[] }[]): AppNotice => ({
+  code: "unfinished_move", message: "backend wording", detail: { moves },
+});
+
+test("banners: a move cut short names the project and its files, and Dismiss stores the dismissal", async () => {
+  const user = userEvent.setup();
+  const api = mockApi({ "POST /app/dismiss-unfinished-move": undefined });
+  useAppNotices.setState({
+    notices: [oldFolder, cutShort({ project: "Thesis", items: [["a.png", "figures/a.png"]], aside: ["figures/.a.png.x"] })],
+  });
+  render(<BannerSlot />);
+  expect(screen.getByRole("status")).toHaveTextContent(
+    "MyLaTeX stopped while moving files in Thesis, so the move may be half done. Check a.png → figures/a.png. " +
+      "Replaced files may still be set aside as figures/.a.png.x.",
+  );
+  await user.click(screen.getByRole("button", { name: "Dismiss" }));
+  expect(screen.getByRole("status")).toHaveTextContent(/old data folder/);
+  expect(api.keys()).toEqual(["POST /app/dismiss-unfinished-move"]);
+
+  // The backend crashes in another move while this window stays open: it is named too.
+  act(() => useAppNotices.setState({ notices: [cutShort({ project: "Notes", items: [["n", "x/n"]], aside: [] })] }));
+  expect(screen.getByRole("status")).toHaveTextContent("moving files in Notes");
+});
+
+test("banners: a long list of moved files is cut, and every move cut short is named", () => {
+  const items = ["a", "b", "c", "d", "e"].map((n): [string, string] => [n, `x/${n}`]);
+  useAppNotices.setState({
+    notices: [cutShort({ project: "Thesis", items, aside: [] }, { project: "Notes", items: [["n", "x/n"]], aside: [] })],
+  });
+  render(<BannerSlot />);
+  const banner = screen.getByRole("status");
+  expect(banner).toHaveTextContent("Check a → x/a, b → x/b, c → x/c and 2 more.");
+  expect(banner).toHaveTextContent("moving files in Notes, so the move may be half done. Check n → x/n.");
+  expect(banner).not.toHaveTextContent("Replaced files");
+});
+
 test("banners: only the highest-priority banner shows", () => {
   useAppNotices.setState({ notices: [oldFolder, restored] });
   useRestore.setState({ notice: 2 });

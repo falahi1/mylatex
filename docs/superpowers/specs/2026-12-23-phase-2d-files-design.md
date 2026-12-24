@@ -21,7 +21,7 @@ Goals:
 
 Non-goals:
 - Dependency view (FR-F4), project-wide search (FR-F5), anything from 2b or 2e.
-- Recovery of a move cut short by a crash or power cut (section 4).
+- Recovery of a move cut short by a crash or power cut (section 4). Since 2026-12-24 the next start names such a move in a banner.
 - Merging two folders; copying inside the tree; moving between projects; dragging out to Explorer; an Undo button for a completed move.
 - A move tool for agents.
 - Formats other than ZIP; exporting ZIPs; opening a ZIP by dropping it on the project list. A ZIP dropped on the file tree is still copied in as a file, as today.
