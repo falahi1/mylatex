@@ -5,7 +5,8 @@ from pathlib import Path
 import pytest
 
 from studio.config import default_paths, ensure_dirs
-from studio.errors import HasDrafts, NoTexFiles, NotFound, PathOutsideProject, ProjectPathNotAllowed, TargetExists
+from studio.errors import (HasDrafts, InvalidSetting, NoTexFiles, NotFound, PathOutsideProject, ProjectPathNotAllowed,
+                           TargetExists)
 from studio.files.drafts import Draft, write_draft
 from studio.projects.registry import (
     create_project, forget_project, get_project, list_projects, make_slug,
@@ -220,6 +221,37 @@ def test_open_subfolder_returns_containing_project(conn, paths, tmp_path):
     sub.mkdir(parents=True)  # no .tex files of its own: it is still the project
     q = open_project(conn, paths, Path(str(sub).upper()))
     assert q.id == p.id and q.path == p.path and len(list_projects(conn)) == 1
+
+
+@pytest.mark.parametrize("prefix", ["\\\\?\\", "\\\\.\\", "//?/"])
+def test_device_paths_are_refused(conn, paths, project, tmp_path, prefix):
+    """`\\\\?\\C:\\x` is C:\\x under a name the comparisons with other folders don't know."""
+    from studio.projects.settings import update_settings
+    other = Path(prefix + str(_tex_dir(tmp_path / "other")))
+    p = open_project(conn, paths, project)
+    for go in (lambda: open_project(conn, paths, other), lambda: relink_project(conn, paths, p.id, other),
+               lambda: create_project(conn, paths, other, "new", "blank")):
+        with pytest.raises(ProjectPathNotAllowed, match="must be absolute"):
+            go()
+    with pytest.raises(InvalidSetting):
+        update_settings(conn, paths, {"general.output_root": str(other)})
+
+
+def test_a_folder_reached_through_a_share_is_the_same_folder(conn, paths, project, tmp_path):
+    def share(p):
+        return Path(f"\\\\localhost\\{str(p)[0]}$" + str(p)[2:])
+    if not share(tmp_path).is_dir():
+        pytest.skip("the drive's own share can't be opened here")
+    p = open_project(conn, paths, project)
+    with pytest.raises(ProjectPathNotAllowed) as e:
+        open_project(conn, paths, share(project))
+    assert e.value.detail["project_id"] == p.id
+    with pytest.raises(ProjectPathNotAllowed, match="another project"):
+        create_project(conn, paths, share(project), "inner", "blank")
+    with pytest.raises(ProjectPathNotAllowed, match="app's own folders"):
+        open_project(conn, paths, share(_tex_dir(paths.data / "x")))
+    free = open_project(conn, paths, share(_tex_dir(tmp_path / "free")))  # shares themselves are fine
+    assert free.path.startswith("\\\\localhost")
 
 
 def test_open_folder_around_project_still_refused(conn, paths, tmp_path):

@@ -10,8 +10,8 @@ Status: merged to local `main` on 2026-12-23 (fast-forward to `b8f14b6`), not pu
 ## Open decisions for the user
 
 1. **A move cut short by a crash or power cut** (Ruling 29). Decided 2026-12-24: a notice, no recovery. While a move runs, `<data>/moves/<id>.json` (`backend/studio/files/movenote.py`) holds the project's name, the old and new paths and where replaced files are set aside; the next start names them in a banner until it is dismissed. Nothing is put back by itself, and the notice doesn't say which files had already moved. A crash in the moment between the end of a move and the removal of its note gives a notice about a move that had finished, hence "may be half done". A note that can't be written doesn't stop the move. Tests: `test_move_note.py` kills a real move; a browser test in `ui/test_kill.py` shows and dismisses the notice.
-2. **A build that writes no PDF is reported as "succeeded with warnings"** (seen when `xdvipdfmx` ended with code 12). Older than this phase, not touched.
-3. **`\\?\C:\…` is accepted as a project location.** Confirmed by the whole-branch review: written that way, a folder of the app's own data can be opened as a project, and a registered folder a second time. `\\localhost\C$\…` gets past the comparison too. Older than this phase, not fixed.
+2. **A cut-off PDF passed as this build's PDF.** Fixed 2026-12-24. A build that writes no PDF was already a failure; here `xdvipdfmx`, stopped by an image it can't include (exit 12), had left the first 186 bytes of one, so the build was "succeeded with warnings". When latexmk exits with an error, a PDF without `%%EOF` in its last 1024 bytes no longer counts, and the build fails with the console output as the reason. A PDF is not judged after a clean exit.
+3. **A second name for a folder got past the location checks.** Fixed 2026-12-24. Device paths (`\\?\C:\…`, `\\.\C:\…`) are refused as a project location, as an import location and as the Build folder; a stored Build folder of that form counts as invalid. Folders on different roots are now compared by identity as well, so `\\localhost\C$\…` can no longer open the app's own data or a registered folder a second time; other shares work as before. Not covered: a drive or server that reports no file identity.
 4. **The real OneDrive test** (`test_moving_a_cloud_only_file_keeps_it_cloud_only`): run on 2026-12-24 with the user's approval, passed, as did the older one (2 passed in 23 s). `scripts/release_check.py` runs both in its "OneDrive test" part when OneDrive is running.
 
 ## Assumptions
@@ -201,5 +201,4 @@ Seen by the implementers, not decided
 
 ## Next
 
-- The user's decisions 2 and 3 above.
 - `scripts/release_check.py` (run by the user), the mirror to the public repository and the release wait for the user's word and follow `docs/releasing.md`.

@@ -15,8 +15,10 @@ _BAD_CHARS = re.compile(r'[<>:"|?*\x00-\x1f/\\\ud800-\udfff]')
 
 
 def is_absolute_with_drive(v: str) -> bool:
-    """The one rule for user-supplied folder paths: absolute and carrying a drive (`C:` is not)."""
-    return ntpath.isabs(v) and bool(ntpath.splitdrive(v)[0])
+    r"""The one rule for user-supplied folder paths: absolute and carrying a drive (`C:` is not). Not a device path
+    (`\\?\C:\x`, `\\.\C:\x`): that is a second name for a folder, and TeX tools can't be relied on to take it."""
+    return (ntpath.isabs(v) and bool(ntpath.splitdrive(v)[0])
+            and not v.replace("/", "\\").startswith(("\\\\?\\", "\\\\.\\")))
 
 
 def validate_name(name: str) -> None:

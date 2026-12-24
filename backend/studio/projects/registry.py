@@ -76,7 +76,7 @@ def make_slug(name: str, taken: set[str]) -> str:
 
 def _require_absolute(folder: Path) -> None:
     if not is_absolute_with_drive(str(folder)):
-        raise ProjectPathNotAllowed("The folder path must be absolute and include a drive",
+        raise ProjectPathNotAllowed("The folder path must be absolute and include a drive, as in C:\\Papers",
                                     {"path": str(folder)})
 
 
